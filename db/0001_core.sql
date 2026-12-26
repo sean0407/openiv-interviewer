@@ -132,7 +132,8 @@ end $$;
 -- 公司至少留一位管理員、職缺至少留一位負責人（先鎖住再數，兩個人同時改也不會都過）
 create function iv.keep_admin() returns trigger language plpgsql security definer set search_path = '' as $$
 begin
-  perform 1 from iv.tenants where id = new.tenant_id for update;
+  -- no key：不擋外鍵檢查，避免和開職缺互相等待
+  perform 1 from iv.tenants where id = new.tenant_id for no key update;
   if not exists (select 1 from iv.memberships where tenant_id = new.tenant_id and is_admin and active) then raise exception 'last_admin'; end if;
   return null;
 end $$;
@@ -161,7 +162,7 @@ create trigger check_job_member before insert or update on iv.job_members for ea
 
 create function iv.keep_lead() returns trigger language plpgsql security definer set search_path = '' as $$
 begin
-  perform 1 from iv.jobs where id = old.job_id for update;
+  perform 1 from iv.jobs where id = old.job_id for no key update;
   if old.lead and not iv.has_lead(old.job_id) then raise exception 'last_lead'; end if;
   return null;
 end $$;

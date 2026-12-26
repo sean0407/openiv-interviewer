@@ -2,7 +2,8 @@
 export const MESSAGES: Record<string, string> = {
   forbidden: "你沒有這個權限。",
   self_grant: "不能替自己加權限或把自己加進職缺，請另一位管理員或該職缺的負責人處理。",
-  other_company: "你已經切換到另一家公司，這次沒有儲存。請先複製你的內容，切回原本的公司再送出。",
+  other_company: "這次沒有儲存：你目前不在這個畫面所屬的公司，可能切換過公司或權限已變更。請先複製你的內容，再重新整理。",
+  signed_out: "登入已過期，這次沒有儲存。請先複製你的內容，再重新登入。",
   not_found: "找不到，或你沒有權限看。",
   changed: "這份資料剛被別人改過。請先複製你的內容，重新整理後再改。",
   bad_email: "Email 格式不正確。",

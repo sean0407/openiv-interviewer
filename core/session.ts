@@ -3,6 +3,7 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 import { as, type Query } from "./db.ts";
+import { UserError } from "./errors.ts";
 import { devAllowed, open, seal, type Session } from "./token.ts";
 
 const HOURS = 12;
@@ -22,18 +23,31 @@ export async function begin(s: Omit<Session, "exp">, exp = Date.now() + HOURS * 
 export const finish = async () => void (await cookies()).delete(COOKIE);
 
 export type Company = { tenant_id: string; tenant_name: string; name: string; email: string; is_admin: boolean; can_hire: boolean };
-export const signedIn = cache(async () => {
+const current = cache(async () => {
   const s = open((await cookies()).get(COOKIE)?.value, secret());
-  if (!s) redirect("/login");
+  if (!s) return null;
   const all = (await as({ me: s.me, tenant: null }, (q) => q("select * from iv.my_tenants()"))) as Company[];
-  if (!all[0]) redirect("/login?error=not_allowed");
-  return { ...s, all };
-});
-export const context = cache(async () => {
-  const { me, tenant, all } = await signedIn();
   // 不替使用者猜公司：有好幾家或原本那家已經不能用，就請他自己選
-  const here = tenant ? all.find((c) => c.tenant_id === tenant) : all.length === 1 ? all[0] : undefined;
-  if (!here) redirect("/choose");
-  const who = { me, tenant: here.tenant_id };
-  return { who, here, all, run: <T,>(f: (q: Query) => Promise<T>) => as(who, f) };
+  const here = s.tenant ? all.find((c) => c.tenant_id === s.tenant) : all.length === 1 ? all[0] : undefined;
+  return { ...s, all, here };
 });
+const enter = <W extends { me: string; tenant: string }>(who: W) => ({ who, run: <T,>(f: (q: Query) => Promise<T>) => as(who, f) });
+
+/** 頁面用：沒登入或沒有公司就轉走。 */
+export async function signedIn() {
+  const s = (await current()) ?? redirect("/login");
+  if (!s.all[0]) redirect("/login?error=not_allowed");
+  return s;
+}
+export async function context() {
+  const { me, all, here } = await signedIn();
+  if (!here) redirect("/choose");
+  return { here, all, ...enter({ me, tenant: here.tenant_id }) };
+}
+/** 表單用：不轉走，讓畫面留著使用者打的字。表單是替哪家公司開的，就只能寫進那一家。 */
+export async function forForm(tenant: unknown) {
+  const s = await current();
+  if (!s) throw new UserError("signed_out");
+  if (!s.here || s.here.tenant_id !== tenant) throw new UserError("other_company");
+  return enter({ me: s.me, tenant: s.here.tenant_id });
+}

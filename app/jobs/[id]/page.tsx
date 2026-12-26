@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { Fragment } from "react";
 import { Form } from "../../../components/form.tsx";
 import { Shell } from "../../../components/shell.tsx";
 import { UserError } from "../../../core/errors.ts";
@@ -9,11 +10,11 @@ import { assign, editJob, setStatus, unassign } from "../../actions.ts";
 
 export default async function Job({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const { run, here } = await context();
+  const { run, here, who } = await context();
   const { job, team, people } = await run(async (q) => ({ job: await h.job(q, id), team: await h.team(q, id), people: await h.people(q) }))
     .catch((e) => { if (e instanceof UserError) notFound(); throw e; });
   const staffs = job.lead || here.is_admin;
-  const free = people.filter((p) => p.active && !team.some((t) => t.account_id === p.account_id));
+  const free = people.filter((p) => p.active && (job.lead || p.account_id !== who.me) && !team.some((t) => t.account_id === p.account_id));
   return (
     <Shell>
       <div className="head"><h1>{job.title}</h1><span className={`chip ${job.status}`}>{STATUS[job.status]}</span></div>
@@ -21,10 +22,12 @@ export default async function Job({ params }: { params: Promise<{ id: string }> 
       <section className="card">
         <h2>職缺內容</h2>
         {job.lead ? (
-          <Form action={editJob} className="stack" key={job.version}>
+          <Form action={editJob} className="stack">
+            <Fragment key={job.version}>
             <input type="hidden" name="job" value={job.id} /><input type="hidden" name="version" value={job.version} />
             <label>職缺名稱<input name="title" required maxLength={120} defaultValue={job.title} autoComplete="off" /></label>
             <label>職缺內容<textarea name="description" rows={10} maxLength={20000} defaultValue={job.description} /></label>
+            </Fragment>
             <button className="main">儲存</button>
           </Form>
         ) : <p className="long">{job.description || "還沒有內容。"}</p>}

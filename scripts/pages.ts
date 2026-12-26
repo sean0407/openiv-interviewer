@@ -88,6 +88,7 @@ try {
   await lead.getByLabel("職缺內容").fill("第一個人改的");
   await lead.getByRole("button", { name: "儲存" }).click();
   await lead.waitForFunction(() => (document.querySelector("input[name=version]") as HTMLInputElement).value === "2");
+  await lead.getByRole("status").filter({ hasText: "已儲存" }).waitFor();
   await second.getByLabel("職缺內容").fill("第二個人打的字");
   await second.getByRole("button", { name: "儲存" }).click();
   await second.getByRole("alert").filter({ hasText: "剛被別人改過" }).waitFor();
@@ -117,6 +118,20 @@ try {
   await admin.locator("form.clears").getByRole("button", { name: "加入" }).click();
   await admin.getByRole("status").waitFor();
   await admin.getByText("new@a.test").waitFor();
+  const row = admin.getByRole("form", { name: "甲面試官 的權限" });
+  await row.getByLabel("可開職缺").check();
+  await row.getByRole("button").click();
+  await row.getByRole("status").filter({ hasText: "已儲存" }).waitFor();
+  assert.ok(await row.getByLabel("可開職缺").isChecked());
+  // 登入過期時送出：留在原畫面，字還在
+  await admin.getByLabel("姓名").fill("還沒存的人");
+  await admin.getByLabel("Google 帳號 Email").fill("later@a.test");
+  const jar = await admin.context().cookies();
+  await admin.context().clearCookies();
+  await admin.locator("form.clears").getByRole("button", { name: "加入" }).click();
+  await admin.getByRole("alert").filter({ hasText: "登入已過期" }).waitFor();
+  assert.equal(await admin.getByLabel("姓名").inputValue(), "還沒存的人");
+  await admin.context().addCookies(jar);
   const self = admin.getByRole("form", { name: "甲管理員 的權限" });
   await self.getByLabel("可開職缺").check();
   await self.getByRole("button").click();
@@ -135,7 +150,7 @@ try {
   await boss.getByLabel("姓名").fill("只屬於甲");
   await boss.getByLabel("Google 帳號 Email").fill("only-a@a.test");
   await boss.locator("form.clears").getByRole("button", { name: "加入" }).click();
-  await boss.getByRole("alert").filter({ hasText: "切換到另一家公司" }).waitFor();
+  await boss.getByRole("alert").filter({ hasText: "這次沒有儲存" }).waitFor();
   assert.equal(await boss.getByLabel("姓名").inputValue(), "只屬於甲");
   await tab.goto(`${base}/members`);
   assert.equal(await tab.getByText("only-a@a.test").count(), 0);

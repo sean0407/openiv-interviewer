@@ -6,15 +6,13 @@ import type { Query } from "../core/db.ts";
 import { as } from "../core/db.ts";
 import { codeOf, messageOf } from "../core/errors.ts";
 import * as h from "../core/hiring.ts";
-import { begin, context, devLogin, finish, signedIn } from "../core/session.ts";
+import { begin, devLogin, finish, forForm, signedIn } from "../core/session.ts";
 
 export type Result = { error?: string; ok?: string };
 
 async function act(ok: string, form: FormData, f: (q: Query, who: { me: string; tenant: string }) => Promise<unknown>): Promise<Result> {
-  const c = await context();
-  // 表單是替哪家公司開的就只能寫進那一家；另一個分頁切換過公司時要擋下
-  if (form.get("tenant") !== c.who.tenant) return { error: messageOf("other_company")! };
   try {
+    const c = await forForm(form.get("tenant"));
     await c.run((q) => f(q, c.who));
   } catch (e) {
     return { error: messageOf(codeOf(e))! };

@@ -39,11 +39,13 @@ async function remoteDb(raw: string): Promise<Db> {
   const { url, ssl } = remote(raw);
   const sql = postgres(url, { ssl, prepare: false, max: 5, idle_timeout: 20 });
   // 連線帳號權限太大時 RLS 會失效，所以不對就不啟動
-  const [r] = await sql`select rolsuper or rolbypassrls or rolcreaterole or rolinherit as wide,
+  const [r] = await sql`select rolsuper or rolbypassrls or rolcreaterole or rolreplication or rolinherit
+      or exists (select 1 from pg_auth_members m where m.member = r.oid and m.admin_option) as wide,
     array(select g.rolname::text from pg_auth_members m join pg_roles g on g.oid = m.roleid where m.member = r.oid) as groups
     from pg_roles r where rolname = session_user`;
   if (!r || r.wide || r.groups.join() !== "iv_app") {
     await sql.end();
+    console.error("[db] 連線帳號權限不符，拒絕啟動");
     throw new Error("the database login must be a plain NOINHERIT member of iv_app only");
   }
   return {
