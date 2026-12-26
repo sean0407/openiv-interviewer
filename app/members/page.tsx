@@ -1,0 +1,46 @@
+import { notFound } from "next/navigation";
+import { Form } from "../../components/form.tsx";
+import { Shell } from "../../components/shell.tsx";
+import * as h from "../../core/hiring.ts";
+import { context } from "../../core/session.ts";
+import { addPerson, editPerson } from "../actions.ts";
+
+export default async function Members() {
+  const { run, here } = await context();
+  if (!here.is_admin) notFound();
+  const list = await run(h.people);
+  return (
+    <Shell>
+      <h1>成員</h1>
+      <section className="card">
+        <h2>加入成員</h2>
+        <Form action={addPerson} className="stack clears">
+          <div className="pair">
+            <label>姓名<input name="name" required maxLength={60} autoComplete="off" /></label>
+            <label>Google 帳號 Email<input name="email" type="email" required maxLength={254} autoComplete="off" /></label>
+          </div>
+          <div className="checks"><label><input type="checkbox" name="hire" />可開職缺</label><label><input type="checkbox" name="admin" />公司管理員</label></div>
+          <p>沒有勾選的人是面試官，只看得到被指派的職缺。</p>
+          <button className="main">加入</button>
+        </Form>
+      </section>
+      <section className="card">
+        <h2>目前成員（{list.length}）</h2>
+        <ul className="people">
+          {list.map((p) => (
+            <li key={`${p.account_id}${p.is_admin}${p.can_hire}${p.active}`}>
+              <div className="who"><strong>{p.name}</strong><span>{p.email}</span></div>
+              <Form action={editPerson} className="checks" label={`${p.name} 的權限`}>
+                <input type="hidden" name="account" value={p.account_id} />
+                <label><input type="checkbox" name="hire" defaultChecked={p.can_hire} />可開職缺</label>
+                <label><input type="checkbox" name="admin" defaultChecked={p.is_admin} />管理員</label>
+                <label><input type="checkbox" name="active" defaultChecked={p.active} />啟用</label>
+                <button>儲存</button>
+              </Form>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </Shell>
+  );
+}
