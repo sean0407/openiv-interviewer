@@ -23,7 +23,7 @@ async function as(email: string) {
   page.on("console", (m) => m.type() === "error" && !/404/.test(m.text()) && problems.push(`${email}: ${m.text().slice(0, 300)}`));
   await page.goto(`${base}/login`);
   await page.locator(`button[value="${email}"]`).click();
-  await page.waitForURL(`${base}/`);
+  await page.waitForURL(email.startsWith("both") ? `${base}/choose` : `${base}/`);
   return page;
 }
 async function look(page: Page, name: string, dark = false) {
@@ -118,15 +118,36 @@ try {
   await admin.getByRole("status").waitFor();
   await admin.getByText("new@a.test").waitFor();
   const self = admin.getByRole("form", { name: "甲管理員 的權限" });
-  await self.getByLabel("管理員").uncheck();
+  await self.getByLabel("可開職缺").check();
   await self.getByRole("button").click();
-  await self.getByRole("alert").filter({ hasText: "至少要留一位管理員" }).waitFor();
+  await self.getByRole("alert").filter({ hasText: "不能替自己加權限" }).waitFor();
+
+  // 兩家公司都是管理員：舊分頁停在甲公司、另一個分頁切到乙公司，舊分頁不能寫進乙公司
+  const boss = await as("both.admin@x.test");
+  await boss.getByRole("button", { name: /^甲測試/ }).click();
+  await boss.waitForURL(`${base}/`);
+  await boss.goto(`${base}/members`);
+  const tab = await boss.context().newPage();
+  await tab.goto(base);
+  await tab.locator("summary").click();
+  await tab.getByRole("button", { name: "乙測試公司" }).click();
+  await tab.locator(".brand", { hasText: "乙測試公司" }).waitFor();
+  await boss.getByLabel("姓名").fill("只屬於甲");
+  await boss.getByLabel("Google 帳號 Email").fill("only-a@a.test");
+  await boss.locator("form.clears").getByRole("button", { name: "加入" }).click();
+  await boss.getByRole("alert").filter({ hasText: "切換到另一家公司" }).waitFor();
+  assert.equal(await boss.getByLabel("姓名").inputValue(), "只屬於甲");
+  await tab.goto(`${base}/members`);
+  assert.equal(await tab.getByText("only-a@a.test").count(), 0);
 
   const other = await as("admin@b.test");
   assert.equal((await other.goto(made))!.status(), 404, "another company's job");
   await look(other, "missing");
 
   const both = await as("both@x.test");
+  await look(both, "choose");
+  await both.getByRole("button", { name: "乙測試公司" }).click();
+  await both.waitForURL(`${base}/`);
   await both.locator("summary").click();
   await look(both, "menu");
   // 切換公司後只看得到那一家的東西，選單會收起來

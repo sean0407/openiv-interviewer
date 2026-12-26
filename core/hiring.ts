@@ -13,14 +13,18 @@ const text = (v: unknown, max: number, code: string, empty = false) => {
   if ((!s && !empty) || [...s].length > max) throw new UserError(code);
   return s;
 };
+const number = (v: unknown) => {
+  const n = Number(v);
+  return Number.isSafeInteger(n) && n > 0 && n < 2 ** 31 ? n : 0;
+};
 const one = (rows: Row[]) => {
   if (!rows[0]) throw new UserError("not_found");
   return rows[0];
 };
 
 export type Status = "draft" | "open" | "closed";
-export type Job = { id: string; title: string; description: string; status: Status; version: number; lead: boolean; people: number };
-const JOB = `select j.id, j.title, j.description, j.status, j.version, iv.leads(j.id) as lead,
+export type Job = { id: string; title: string; description: string; status: Status; version: number; lead: boolean; led: boolean; people: number };
+const JOB = `select j.id, j.title, j.description, j.status, j.version, iv.leads(j.id) as lead, iv.has_lead(j.id) as led,
   (select count(*)::int from iv.job_members m where m.job_id = j.id) as people from iv.jobs j`;
 
 export const jobs = async (q: Query) => (await q(`${JOB} order by j.status = 'closed', j.created_at desc, j.id`)) as Job[];
@@ -35,9 +39,8 @@ export async function addJob(q: Query, who: { me: string; tenant: string }, titl
 }
 
 export async function editJob(q: Query, jobId: unknown, version: unknown, title: unknown, description: unknown) {
-  const v = Number(version);
   const changed = await q("update iv.jobs set title = $3, description = $4 where id = $1 and version = $2 returning id", [
-    id(jobId), Number.isSafeInteger(v) && v > 0 && v < 2 ** 31 ? v : 0, text(title, 120, "bad_title"), text(description, 20000, "bad_description", true)
+    id(jobId), number(version), text(title, 120, "bad_title"), text(description, 20000, "bad_description", true)
   ]);
   if (changed[0]) return;
   throw new UserError((await job(q, jobId)).lead ? "changed" : "forbidden");
@@ -48,9 +51,9 @@ export async function setStatus(q: Query, jobId: unknown, status: unknown) {
   if (!(await q("update iv.jobs set status = $2 where id = $1 returning id", [id(jobId), status]))[0]) throw new UserError("forbidden");
 }
 
-export type Person = { account_id: string; name: string; email: string; is_admin: boolean; can_hire: boolean; active: boolean };
+export type Person = { account_id: string; name: string; email: string; is_admin: boolean; can_hire: boolean; active: boolean; version: number };
 export const people = async (q: Query) =>
-  (await q("select account_id, name, email, is_admin, can_hire, active from iv.memberships order by active desc, name, email")) as Person[];
+  (await q("select account_id, name, email, is_admin, can_hire, active, version from iv.memberships order by active desc, name, email")) as Person[];
 
 export type Mate = { account_id: string; lead: boolean; name: string | null; email: string | null; active: boolean | null };
 export const team = async (q: Query, jobId: unknown) =>
@@ -75,7 +78,9 @@ export async function unassign(q: Query, jobId: unknown, accountId: unknown) {
 export async function addPerson(q: Query, email: unknown, name: unknown, admin: boolean, hire: boolean) {
   await q("select iv.add_member($1, $2, $3, $4)", [text(email, 254, "bad_email"), text(name, 60, "bad_name"), admin, hire]);
 }
-export async function editPerson(q: Query, accountId: unknown, admin: boolean, hire: boolean, active: boolean) {
-  const changed = await q("update iv.memberships set is_admin = $2, can_hire = $3, active = $4 where account_id = $1 returning account_id", [id(accountId), admin, hire, active]);
-  if (!changed[0]) throw new UserError("forbidden");
+export async function editPerson(q: Query, accountId: unknown, version: unknown, admin: boolean, hire: boolean, active: boolean) {
+  const changed = await q("update iv.memberships set is_admin = $2, can_hire = $3, active = $4 where account_id = $1 and version = $5 returning account_id", [id(accountId), admin, hire, active, number(version)]);
+  if (changed[0]) return;
+  const mine = (await q("select iv.is_admin() as yes"))[0]!.yes && (await people(q)).some((p) => p.account_id === accountId);
+  throw new UserError(mine ? "changed" : "forbidden");
 }

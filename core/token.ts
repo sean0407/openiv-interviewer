@@ -20,3 +20,7 @@ export function open(token: string | undefined, secret: string, now = Date.now()
     return null;
   }
 }
+
+/** 測試登入：只限本機開發、本機網址，而且沒有接真的資料庫。 */
+export const devAllowed = (env: Record<string, string | undefined>, host: string | null) =>
+  env.NODE_ENV === "development" && env.DEV_LOGIN === "1" && !env.DATABASE_URL?.trim() && /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host ?? "");

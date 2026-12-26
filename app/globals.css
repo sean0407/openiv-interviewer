@@ -69,7 +69,7 @@ button:disabled { opacity: .55; cursor: default; }
 
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
 .stack > button { justify-self: start; }
-.login .stack > button { justify-self: stretch; }
+.login .stack > button { justify-self: stretch; white-space: normal; padding-block: var(--s2); }
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: var(--s4); }
 .row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s3); }
 .row label { flex: 1 1 200px; }

@@ -1,6 +1,8 @@
 // 使用者看得懂的錯誤。資料庫用同樣的代碼 raise，這裡轉成文字；其他錯誤一律不外露。
 export const MESSAGES: Record<string, string> = {
   forbidden: "你沒有這個權限。",
+  self_grant: "不能替自己加權限或把自己加進職缺，請另一位管理員或該職缺的負責人處理。",
+  other_company: "你已經切換到另一家公司，這次沒有儲存。請先複製你的內容，切回原本的公司再送出。",
   not_found: "找不到，或你沒有權限看。",
   changed: "這份資料剛被別人改過。請先複製你的內容，重新整理後再改。",
   bad_email: "Email 格式不正確。",
@@ -11,8 +13,8 @@ export const MESSAGES: Record<string, string> = {
   bad_member: "這位成員已停用，或沒有招募權限，不能當負責人。",
   member_exists: "這個 Email 已經是成員。",
   last_admin: "公司至少要留一位管理員。",
-  last_lead: "職缺至少要留一位負責人。",
-  rebind: "這個 Email 已綁定另一個 Google 帳號，請聯絡管理員。",
+  last_lead: "職缺至少要留一位在職、可招募的負責人。",
+  rebind: "這個 Email 已綁定另一個 Google 帳號，請聯絡系統管理者。",
   not_allowed: "這個帳號還沒有被任何公司加入。",
   state: "登入逾時，請再試一次。",
   google: "Google 登入沒有完成，請再試一次。",

@@ -1,15 +1,20 @@
 "use client";
-import { useState, useTransition, type FormEvent, type ReactNode } from "react";
+import { createContext, useContext, useState, useTransition, type FormEvent, type ReactNode } from "react";
 import type { Result } from "../app/actions.ts";
 
-/** 送出後保留使用者打的字（React 內建的表單動作會清掉），並顯示結果。 */
+const Tenant = createContext("");
+export const TenantProvider = ({ id, children }: { id: string; children: ReactNode }) => <Tenant value={id}>{children}</Tenant>;
+
+/** 每次送出都帶上這個畫面是替哪家公司開的。送出後保留使用者打的字（React 內建的表單動作會清掉），並顯示結果。 */
 export function Form({ action, children, className, label }: { action: (f: FormData) => Promise<Result>; children: ReactNode; className?: string; label?: string }) {
   const [busy, go] = useTransition();
   const [result, setResult] = useState<Result>({});
+  const tenant = useContext(Tenant);
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (busy) return;
     const form = e.currentTarget, data = new FormData(form, (e.nativeEvent as SubmitEvent).submitter);
+    data.set("tenant", tenant);
     go(async () => {
       const r: Result | undefined = await action(data).catch((x): Result => {
         if (String((x as { digest?: string })?.digest).startsWith("NEXT_")) throw x;

@@ -15,7 +15,7 @@ export default async function Jobs() {
         {list.map((j) => (
           <li key={j.id}><Link href={`/jobs/${j.id}`}>
             <span className="name">{j.title}</span>
-            <span className="meta"><span className={`chip ${j.status}`}>{STATUS[j.status]}</span><span>{j.people} 位面試成員</span></span>
+            <span className="meta"><span className={`chip ${j.status}`}>{STATUS[j.status]}</span>{!j.led && <span className="chip draft">需要新負責人</span>}<span>{j.people} 位面試成員</span></span>
           </Link></li>
         ))}
       </ul>

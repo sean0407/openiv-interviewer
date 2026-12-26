@@ -1,13 +1,13 @@
 // 每個頁面與動作都從 context() 取身分。帳號、公司是否還有效，每次都重新查，停用立刻生效。
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 import { as, type Query } from "./db.ts";
-import { open, seal, type Session } from "./token.ts";
+import { devAllowed, open, seal, type Session } from "./token.ts";
 
 const HOURS = 12;
 const COOKIE = "iv_session";
-export const devLogin = () => process.env.NODE_ENV === "development" && process.env.DEV_LOGIN === "1";
+export const devLogin = async () => devAllowed(process.env, (await headers()).get("host"));
 
 export function secret() {
   const s = process.env.AUTH_SECRET ?? "";
@@ -22,12 +22,18 @@ export async function begin(s: Omit<Session, "exp">, exp = Date.now() + HOURS * 
 export const finish = async () => void (await cookies()).delete(COOKIE);
 
 export type Company = { tenant_id: string; tenant_name: string; name: string; email: string; is_admin: boolean; can_hire: boolean };
-export const context = cache(async () => {
+export const signedIn = cache(async () => {
   const s = open((await cookies()).get(COOKIE)?.value, secret());
   if (!s) redirect("/login");
   const all = (await as({ me: s.me, tenant: null }, (q) => q("select * from iv.my_tenants()"))) as Company[];
-  const here = all.find((c) => c.tenant_id === s.tenant) ?? all[0];
-  if (!here) redirect("/login?error=not_allowed");
-  const who = { me: s.me, tenant: here.tenant_id };
-  return { who, here, all, exp: s.exp, run: <T,>(f: (q: Query) => Promise<T>) => as(who, f) };
+  if (!all[0]) redirect("/login?error=not_allowed");
+  return { ...s, all };
+});
+export const context = cache(async () => {
+  const { me, tenant, all } = await signedIn();
+  // 不替使用者猜公司：有好幾家或原本那家已經不能用，就請他自己選
+  const here = tenant ? all.find((c) => c.tenant_id === tenant) : all.length === 1 ? all[0] : undefined;
+  if (!here) redirect("/choose");
+  const who = { me, tenant: here.tenant_id };
+  return { who, here, all, run: <T,>(f: (q: Query) => Promise<T>) => as(who, f) };
 });

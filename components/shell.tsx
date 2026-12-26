@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { signOut, switchCompany } from "../app/actions.ts";
 import { context } from "../core/session.ts";
-import { Theme } from "./form.tsx";
+import { TenantProvider, Theme } from "./form.tsx";
 
 export async function Shell({ children }: { children: ReactNode }) {
   const { here, all } = await context();
@@ -31,7 +31,7 @@ export async function Shell({ children }: { children: ReactNode }) {
           </details>
         </div>
       </header>
-      <main>{children}</main>
+      <main><TenantProvider id={here.tenant_id} key={here.tenant_id}>{children}</TenantProvider></main>
     </>
   );
 }

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readIdToken } from "../core/google.ts";
-import { open, seal } from "../core/token.ts";
+import { remote } from "../core/db.ts";
+import { devAllowed, open, seal } from "../core/token.ts";
 
 const key = "k".repeat(32);
 test("a session can't be forged, changed or kept past its time", () => {
@@ -19,4 +20,17 @@ test("only a verified Google address made for this site counts", () => {
   assert.deepEqual(read(good), { email: "a@b.test", sub: "1" });
   for (const bad of [{ iss: "https://evil.test" }, { aud: "other" }, { exp: 1 }, { email_verified: false }, { email_verified: "true" }, { email: "" }, { sub: "" }]) assert.equal(read({ ...good, ...bad }), null);
   assert.equal(readIdToken("junk", "me"), null);
+});
+test("the certificate is always checked, whatever the address says", () => {
+  const r = remote("postgres://u:p@ep-x.neon.tech/db?sslmode=require&channel_binding=require");
+  assert.deepEqual(r, { url: "postgres://u:p@ep-x.neon.tech/db", ssl: "verify-full" });
+  assert.equal(remote("postgres://u:p@localhost.evil.test/db?sslmode=disable").ssl, "verify-full");
+});
+test("the test sign-in needs local development, no real database and a local address", () => {
+  const env = { NODE_ENV: "development", DEV_LOGIN: "1" };
+  assert.ok(devAllowed(env, "127.0.0.1:3210"));
+  assert.ok(!devAllowed({ ...env, NODE_ENV: "production" }, "127.0.0.1:3210"));
+  assert.ok(!devAllowed({ ...env, DATABASE_URL: "postgres://x" }, "127.0.0.1:3210"));
+  assert.ok(!devAllowed({ NODE_ENV: "development" }, "localhost"));
+  for (const host of ["192.168.1.5:3210", "localhost.evil.test", "", null]) assert.ok(!devAllowed(env, host));
 });

@@ -33,6 +33,8 @@ create table iv.memberships (
   can_hire boolean not null default false,
   active boolean not null default true,
   created_at timestamptz not null default now(),
+  version integer not null default 1,
+  updated_at timestamptz not null default now(),
   primary key (tenant_id, account_id),
   unique (tenant_id, email)
 );
@@ -91,6 +93,11 @@ create function iv.on_job(p_job uuid) returns boolean language sql stable securi
 create function iv.leads(p_job uuid) returns boolean language sql stable security definer set search_path = '' as $$
   select iv.can_hire() and exists (select 1 from iv.job_members j where j.tenant_id = iv.tenant() and j.job_id = p_job and j.account_id = iv.me() and j.lead) $$;
 
+-- 有沒有還在職、仍可招募的負責人；沒有就要管理員交接
+create function iv.has_lead(p_job uuid) returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from iv.job_members j join iv.memberships m on m.tenant_id = j.tenant_id and m.account_id = j.account_id
+    where j.tenant_id = iv.tenant() and j.job_id = p_job and j.lead and m.active and m.can_hire) $$;
+
 -- 登入：Email 要先被某家啟用中的公司加入；第一次登入綁定 Google 帳號
 create function iv.sign_in(p_email text, p_sub text) returns uuid language plpgsql security definer set search_path = '' as $$
 declare a iv.accounts;
@@ -98,7 +105,10 @@ begin
   select * into a from iv.accounts where email = lower(btrim(p_email)) for update;
   if a.id is null or not exists (select 1 from iv.memberships m join iv.tenants t on t.id = m.tenant_id
       where m.account_id = a.id and m.active and t.status = 'active') then return null; end if;
-  if a.google_sub is null then update iv.accounts set google_sub = p_sub where id = a.id;
+  if a.google_sub is null then
+    -- 這個 Google 帳號已經綁在另一個 Email 上（例如公司改過 Email）
+    if exists (select 1 from iv.accounts where google_sub = p_sub) then raise exception 'rebind'; end if;
+    update iv.accounts set google_sub = p_sub where id = a.id;
   elsif a.google_sub <> p_sub then raise exception 'rebind'; end if;
   return a.id;
 end $$;
@@ -128,12 +138,23 @@ begin
 end $$;
 create trigger keep_admin after update on iv.memberships for each row execute function iv.keep_admin();
 
+-- 管理員不能替自己加招募權限，要由另一位管理員給
+create function iv.check_member() returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  if new.account_id = iv.me() and new.can_hire and not old.can_hire then raise exception 'self_grant'; end if;
+  return new;
+end $$;
+create trigger check_member before update on iv.memberships for each row execute function iv.check_member();
+
 create function iv.check_job_member() returns trigger language plpgsql security definer set search_path = '' as $$
 begin
   -- 這裡比 RLS 早執行，先擋掉別家公司，錯誤訊息才不會透露對方有哪些成員
   if new.tenant_id is distinct from iv.tenant() then raise exception 'forbidden'; end if;
-  if not exists (select 1 from iv.memberships where tenant_id = new.tenant_id and account_id = new.account_id and active and (can_hire or not new.lead)) then
-    raise exception 'bad_member'; end if;
+  -- 管理員不能把自己放進別人的職缺；開職缺時由 first_lead 觸發的那一次除外
+  if new.account_id = iv.me() and pg_trigger_depth() = 1 and not iv.leads(new.job_id) then raise exception 'self_grant'; end if;
+  -- 鎖住這位成員，避免指派的同時被停用
+  perform 1 from iv.memberships where tenant_id = new.tenant_id and account_id = new.account_id and active and (can_hire or not new.lead) for share;
+  if not found then raise exception 'bad_member'; end if;
   return new;
 end $$;
 create trigger check_job_member before insert or update on iv.job_members for each row execute function iv.check_job_member();
@@ -141,7 +162,7 @@ create trigger check_job_member before insert or update on iv.job_members for ea
 create function iv.keep_lead() returns trigger language plpgsql security definer set search_path = '' as $$
 begin
   perform 1 from iv.jobs where id = old.job_id for update;
-  if not exists (select 1 from iv.job_members where job_id = old.job_id and lead) then raise exception 'last_lead'; end if;
+  if old.lead and not iv.has_lead(old.job_id) then raise exception 'last_lead'; end if;
   return null;
 end $$;
 create trigger keep_lead after update or delete on iv.job_members for each row execute function iv.keep_lead();
@@ -156,6 +177,7 @@ create trigger first_lead after insert on iv.jobs for each row execute function 
 create function iv.touch() returns trigger language plpgsql set search_path = '' as $$
 begin new.version := old.version + 1; new.updated_at := now(); return new; end $$;
 create trigger touch before update on iv.jobs for each row execute function iv.touch();
+create trigger touch before update on iv.memberships for each row execute function iv.touch();
 
 -- 稽核：只記誰、什麼時候、動了哪些欄位，不記內容。只能新增
 create function iv.log_change() returns trigger language plpgsql security definer set search_path = '' as $$
@@ -182,7 +204,7 @@ create trigger no_change before update or delete on iv.audit for each statement 
 revoke all on schema iv from public;
 revoke all on all functions in schema iv from public;
 grant usage on schema iv to iv_app;
-grant execute on function iv.me(), iv.tenant(), iv.member(), iv.is_admin(), iv.can_hire(), iv.on_job(uuid), iv.leads(uuid),
+grant execute on function iv.me(), iv.tenant(), iv.member(), iv.is_admin(), iv.can_hire(), iv.on_job(uuid), iv.leads(uuid), iv.has_lead(uuid),
   iv.sign_in(text, text), iv.my_tenants(), iv.add_member(text, text, boolean, boolean) to iv_app;
 grant select on iv.tenants, iv.memberships, iv.jobs, iv.job_members, iv.audit to iv_app;
 grant update (name, is_admin, can_hire, active) on iv.memberships to iv_app;

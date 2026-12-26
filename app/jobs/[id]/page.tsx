@@ -17,6 +17,7 @@ export default async function Job({ params }: { params: Promise<{ id: string }> 
   return (
     <Shell>
       <div className="head"><h1>{job.title}</h1><span className={`chip ${job.status}`}>{STATUS[job.status]}</span></div>
+      {!job.led && <p className="note bad">這個職缺目前沒有在職、可招募的負責人，請管理員指定一位。</p>}
       <section className="card">
         <h2>職缺內容</h2>
         {job.lead ? (

@@ -27,9 +27,25 @@ export async function localDb(dir?: string): Promise<Db> {
   };
 }
 
-async function remoteDb(url: string): Promise<Db> {
+/** 只取主機、帳號與資料庫名稱；網址後面的參數不用，憑證檢查由這裡決定，不能被網址關掉。 */
+export function remote(url: string) {
+  const u = new URL(url);
+  const near = ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+  u.search = "";
+  return { url: u.toString(), ssl: near ? (false as const) : ("verify-full" as const) };
+}
+async function remoteDb(raw: string): Promise<Db> {
   const { default: postgres } = await import("postgres");
-  const sql = postgres(url, { prepare: false, max: 5, idle_timeout: 20 });
+  const { url, ssl } = remote(raw);
+  const sql = postgres(url, { ssl, prepare: false, max: 5, idle_timeout: 20 });
+  // 連線帳號權限太大時 RLS 會失效，所以不對就不啟動
+  const [r] = await sql`select rolsuper or rolbypassrls or rolcreaterole or rolinherit as wide,
+    array(select g.rolname::text from pg_auth_members m join pg_roles g on g.oid = m.roleid where m.member = r.oid) as groups
+    from pg_roles r where rolname = session_user`;
+  if (!r || r.wide || r.groups.join() !== "iv_app") {
+    await sql.end();
+    throw new Error("the database login must be a plain NOINHERIT member of iv_app only");
+  }
   return {
     tx: (run) => sql.begin((t) => run(async (text, params) => [...(await t.unsafe(text, (params ?? []) as any[]))])) as Promise<any>,
     end: () => sql.end()
@@ -41,7 +57,11 @@ const kept = globalThis as unknown as { ivDb?: Promise<Db> };
 export function db(): Promise<Db> {
   const url = process.env.DATABASE_URL?.trim();
   if (!url && process.env.NODE_ENV === "production") throw new Error("DATABASE_URL is missing");
-  return (kept.ivDb ??= url ? remoteDb(url) : localDb(process.env.IV_DATA || join(process.cwd(), ".data")));
+  if (kept.ivDb) return kept.ivDb;
+  const opening = url ? remoteDb(url) : localDb(process.env.IV_DATA || join(process.cwd(), ".data"));
+  // 連不上就不要記住，下一次再試
+  opening.catch(() => { if (kept.ivDb === opening) kept.ivDb = undefined; });
+  return (kept.ivDb = opening);
 }
 
 /** 以這個人、這家公司的身分執行。 */

@@ -15,6 +15,9 @@ const b = (who: keyof Ids) => ({ me: B[who], tenant: B.tenant });
 const run = <T>(who: Who, f: (q: Query) => Promise<T>) => as(who, f, on);
 const fails = async (code: string, p: Promise<unknown>) => assert.equal(await p.then(() => "ok", codeOf), code);
 
+const edit = async (q: Query, who: string, admin: boolean, hire: boolean, active: boolean) =>
+  h.editPerson(q, who, (await h.people(q)).find((p) => p.account_id === who)?.version ?? 1, admin, hire, active);
+
 async function company(name: string, s: string): Promise<Ids> {
   const { tenant, ids } = await openCompany(on, name, [
     { email: `admin@${s}.test`, name: "管理員", admin: true },
@@ -108,7 +111,7 @@ test("writes can't cross over either", async () => {
   // 乙公司的管理員把甲公司的職缺掛到自己公司：外鍵擋下
   await fails("unavailable", run(b("admin"), (q) => h.assign(q, B.tenant, jobA, B.iv, false)));
   await fails("bad_member", run(b("admin"), (q) => h.assign(q, B.tenant, jobB, A.iv, false)));
-  await fails("forbidden", run(b("admin"), (q) => h.editPerson(q, A.iv, true, true, true)));
+  await fails("forbidden", run(b("admin"), (q) => edit(q, A.iv, true, true, true)));
   await fails("forbidden", run({ me: B.admin, tenant: A.tenant }, (q) => h.addPerson(q, "new@b.test", "新人", true, true)));
 });
 
@@ -126,16 +129,17 @@ test("an interviewer sees only the jobs they are on, and changes nothing", async
   await fails("forbidden", run(a("iv"), (q) => h.addJob(q, a("iv"), "自己開", "")));
   await fails("forbidden", run(a("iv"), (q) => h.editJob(q, jobA, 1, "改", "")));
   await fails("forbidden", run(a("iv"), (q) => h.assign(q, A.tenant, jobA, A.lead2, true)));
-  await fails("bad_member", run(a("iv"), (q) => h.assign(q, A.tenant, jobA, A.iv, true)));
+  await fails("self_grant", run(a("iv"), (q) => h.assign(q, A.tenant, jobA, A.iv, true)));
   await fails("forbidden", run(a("iv"), (q) => h.unassign(q, jobA, A.lead)));
-  await fails("forbidden", run(a("iv"), (q) => h.editPerson(q, A.iv, true, true, true)));
+  await fails("forbidden", run(a("iv"), (q) => edit(q, A.iv, true, true, true)));
   assert.deepEqual((await run(a("iv"), h.people)).map((p) => p.name), ["面試官"]);
   assert.deepEqual(await run(a("iv"), (q) => q("select * from iv.audit")), []);
 });
 
 test("one lead doesn't see or change another's job", async () => {
   await fails("not_found", run(a("lead"), (q) => h.job(q, jobA2)));
-  await fails("forbidden", run(a("lead"), (q) => h.assign(q, A.tenant, jobA2, A.lead, true)));
+  await fails("self_grant", run(a("lead"), (q) => h.assign(q, A.tenant, jobA2, A.lead, true)));
+  await fails("forbidden", run(a("lead"), (q) => h.assign(q, A.tenant, jobA2, A.iv, false)));
 });
 
 test("an admin hands jobs over but doesn't edit them", async () => {
@@ -156,16 +160,42 @@ test("two people editing at once: the second is told", async () => {
 });
 
 test("the last admin stays, and a person switched off is out at once", async () => {
-  await fails("last_admin", run(a("admin"), (q) => h.editPerson(q, A.admin, false, false, true)));
-  await fails("last_admin", run(a("admin"), (q) => h.editPerson(q, A.admin, true, false, false)));
-  await run(a("admin"), (q) => h.editPerson(q, A.iv, false, false, false));
+  await fails("last_admin", run(a("admin"), (q) => edit(q, A.admin, false, false, true)));
+  await fails("last_admin", run(a("admin"), (q) => edit(q, A.admin, true, false, false)));
+  await run(a("admin"), (q) => edit(q, A.iv, false, false, false));
   assert.deepEqual(await run(a("iv"), h.jobs), []);
   assert.deepEqual(await run(a("iv"), (q) => q("select * from iv.my_tenants()")), []);
-  await run(a("admin"), (q) => h.editPerson(q, A.iv, false, false, true));
+  await run(a("admin"), (q) => edit(q, A.iv, false, false, true));
   // 收回招募權限後，掛名負責人也不能再改
-  await run(a("admin"), (q) => h.editPerson(q, A.lead, false, false, true));
+  await run(a("admin"), (q) => edit(q, A.lead, false, false, true));
   await fails("forbidden", run(a("lead"), (q) => h.setStatus(q, jobA, "open")));
-  await run(a("admin"), (q) => h.editPerson(q, A.lead, false, true, true));
+  await run(a("admin"), (q) => edit(q, A.lead, false, true, true));
+});
+
+test("an admin can't give themselves a way in", async () => {
+  await fails("self_grant", run(a("admin"), (q) => edit(q, A.admin, true, true, true)));
+  for (const lead of [true, false]) await fails("self_grant", run(a("admin"), (q) => h.assign(q, A.tenant, jobA, A.admin, lead)));
+});
+
+test("a job whose leads have all left is shown, and only a working lead counts", async () => {
+  await run(a("lead"), (q) => h.assign(q, A.tenant, jobA, A.lead2, true));
+  await run(a("admin"), (q) => edit(q, A.lead2, false, true, false));
+  await fails("last_lead", run(a("lead"), (q) => h.unassign(q, jobA, A.lead)));
+  // 停用要立刻生效，所以最後一位負責人也能停用，但職缺會標示
+  await run(a("admin"), (q) => edit(q, A.lead, false, true, false));
+  assert.equal((await run(a("admin"), (q) => h.job(q, jobA))).led, false);
+  await run(a("admin"), (q) => edit(q, A.lead, false, true, true));
+  await run(a("admin"), (q) => edit(q, A.lead2, false, true, true));
+  assert.equal((await run(a("admin"), (q) => h.job(q, jobA))).led, true);
+  await run(a("lead"), (q) => h.unassign(q, jobA, A.lead2));
+});
+
+test("an old page can't switch someone back on", async () => {
+  const old = (await run(a("admin"), h.people)).find((p) => p.account_id === A.iv)!.version;
+  await run(a("admin"), (q) => h.editPerson(q, A.iv, old, false, false, false));
+  await fails("changed", run(a("admin"), (q) => h.editPerson(q, A.iv, old, false, true, true)));
+  assert.deepEqual(await run(a("iv"), h.jobs), []);
+  await run(a("admin"), (q) => edit(q, A.iv, false, false, true));
 });
 
 test("a suspended company is shut for everyone in it only", async () => {
@@ -183,6 +213,7 @@ test("signing in needs an invitation and stays with one Google account", async (
   assert.equal(await signIn(" IV@a.test", "s2"), A.iv);
   assert.equal(await signIn("iv@a.test", "s2"), A.iv);
   await fails("rebind", signIn("iv@a.test", "other"));
+  await fails("rebind", signIn("lead@a.test", "s2"));
 });
 
 test("changes are on record without their contents, and the record can't be changed", async () => {
