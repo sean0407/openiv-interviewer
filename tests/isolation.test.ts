@@ -53,7 +53,7 @@ async function hiringRows() {
   await put("update iv.standards set status = 'final' where id = $1", [standard]);
   const candidate = await put("insert into iv.candidates (tenant_id, job_id, name, email) values ($1, $2, '應徵者', 'c@example.com') returning id", [t, jobA]);
   await put("insert into iv.resumes (tenant_id, candidate_id, body) values ($1, $2, '履歷')", [t, candidate]);
-  const notice = await put("insert into iv.notices (tenant_id, version, body, backup_days) values ($1, 1, '告知', 7) returning id", [t]);
+  const notice = await put("insert into iv.notices (tenant_id, version, body, backup_days, contact_email) values ($1, 1, '告知', 7, 'hr@example.com') returning id", [t]);
   await put("update iv.notices set published_at = now() where id = $1", [notice]);
   await put("insert into iv.invites (tenant_id, candidate_id, notice_id, token_hash) values ($1, $2, $3, $4)", [t, candidate, notice, "a".repeat(64)]);
   for (const item of ["transcript", "ai_score"])
@@ -109,8 +109,8 @@ test("the app holds exactly these rights and nothing else", async () => {
     "jobs UPDATE description,status,title",
     "lines INSERT client_id,end_ms,id,interview_id,speaker,start_ms,tenant_id,text",
     "memberships UPDATE active,can_hire,is_admin,name",
-    "notices INSERT backup_days,body,id,tenant_id,version",
-    "notices UPDATE backup_days,body,published_at",
+    "notices INSERT backup_days,body,contact_email,id,tenant_id,version",
+    "notices UPDATE backup_days,body,contact_email,published_at",
     "requests UPDATE handled_by,result",
     "resumes INSERT body,candidate_id,follow_ups,id,tenant_id",
     "resumes UPDATE body,follow_ups",

@@ -16,6 +16,11 @@ test("掃得到資料庫丟出的代碼，而且沒有掃不到的寫法", () =>
   for (const code of codes) assert.match(code, /^[a-z][a-z0-9_]*$/);
 });
 
+test("佔位值的告知頁發不了連結：old_notice 有給人看的句子", () => {
+  assert.ok(codes.includes("old_notice"));
+  assert.match(MESSAGES.old_notice ?? "", /[一-鿿]/);
+});
+
 test("每一個代碼在 core/errors.ts 都有中文句子", () => {
   const missing = codes.filter((c) => !Object.hasOwn(MESSAGES, c) || !/[一-鿿]/.test(MESSAGES[c]!) || (c !== "unavailable" && MESSAGES[c] === MESSAGES.unavailable));
   assert.deepEqual(missing, []);
