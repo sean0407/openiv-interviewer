@@ -8,7 +8,7 @@ do $$ begin
 end $$;
 drop trigger check_order_entry on iv.quota_ledger;
 drop function iv.pay_start(text, text, text, text, text, timestamptz), iv.pay_refund_block(uuid, timestamptz), iv.pay_refund(uuid, timestamptz), iv.pay_paid(text, integer, text, text, timestamptz),
-  iv.pay_unpaid(text, text, timestamptz), iv.pay_next(timestamptz, text), iv.pay_checks_paused(timestamptz), iv.pay_auth_bad(uuid, integer, timestamptz), iv.pay_check(text, text, text, text, text, timestamptz), iv.pay_draft(text, text, text, text, text, timestamptz), iv.pay_unfinished(), iv.pay_refunded(uuid, timestamptz), iv.pay_refund_failed(uuid, integer), iv.pay_invoice_next(timestamptz),
+  iv.pay_unpaid(text, text, timestamptz), iv.pay_next(timestamptz, text), iv.pay_checks_paused(timestamptz), iv.pay_auth_bad(uuid, integer, timestamptz), iv.pay_refund_seen(uuid, integer, timestamptz), iv.pay_check(text, text, text, text, text, timestamptz), iv.pay_draft(text, text, text, text, text, timestamptz), iv.pay_unfinished(), iv.pay_refunded(uuid, timestamptz), iv.pay_refund_failed(uuid, integer), iv.pay_invoice_next(timestamptz),
   iv.pay_invoice_to_ecpay(uuid, integer, timestamptz), iv.pay_invoice_done(uuid, integer, text, text, timestamptz), iv.pay_swept(timestamptz), iv.pay_pause(timestamptz), iv.pay_pause_checks(timestamptz), iv.pay_stuck(timestamptz),
   iv.pay_close_refund(text, boolean, text, timestamptz), iv.pay_set_auth(text, text, text, timestamptz), iv.pay_invoice_ecpay(text, text, timestamptz),
   iv.pay_invoice_by_hand(text, text, text, timestamptz, text, timestamptz), iv.pay_note(uuid, text, text, timestamptz, text), iv.pay_buyer(text), iv.pay_plan(text), iv.check_order_entry();

@@ -28,7 +28,7 @@ create table iv.pay_orders (
   -- 綠界的 TradeNo 與 gwsr（查信用卡明細要用）。長度限制讓卡號放不進 auth_no；銀行授權碼 auth_code 不要存
   ecpay_no text unique check (ecpay_no ~ '^[A-Za-z0-9]{1,20}$'),
   auth_no text check (auth_no ~ '^[0-9]{1,12}$'),
-  -- 退款時發現明細的授權時間和付款時間差超過一天：這個單號可能是別筆的，等人更正
+  -- 退款時發現明細的授權時間和付款時間差超過一天，或人工補的單號顯示已經退了：這個單號可能是別筆的，等人更正或結案
   auth_bad_at timestamptz,
   -- 綠界說的付款時間，不是收到通知的時間；7 天從這裡算
   paid_at timestamptz,
@@ -169,8 +169,10 @@ begin
   if v_buyer is null then raise exception 'bad_buyer_name'; end if;
   -- 綠界的發票 Email 最多 80 字，等付了錢才發現就開不出來
   if (select length(email) from iv.memberships where tenant_id = iv.tenant() and account_id = iv.me()) > 80 then raise exception 'buyer_email_too_long'; end if;
-  -- 每一張沒付的都要一直去問綠界；一直按會拖到別家公司。只算一小時內的，不會被放著沒付的卡住一天
-  if (select count(*) from iv.pay_orders where tenant_id = iv.tenant() and status = 'pending' and created_at > p_now - interval '1 hour') >= 5 then raise exception 'too_many_orders'; end if;
+  -- 每一張沒付的都要一直去問綠界；一直按會拖到別家公司。待付款只算一小時內的，不會被放著沒付的卡住一天；
+  -- 失敗、逾時的還要回頭查 7 天，所以 24 小時內沒付成的合計也有上限
+  if (select count(*) from iv.pay_orders where tenant_id = iv.tenant() and status = 'pending' and created_at > p_now - interval '1 hour') >= 5
+    or (select count(*) from iv.pay_orders where tenant_id = iv.tenant() and status in ('pending', 'failed', 'expired') and created_at > p_now - interval '24 hours') >= 20 then raise exception 'too_many_orders'; end if;
   -- 排程停了，漏掉的通知補不回、發票也不會開，所以不收新的錢
   if not exists (select 1 from iv.pay_state where swept_at >= p_now - interval '60 minutes') then raise exception 'pay_stopped'; end if;
 end $$;
@@ -275,7 +277,7 @@ begin
 end $$;
 -- 排程：領一筆該問綠界的，沒有就 0 列。分三類領，待付款再多也不會擋到別類：refund 退款處理中的，每 10 分鐘；
 -- pending 待付款的，下單一小時內每 10 分鐘、之後每小時；late 下單 7 天內失敗或逾時的，每 12 小時（可能其實付了）。
--- 同一類裡最久沒問的先。鎖著的跳過，不等。綠界要求暫停時一律不給。不回公司、抬頭、統編與手機條碼
+-- 同一類裡最久沒問的先；late 先看公司，最久沒輪到的公司先，一家累積很多筆也不會讓別家等過 7 天。鎖著的跳過，不等。綠界要求暫停時一律不給。不回公司、抬頭、統編與手機條碼
 create function iv.pay_next(p_now timestamptz, p_kind text) returns table (id uuid, trade_no text, amount integer, status text, ecpay_no text, auth_no text, tries integer, created_at timestamptz, paid_at timestamptz)
 language sql volatile security definer set search_path = pg_catalog, pg_temp as $$
   update iv.pay_orders u set tried_at = p_now, tries = u.tries + 1 where u.id = (
@@ -284,7 +286,8 @@ language sql volatile security definer set search_path = pg_catalog, pg_temp as 
           when 'late' then o.status in ('failed', 'expired') and o.created_at > p_now - interval '7 days' else false end
         and coalesce(o.tried_at, o.created_at) <= p_now - case when p_kind = 'late' then interval '12 hours'
           when p_kind = 'pending' and o.created_at <= p_now - interval '1 hour' then interval '1 hour' else interval '10 minutes' end
-      order by coalesce(o.tried_at, o.created_at) limit 1 for no key update skip locked)
+      order by case when p_kind = 'late' then (select max(t.tried_at) from iv.pay_orders t where t.tenant_id = o.tenant_id and t.status in ('failed', 'expired') and t.created_at > p_now - interval '7 days') end nulls first,
+        coalesce(o.tried_at, o.created_at) limit 1 for no key update skip locked)
     returning u.id, u.trade_no, u.amount, u.status, u.ecpay_no, u.auth_no, u.tries, u.created_at, u.paid_at $$;
 -- 驗證暫停中。發票開不成、排程要再驗證一次手機條碼時，送出前先看
 create function iv.pay_checks_paused(p_now timestamptz) returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
@@ -304,6 +307,19 @@ begin
   if v_status is distinct from 'refunding' then raise exception 'refund_state'; end if;
   update iv.pay_orders set status = 'refunded', refunded_at = p_now, tried_at = null where id = p_order;
   update iv.pay_invoices set status = 'none' where order_id = p_order and status = 'todo' and tries = 0;
+  return true;
+end $$;
+-- 退款時明細顯示已取消或已退。綠界自己給的單號就是退完了，回 true；人工補的可能是別筆，不能當成退完：
+-- 記下來、pay_stuck 馬上列出，回 false，等人到後台確認後結案。只收最後一次的回報
+create function iv.pay_refund_seen(p_order uuid, p_tries integer, p_now timestamptz) returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare o iv.pay_orders;
+begin
+  select * into o from iv.pay_orders where id = p_order for no key update;
+  if o.status = 'refunding' and exists (select 1 from jsonb_array_elements(o.closings) c where c ->> 'auth_no' = o.auth_no) then
+    perform iv.pay_auth_bad(p_order, p_tries, p_now);
+    return false;
+  end if;
+  perform iv.pay_refunded(p_order, p_now);
   return true;
 end $$;
 -- 綠界明確拒絕而且確定一毛都沒退：場次加回來。p_tries 不是最後一次就不做（回 false）：舊的一次晚回來時，新的一次可能正在退
@@ -387,7 +403,7 @@ create function iv.pay_pause(p_now timestamptz) returns void language sql volati
 create function iv.pay_pause_checks(p_now timestamptz) returns void language sql volatile security definer set search_path = pg_catalog, pg_temp as $$
   update iv.pay_state set checks_paused_until = p_now + interval '30 minutes' $$;
 
--- 給排程與營運：卡超過 24 小時的退款（refund）與該開、該作廢的發票（invoice），以及退款要用的授權單號有問題的（auth）：找了 1 小時還沒有，或可能是別筆的（馬上列）。只有訂單編號，沒有公司與個資
+-- 給排程與營運：卡超過 24 小時的退款（refund）與該開、該作廢的發票（invoice），以及退款要用的授權單號有問題的（auth）：找了 1 小時還沒有，或可能是別筆的、人工補的卻顯示已經退了（馬上列）。只有訂單編號，沒有公司與個資
 create function iv.pay_stuck(p_now timestamptz) returns table (kind text, trade_no text, since timestamptz) language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select x.kind, x.trade_no, x.since from (
     select case when o.auth_no is null or o.auth_bad_at is not null then 'auth' else 'refund' end, o.trade_no, coalesce(o.auth_bad_at, o.refund_at), case when o.auth_bad_at is not null then interval '0' when o.auth_no is null then interval '1 hour' else interval '24 hours' end from iv.pay_orders o where o.status = 'refunding'
@@ -466,7 +482,7 @@ end $$;
 
 -- 權限：先全部收回，再逐項給。網站只讀畫面要的欄位，一欄都寫不進
 revoke all on function iv.check_order_entry(), iv.keep_payment(), iv.pay_plan(text), iv.pay_buyer(text), iv.pay_draft(text, text, text, text, text, timestamptz), iv.pay_start(text, text, text, text, text, timestamptz), iv.pay_refund_block(uuid, timestamptz),
-  iv.pay_refund(uuid, timestamptz), iv.pay_unfinished(), iv.pay_check(text, text, text, text, text, timestamptz), iv.pay_paid(text, integer, text, text, timestamptz), iv.pay_unpaid(text, text, timestamptz), iv.pay_next(timestamptz, text), iv.pay_checks_paused(timestamptz), iv.pay_auth_bad(uuid, integer, timestamptz), iv.pay_refunded(uuid, timestamptz),
+  iv.pay_refund(uuid, timestamptz), iv.pay_unfinished(), iv.pay_check(text, text, text, text, text, timestamptz), iv.pay_paid(text, integer, text, text, timestamptz), iv.pay_unpaid(text, text, timestamptz), iv.pay_next(timestamptz, text), iv.pay_checks_paused(timestamptz), iv.pay_auth_bad(uuid, integer, timestamptz), iv.pay_refund_seen(uuid, integer, timestamptz), iv.pay_refunded(uuid, timestamptz),
   iv.pay_refund_failed(uuid, integer), iv.pay_invoice_next(timestamptz), iv.pay_invoice_to_ecpay(uuid, integer, timestamptz), iv.pay_invoice_done(uuid, integer, text, text, timestamptz),
   iv.pay_swept(timestamptz), iv.pay_pause(timestamptz), iv.pay_pause_checks(timestamptz), iv.pay_stuck(timestamptz), iv.pay_note(uuid, text, text, timestamptz, text), iv.pay_close_refund(text, boolean, text, timestamptz),
   iv.pay_set_auth(text, text, text, timestamptz), iv.pay_invoice_ecpay(text, text, timestamptz), iv.pay_invoice_by_hand(text, text, text, timestamptz, text, timestamptz) from public;
@@ -474,7 +490,7 @@ grant select (id, tenant_id, trade_no, plan, credits, amount, status, tax_id, ca
 grant select (order_id, tenant_id, status, number, issued_at, ecpay_at) on iv.pay_invoices to iv_app;
 grant execute on function iv.pay_start(text, text, text, text, text, timestamptz), iv.pay_refund_block(uuid, timestamptz), iv.pay_refund(uuid, timestamptz), iv.pay_unfinished(), iv.pay_check(text, text, text, text, text, timestamptz) to iv_app;
 grant usage on schema iv to iv_pay, iv_ops;
-grant execute on function iv.pay_paid(text, integer, text, text, timestamptz), iv.pay_unpaid(text, text, timestamptz), iv.pay_next(timestamptz, text), iv.pay_checks_paused(timestamptz), iv.pay_auth_bad(uuid, integer, timestamptz), iv.pay_refunded(uuid, timestamptz),
+grant execute on function iv.pay_paid(text, integer, text, text, timestamptz), iv.pay_unpaid(text, text, timestamptz), iv.pay_next(timestamptz, text), iv.pay_checks_paused(timestamptz), iv.pay_auth_bad(uuid, integer, timestamptz), iv.pay_refund_seen(uuid, integer, timestamptz), iv.pay_refunded(uuid, timestamptz),
   iv.pay_refund_failed(uuid, integer), iv.pay_invoice_next(timestamptz), iv.pay_invoice_to_ecpay(uuid, integer, timestamptz), iv.pay_invoice_done(uuid, integer, text, text, timestamptz),
   iv.pay_swept(timestamptz), iv.pay_pause(timestamptz), iv.pay_pause_checks(timestamptz), iv.pay_stuck(timestamptz) to iv_pay;
 grant execute on function iv.pay_stuck(timestamptz), iv.pay_close_refund(text, boolean, text, timestamptz), iv.pay_set_auth(text, text, text, timestamptz),
