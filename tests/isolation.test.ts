@@ -88,7 +88,7 @@ test("the app holds exactly these rights and nothing else", async () => {
   const rows = await on.tx((q) => q(`select c.relname || ' ' || x.privilege_type as r from pg_class c, aclexplode(c.relacl) x
     where c.relnamespace = 'iv'::regnamespace and x.grantee = 'iv_app'::regrole order by 1`));
   assert.deepEqual(rows.map((r) => r.r), [
-    "ai_scores SELECT", "ai_usage SELECT", "assignments DELETE", "assignments SELECT", "audit SELECT",
+    "ai_scores SELECT", "assignments DELETE", "assignments SELECT", "audit SELECT",
     "candidates DELETE", "candidates SELECT", "closings SELECT", "consents SELECT", "decisions SELECT", "devices SELECT",
     "interviews SELECT", "invites SELECT", "job_members DELETE", "job_members SELECT", "jobs SELECT", "lines SELECT",
     "memberships SELECT", "notices SELECT", "quota_ledger SELECT", "requests SELECT", "resumes SELECT", "scores SELECT",
@@ -135,7 +135,7 @@ test("the app holds exactly these rights and nothing else", async () => {
     where p.pronamespace = 'iv'::regnamespace and p.prorettype <> 'trigger'::regtype and has_function_privilege('iv_app', p.oid, 'execute') order by p.proname`));
   assert.deepEqual(callable.filter((f) => f.provolatile === "v").map((f) => f.proname),
     ["add_ai_usage", "add_member", "invite_consent", "invite_request", "sign_in", "start_interview"]);
-  for (const name of ["device", "invite_consents", "invite_requests", "invite_view", "my_tenants"]) assert.ok(callable.some((f) => f.proname === name), name);
+  for (const name of ["company_overview", "device", "invite_consents","invite_requests", "invite_view", "my_tenants"]) assert.ok(callable.some((f) => f.proname === name), name);
   const role = (await on.tx((q) => q("select rolsuper, rolbypassrls, rolcreaterole, rolcreatedb from pg_roles where rolname = 'iv_app'")))[0]!;
   assert.deepEqual(Object.values(role), [false, false, false, false]);
 });
@@ -155,7 +155,10 @@ test("no one reads or changes another company, in any table", async () => {
     const real = (await on.tx((q) => q(`select count(*)::int as n from iv.${t} where tenant_id = $1`, [A.tenant])))[0]!.n;
     assert.ok(real > 0, `${t} has rows to steal`);
     for (const who of strangers) {
-      assert.equal((await run(who, (q) => q(`select count(*)::int as n from iv.${t} where tenant_id = $1`, [A.tenant])))[0]!.n, 0, `${t} is read`);
+      const read = () => run(who, (q) => q(`select count(*)::int as n from iv.${t} where tenant_id = $1`, [A.tenant]));
+      // AI 用量明細連自己公司都讀不到
+      if (t === "ai_usage") await assert.rejects(read(), { code: "42501" }, t);
+      else assert.equal((await read())[0]!.n, 0, `${t} is read`);
     }
   }
   for (const who of strangers) {

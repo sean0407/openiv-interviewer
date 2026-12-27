@@ -1,0 +1,407 @@
+// CONTRACT.md 的並行規則：真的 Postgres、多條連線、網站身分。寫功能的人不能改這個檔。
+//
+// 資料庫由「不是超級使用者」的擁有者套用 db/*.sql（和 Neon 上的權限相近），網站用 NOINHERIT 的登入帳號再切成 iv_app。
+// 要證明鎖得住的案例：先讓第一個交易做完動作但不提交，確認第二個交易真的在等（pg_stat_activity），再放行。
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import EmbeddedPostgres from "embedded-postgres";
+import postgres from "postgres";
+import { as, db as siteDb, type Db, type Query, type Row, type Who } from "../core/db.ts";
+import * as h from "../core/hiring.ts";
+import { openCompany } from "../core/tenants.ts";
+
+const POOL = 30;
+let dir: string, port: number, server: EmbeddedPostgres;
+let root: postgres.Sql, ownerSql: postgres.Sql, appSql: postgres.Sql;
+let owner: Db, app: Db;
+
+const freePort = () => new Promise<number>((resolve, reject) => {
+  const s = createServer();
+  s.once("error", reject);
+  s.listen(0, "127.0.0.1", () => {
+    const { port } = s.address() as AddressInfo;
+    s.close(() => resolve(port));
+  });
+});
+const connect = (username: string, database: string, max: number) =>
+  postgres({ host: "127.0.0.1", port, username, password: "test-only", database, max, onnotice: () => {}, connection: { lock_timeout: 6000, statement_timeout: 8000 } });
+const asDb = (sql: postgres.Sql): Db => ({
+  tx: (run) => sql.begin((t) => run(async (text, params) => [...(await t.unsafe(text, (params ?? []) as any[]))] as Row[])) as Promise<any>,
+  end: () => sql.end()
+});
+
+before(async () => {
+  dir = mkdtempSync(join(tmpdir(), "iv-parallel-"));
+  port = await freePort();
+  server = new EmbeddedPostgres({
+    databaseDir: join(dir, "data"), port, user: "postgres", password: "test-only", persistent: false,
+    initdbFlags: ["--encoding=UTF8", "--locale=C"],
+    postgresFlags: ["-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories=", "-c", "fsync=off", "-c", "max_connections=80", "-c", "deadlock_timeout=200ms"],
+    onLog: () => {}, onError: () => {}
+  });
+  await server.initialise();
+  await server.start();
+  root = connect("postgres", "postgres", 2);
+  await root.unsafe("create role iv_boss login password 'test-only' nosuperuser createrole createdb nobypassrls noreplication");
+  await root.unsafe("create database iv owner iv_boss");
+  ownerSql = connect("iv_boss", "iv", 4);
+  owner = asDb(ownerSql);
+  const folder = join(process.cwd(), "db");
+  for (const name of readdirSync(folder).filter((f) => /^\d+_.*\.sql$/.test(f)).sort())
+    await ownerSql.begin((t) => t.unsafe(readFileSync(join(folder, name), "utf8")));
+  await ownerSql.unsafe("create role iv_login login noinherit password 'test-only'");
+  await ownerSql.unsafe("grant iv_app to iv_login");
+  appSql = connect("iv_login", "iv", POOL);
+  app = asDb(appSql);
+}, { timeout: 25000 });
+
+after(async () => {
+  await Promise.all([appSql?.end({ timeout: 2 }), ownerSql?.end({ timeout: 2 }), root?.end({ timeout: 2 })]);
+  await server?.stop();
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+const sys = (sql: string, params?: unknown[]) => owner.tx((q) => q(sql, params));
+const n = async (sql: string, params?: unknown[]) => Number((await sys(sql, params))[0]!.n);
+const NOBODY: Who = { me: null, tenant: null };
+
+// ---- 兩個交易怎麼交錯 ----
+type Step = (q: Query) => Promise<unknown>;
+type Outcome = { ok: true; rows: any; code?: undefined; message?: undefined } | { ok: false; code: string; message: string; rows?: undefined };
+const outcome = (p: Promise<unknown>): Promise<Outcome> =>
+  p.then((rows): Outcome => ({ ok: true, rows }), (e): Outcome => ({ ok: false, code: e.code, message: e.message }));
+const run = (who: Who, step: Step) => outcome(as(who, step, app));
+const waiting = async () => Number((await root`select count(*)::int as n from pg_stat_activity where datname = 'iv' and wait_event_type = 'Lock'`)[0]!.n);
+
+/** first 做完但先不提交；second 一定要卡住等它。放行後回傳兩邊的結果。 */
+async function inTurn(first: [Who, Step], second: [Who, Step]) {
+  let release!: () => void, ready!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const reached = new Promise<void>((r) => { ready = r; });
+  const a = run(first[0], async (q) => { await first[1](q); ready(); await gate; });
+  let b: Promise<Outcome> | undefined;
+  try {
+    const early = await Promise.race([reached, a]);
+    if (early) assert.fail(`第一個交易就失敗了：${early.code} ${early.message}`);
+    let finished = false;
+    b = run(second[0], second[1]);
+    void b.then(() => { finished = true; });
+    for (let i = 0; ; i++) {
+      if (await waiting()) break;
+      // 訊息裡的 await 會先執行，所以只在真的跑完時才組訊息
+      if (finished) assert.fail(`第二個交易沒有等第一個（沒鎖住）：${JSON.stringify(await b)}`);
+      assert.ok(i < 300, "等不到第二個交易卡在鎖上");
+      await sleep(10);
+    }
+  } finally {
+    release();
+  }
+  const done = await a;
+  assert.ok(done.ok, `第一個交易提交失敗：${done.code} ${done.message}`);
+  return await b!;
+}
+
+/** 每個都先開好自己的交易，全部到齊才一起動手。 */
+async function together(jobs: [Who, Step][]) {
+  assert.ok(jobs.length <= POOL);
+  let arrived = 0, go!: () => void;
+  const all = new Promise<void>((r) => { go = r; });
+  return Promise.all(jobs.map(([who, step]) => run(who, async (q) => {
+    if (++arrived === jobs.length) go();
+    await all;
+    return step(q);
+  })));
+}
+const noDeadlock = (got: Outcome[]) => {
+  for (const r of got) if (!r.ok) assert.ok(["P0001", "42501", "23503", "23505"].includes(r.code), `不該出現的錯誤（40P01 是死鎖、55P03 是鎖等太久）：${r.code} ${r.message}`);
+};
+
+// ---- 假資料 ----
+let count = 0;
+async function company(credits: number) {
+  const s = `p${++count}`;
+  const { tenant, ids } = await openCompany(owner, s, [
+    { email: `admin@${s}.test`, name: "管理員", admin: true }, { email: `lead@${s}.test`, name: "負責人", hire: true }, { email: `iv@${s}.test`, name: "面試官" }
+  ]);
+  const lead: Who = { me: ids[1]!, tenant }, iv: Who = { me: ids[2]!, tenant };
+  const job = await as(lead, (q) => h.addJob(q, { me: ids[1]!, tenant }, "職缺", ""), app);
+  const one = async (sql: string, params: unknown[]) => (await sys(`${sql} returning id`, params))[0]!.id as string;
+  const standard = await one("insert into iv.standards (tenant_id, job_id, version) values ($1, $2, 1)", [tenant, job]);
+  const skills: string[] = [];
+  const skill = (standardId: string, i: number) => one("insert into iv.skills (tenant_id, standard_id, name, description, questions, levels, position) values ($1, $2, '能力', '說明', array['題'], array['1','2','3','4','5'], $3)", [tenant, standardId, i]);
+  for (let i = 1; i <= 4; i++) skills.push(await skill(standard, i));
+  await sys("update iv.standards set status = 'final' where id = $1", [standard]);
+  const notice = await one("insert into iv.notices (tenant_id, version, body, backup_days) values ($1, 1, '告知', 7)", [tenant]);
+  await sys("update iv.notices set published_at = now() where id = $1", [notice]);
+  if (credits) await sys("insert into iv.quota_ledger (tenant_id, kind, amount) values ($1, 'trial', $2)", [tenant, credits]);
+
+  const planned = async () => {
+    const c = await one("insert into iv.candidates (tenant_id, job_id, name, email) values ($1, $2, '應徵者', 'c@example.com')", [tenant, job]);
+    const token = randomUUID() + randomUUID();
+    await sys("insert into iv.invites (tenant_id, candidate_id, notice_id, token_hash) values ($1, $2, $3, $4)", [tenant, c, notice, createHash("sha256").update(token).digest("hex")]);
+    for (const item of ["transcript", "ai_score"]) await sys("insert into iv.consents (tenant_id, candidate_id, item, granted, notice_id) values ($1, $2, $3, true, $4)", [tenant, c, item, notice]);
+    await sys("insert into iv.assignments (tenant_id, candidate_id, account_id) values ($1, $2, $3)", [tenant, c, ids[2]!]);
+    const id = await one("insert into iv.interviews (tenant_id, candidate_id, standard_id, mode) values ($1, $2, $3, 'room')", [tenant, c, standard]);
+    return { id, c, token };
+  };
+  const start = (id: string): Step => (q) => q("select iv.start_interview($1, 'room')", [id]);
+  const say = (id: string, client: string = randomUUID()): Step => (q) =>
+    q("insert into iv.lines (tenant_id, interview_id, client_id, speaker, text, start_ms, end_ms) values ($1, $2, $3, 'candidate', '一句', 0, 1)", [tenant, id, client]);
+  /** 已開場、有一句應徵者的話 */
+  const live = async () => {
+    const x = await planned();
+    await as(iv, start(x.id), app);
+    await as(iv, say(x.id), app);
+    const line = (await sys("select id from iv.lines where interview_id = $1", [x.id]))[0]!.id as string;
+    return { ...x, line };
+  };
+  const aiScore = (x: { id: string; line: string }, skillId = skills[0]!): Step => (q) =>
+    q("insert into iv.ai_scores (tenant_id, interview_id, skill_id, standard_id, score, reason, line_ids, model) values ($1, $2, $3, $4, 3, '依原話', array[$5::uuid], 'fake')", [tenant, x.id, skillId, standard, x.line]);
+  const score = (id: string, skillId: string, submitted: boolean): Step => (q) =>
+    q(`insert into iv.scores (tenant_id, interview_id, account_id, skill_id, score, reason, submitted_at) values ($1, $2, $3, $4, 3, '', ${submitted ? "now()" : "null"})`, [tenant, id, ids[2]!, skillId]);
+  const withdraw = (token: string, item: string): Step => (q) => q("select iv.invite_consent($1, $2, false)", [token, item]);
+  const erase = (c: string): Step => (q) => q("delete from iv.candidates where id = $1", [c]);
+  const used = () => n("select count(*)::int as n from iv.quota_ledger where tenant_id = $1 and kind = 'use'", [tenant]);
+  return { tenant, ids, lead, iv, job, standard, skills, skill, notice, planned, live, start, say, aiScore, score, withdraw, erase, used };
+}
+
+describe("環境", () => {
+  test("非超級使用者套得上 db/*.sql；網站的登入帳號通過 core/db.ts 的檢查", async () => {
+    const r = (await root`select rolsuper, rolbypassrls from pg_roles where rolname = 'iv_boss'`)[0]!;
+    assert.deepEqual([r.rolsuper, r.rolbypassrls], [false, false]);
+    process.env.DATABASE_URL = `postgres://iv_login:test-only@127.0.0.1:${port}/iv`;
+    try {
+      const site = await siteDb();
+      assert.equal((await as(NOBODY, (q) => q("select current_user as u"), site))[0]!.u, "iv_app");
+      await site.end();
+    } finally {
+      delete process.env.DATABASE_URL;
+    }
+  });
+});
+
+describe("扣場", () => {
+  test("剩 1 場：第二個開場要等第一個，然後被拒", async () => {
+    const s = await company(1);
+    const x = await s.planned(), y = await s.planned();
+    const second = await inTurn([s.iv, s.start(x.id)], [s.iv, s.start(y.id)]);
+    assert.deepEqual([second.ok, second.message], [false, "no_interviews_left"]);
+    assert.equal(await n("select count(*)::int as n from iv.interviews where tenant_id = $1 and status = 'live'", [s.tenant]), 1);
+  });
+
+  test("剩 1 場時 20 個同時開場，只成功一個", async () => {
+    const s = await company(1);
+    const list = [];
+    for (let i = 0; i < 20; i++) list.push(await s.planned());
+    const got = await together(list.map((x) => [s.iv, s.start(x.id)]));
+    assert.equal(got.filter((r) => r.ok).length, 1);
+    for (const r of got) if (!r.ok) assert.equal(r.message, "no_interviews_left");
+    assert.equal(await n("select count(*)::int as n from iv.interviews where tenant_id = $1 and status = 'live'", [s.tenant]), 1);
+  });
+
+  test("同一場同時寫第一句：全部寫得進、只扣一次（同一個 client_id 只留一句）", async () => {
+    const s = await company(3);
+    const x = await s.planned(), y = await s.planned();
+    await as(s.iv, s.start(x.id), app);
+    await as(s.iv, s.start(y.id), app);
+    const got = await together(Array.from({ length: 20 }, () => [s.iv, s.say(x.id)] as [Who, Step]));
+    assert.deepEqual(got.filter((r) => !r.ok), []);
+    assert.equal(await n("select count(*)::int as n from iv.lines where interview_id = $1", [x.id]), 20);
+    assert.equal(await s.used(), 1);
+    const client = randomUUID();
+    const same = await together(Array.from({ length: 10 }, () => [s.iv, s.say(y.id, client)] as [Who, Step]));
+    noDeadlock(same);
+    assert.equal(await n("select count(*)::int as n from iv.lines where interview_id = $1", [y.id]), 1);
+    assert.equal(await s.used(), 2);
+  });
+});
+
+describe("撤回同意：撤回完成後不再有新的寫入", () => {
+  test("正在寫的那一句提交之前，撤回不能算完成", async () => {
+    const s = await company(2);
+    const x = await s.live();
+    const second = await inTurn([s.iv, s.say(x.id)], [NOBODY, s.withdraw(x.token, "transcript")]);
+    assert.ok(second.ok, second.message);
+    assert.equal((await run(s.iv, s.say(x.id))).message, "no_consent");
+  });
+
+  test("撤回還沒提交時開始寫的句子，要等撤回完，然後被拒", async () => {
+    const s = await company(2);
+    const x = await s.live();
+    const second = await inTurn([NOBODY, s.withdraw(x.token, "transcript")], [s.iv, s.say(x.id)]);
+    assert.deepEqual([second.ok, second.message], [false, "no_consent"]);
+  });
+
+  test("開場也一樣：撤回還沒提交時按開始，要等撤回完，然後被拒", async () => {
+    const s = await company(2);
+    const x = await s.planned();
+    const second = await inTurn([NOBODY, s.withdraw(x.token, "transcript")], [s.iv, s.start(x.id)]);
+    assert.deepEqual([second.ok, second.message], [false, "no_consent"]);
+  });
+
+  test("AI 分數：正在寫的提交前撤回不能算完成；撤回中開始寫的被拒", async () => {
+    const s = await company(3);
+    const x = await s.live(), y = await s.live();
+    const after = await inTurn([s.lead, s.aiScore(x)], [NOBODY, s.withdraw(x.token, "ai_score")]);
+    assert.ok(after.ok, after.message);
+    assert.equal((await run(s.lead, s.aiScore(x, s.skills[1]!))).message, "no_consent");
+    const late = await inTurn([NOBODY, s.withdraw(y.token, "ai_score")], [s.lead, s.aiScore(y)]);
+    assert.deepEqual([late.ok, late.message], [false, "no_consent"]);
+  });
+
+  test("很多句與撤回同時發生：撤回完成那一刻之後，句數不再增加", async () => {
+    const s = await company(2);
+    for (let round = 0; round < 3; round++) {
+      await sys("insert into iv.quota_ledger (tenant_id, kind, amount) values ($1, 'purchase', 1)", [s.tenant]);
+      const x = await s.live();
+      const lines = () => n("select count(*)::int as n from iv.lines where interview_id = $1", [x.id]);
+      const writing = Array.from({ length: 12 }, () => run(s.iv, s.say(x.id)));
+      const off = await run(NOBODY, s.withdraw(x.token, "transcript"));
+      const atWithdraw = await lines();
+      const got = await Promise.all(writing);
+      assert.ok(off.ok, off.message);
+      noDeadlock(got);
+      assert.equal(await lines(), atWithdraw);
+    }
+  });
+});
+
+describe("交分", () => {
+  test("同一筆草稿同時交分：第二個要等，然後交不了；交出的時間不被蓋掉", async () => {
+    const s = await company(1);
+    const x = await s.live();
+    await as(s.iv, s.score(x.id, s.skills[0]!, false), app);
+    const submit: Step = (q) => q("update iv.scores set submitted_at = now() where interview_id = $1 and skill_id = $2 returning id", [x.id, s.skills[0]]);
+    const second = await inTurn([s.iv, submit], [s.iv, submit]);
+    assert.ok(!second.ok ? second.message === "already_submitted" : second.rows.length === 0, JSON.stringify(second));
+  });
+
+  test("10 個同時交分，只成功一次（改草稿與直接新增都一樣）", async () => {
+    const s = await company(1);
+    const x = await s.live();
+    await as(s.iv, s.score(x.id, s.skills[0]!, false), app);
+    const submit: Step = (q) => q("update iv.scores set submitted_at = now() where interview_id = $1 and skill_id = $2 returning id", [x.id, s.skills[0]]);
+    const got = await together(Array.from({ length: 10 }, () => [s.iv, submit] as [Who, Step]));
+    assert.equal(got.filter((r) => r.ok && r.rows.length > 0).length, 1);
+    noDeadlock(got);
+    const fresh = await together(Array.from({ length: 10 }, () => [s.iv, s.score(x.id, s.skills[1]!, true)] as [Who, Step]));
+    assert.equal(fresh.filter((r) => r.ok).length, 1);
+    noDeadlock(fresh);
+  });
+});
+
+describe("定案與改能力同時發生，不會改到定案版", () => {
+  async function draft() {
+    const s = await company(0);
+    const id = (await sys("insert into iv.standards (tenant_id, job_id, version) values ($1, $2, 2) returning id", [s.tenant, s.job]))[0]!.id as string;
+    const skills: string[] = [];
+    for (let i = 1; i <= 4; i++) skills.push(await s.skill(id, i));
+    const finalize: Step = (q) => q("update iv.standards set status = 'final' where id = $1 returning id", [id]);
+    const changes: [string, Step][] = [
+      ["改名", (q) => q("update iv.skills set name = '偷改' where id = $1", [skills[0]])],
+      ["新增", (q) => q("insert into iv.skills (tenant_id, standard_id, name, description, questions, levels, position) values ($1, $2, '加的', '', array['題'], array['1','2','3','4','5'], 9)", [s.tenant, id])],
+      ["刪除", (q) => q("delete from iv.skills where id = $1", [skills[0]])]
+    ];
+    const all = () => sys("select t::text as r from iv.skills t where standard_id = $1 order by 1", [id]);
+    const status = async () => (await sys("select status from iv.standards where id = $1", [id]))[0]!.status;
+    return { s, id, skills, finalize, changes, all, status };
+  }
+
+  for (const k of [0, 1, 2]) test(`定案還沒提交時${["改能力名稱", "新增能力", "刪能力"][k]}：要等，然後被拒`, async () => {
+    const d = await draft();
+    const was = await d.all();
+    const second = await inTurn([d.s.lead, d.finalize], [d.s.lead, d.changes[k]![1]]);
+    assert.deepEqual([second.ok, second.message], [false, "standard_final"]);
+    assert.deepEqual(await d.all(), was);
+  });
+
+  test("改能力還沒提交時定案：定案要等；定案完成後內容不再變", async () => {
+    const d = await draft();
+    const second = await inTurn([d.s.lead, d.changes[0]![1]], [d.s.lead, d.finalize]);
+    assert.ok(second.ok, second.message);
+    assert.equal(await d.status(), "final");
+    assert.equal(await n("select count(*)::int as n from iv.skills where standard_id = $1 and name = '偷改'", [d.id]), 1);
+  });
+
+  test("刪到只剩 3 項的交易還沒提交時定案：要等，然後項數不對", async () => {
+    const d = await draft();
+    const second = await inTurn([d.s.lead, d.changes[2]![1]], [d.s.lead, d.finalize]);
+    assert.deepEqual([second.ok, second.message], [false, "bad_skill_count"]);
+    assert.equal(await d.status(), "draft");
+  });
+});
+
+describe("招募負責人加入與開場同時發生", () => {
+  test("開場還沒提交時把負責人加進這一場：要等，然後回 already_started", async () => {
+    const s = await company(1);
+    const x = await s.planned();
+    const join: Step = (q) => q("insert into iv.assignments (tenant_id, candidate_id, account_id) values ($1, $2, $3)", [s.tenant, x.c, s.ids[1]]);
+    const second = await inTurn([s.iv, s.start(x.id)], [s.lead, join]);
+    assert.deepEqual([second.ok, second.message], [false, "already_started"]);
+    assert.equal(await n("select count(*)::int as n from iv.assignments where candidate_id = $1 and account_id = $2", [x.c, s.ids[1]]), 0);
+  });
+});
+
+/** 還留著這位應徵者資料的表 */
+async function leftovers(x: { c: string; id: string }) {
+  const out: string[] = [];
+  for (const [table, column, value] of [
+    ["candidates", "id", x.c], ["resumes", "candidate_id", x.c], ["invites", "candidate_id", x.c], ["consents", "candidate_id", x.c], ["requests", "candidate_id", x.c],
+    ["interviews", "candidate_id", x.c], ["assignments", "candidate_id", x.c], ["decisions", "candidate_id", x.c],
+    ["lines", "interview_id", x.id], ["scores", "interview_id", x.id], ["ai_scores", "interview_id", x.id]
+  ] as const) if (await n(`select count(*)::int as n from iv.${table} where ${column} = $1`, [value])) out.push(table);
+  return out;
+}
+
+describe("刪除應徵者與寫入同時發生", () => {
+  test("寫入還沒提交時刪除：刪除要等，之後什麼都不留", async () => {
+    const s = await company(4);
+    for (const write of ["say", "score", "ai", "consent"] as const) {
+      const x = await s.live();
+      const step: [Who, Step] = write === "say" ? [s.iv, s.say(x.id)] : write === "score" ? [s.iv, s.score(x.id, s.skills[0]!, true)]
+        : write === "ai" ? [s.lead, s.aiScore(x)] : [NOBODY, s.withdraw(x.token, "transcript")];
+      const second = await inTurn(step, [s.lead, s.erase(x.c)]);
+      assert.ok(second.ok, `${write}: ${second.message}`);
+      assert.deepEqual(await leftovers(x), [], write);
+    }
+    assert.equal(await s.used(), 4, "帳不跟著刪");
+  });
+
+  test("刪除還沒提交時寫入：寫入要等，然後失敗，不留殘留", async () => {
+    const s = await company(4);
+    for (const write of ["say", "score", "ai", "consent"] as const) {
+      const x = await s.live();
+      const step: [Who, Step] = write === "say" ? [s.iv, s.say(x.id)] : write === "score" ? [s.iv, s.score(x.id, s.skills[0]!, true)]
+        : write === "ai" ? [s.lead, s.aiScore(x)] : [NOBODY, s.withdraw(x.token, "transcript")];
+      const second = await inTurn([s.lead, s.erase(x.c)], step);
+      assert.equal(second.ok, false, write);
+      noDeadlock([second]);
+      assert.deepEqual(await leftovers(x), [], write);
+    }
+  });
+});
+
+describe("混在一起也不死鎖", () => {
+  test("多場同時開場、寫逐字稿、打分、撤回、結束、刪除", async () => {
+    const s = await company(40);
+    for (let round = 0; round < 3; round++) {
+      const list = [await s.live(), await s.live(), await s.live()];
+      const next = [await s.planned(), await s.planned()];
+      const jobs: [Who, Step][] = [];
+      for (const [k, x] of list.entries()) jobs.push(
+        [s.iv, s.say(x.id)], [s.iv, s.say(x.id)], [s.iv, s.score(x.id, s.skills[0]!, true)], [s.lead, s.aiScore(x)],
+        [NOBODY, s.withdraw(x.token, "transcript")],
+        k === 0 ? [s.lead, s.erase(x.c)] : [s.iv, (q) => q("update iv.interviews set status = 'ended' where id = $1", [x.id])]
+      );
+      for (const x of next) jobs.push([s.iv, s.start(x.id)], [s.iv, s.say(x.id)], [NOBODY, s.withdraw(x.token, "ai_score")]);
+      noDeadlock(await together(jobs));
+      assert.deepEqual(await leftovers(list[0]!), []);
+    }
+  });
+});

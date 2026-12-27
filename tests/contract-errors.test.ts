@@ -1,0 +1,26 @@
+// CONTRACT.md：資料庫丟出的每一個代碼，core/errors.ts 都要有給人看的句子。直接掃 db/*.sql 的原始碼比對。
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { MESSAGES, codeOf, messageOf } from "../core/errors.ts";
+
+const folder = join(import.meta.dirname, "..", "db");
+const source = readdirSync(folder).filter((f) => f.endsWith(".sql")).map((f) => readFileSync(join(folder, f), "utf8")).join("\n").replace(/--.*$/gm, "");
+const codes = [...new Set([...source.matchAll(/\braise\s+(?:exception\s+)?'([^']*)'/gi)].map((m) => m[1]!))].sort();
+
+test("掃得到資料庫丟出的代碼，而且沒有掃不到的寫法", () => {
+  for (const need of ["forbidden", "no_consent", "no_interviews_left", "already_started", "audit_is_append_only"]) assert.ok(codes.includes(need), need);
+  // 每一個 raise 都要是「raise exception '固定代碼'」，不然上面的比對會漏掉
+  assert.equal([...source.matchAll(/\braise\b/gi)].length, [...source.matchAll(/\braise\s+(?:exception\s+)?'/gi)].length);
+  for (const code of codes) assert.match(code, /^[a-z][a-z0-9_]*$/);
+});
+
+test("每一個代碼在 core/errors.ts 都有中文句子", () => {
+  const missing = codes.filter((c) => !Object.hasOwn(MESSAGES, c) || !/[一-鿿]/.test(MESSAGES[c]!) || (c !== "unavailable" && MESSAGES[c] === MESSAGES.unavailable));
+  assert.deepEqual(missing, []);
+  for (const code of codes) {
+    assert.equal(codeOf({ code: "P0001", message: code }), code);
+    assert.equal(messageOf(code), MESSAGES[code]);
+  }
+});

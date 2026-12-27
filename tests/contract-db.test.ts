@@ -24,6 +24,9 @@
 //   tenants     新增 ai_limit_micro_usd bigint not null，預設 20000000（20 美元）
 // 其他函式：iv.start_interview(id, mode)（失敗時訊息就是 no_consent / no_interviews_left）、iv.add_ai_usage(purpose, micros)、
 //   iv.device(token) → account_id, tenant_id（不登入呼叫；無效回 0 列）
+//   iv.company_overview() → 一列：interviews_left（帳上加總）, interviews_pending（進行中還沒扣）, ai_used_micro_usd（台灣本月）,
+//     ai_limit_micro_usd, jobs, candidates, interviews（全公司的數量）
+// ai_usage 明細網站身分讀不到。招募負責人在面試開始後加入這一場，錯誤訊息就是 already_started。分數要在面試開始後才能寫。
 // 網站身分的逐欄權限以 tests/isolation.test.ts 的清單為準。
 // 應徵者連結（不登入，只能呼叫這些函式；傳「原始 token」，資料庫自己做 sha256）：
 //   iv.invite_view(token) → candidate_name, candidate_email, notice_version, notice_body, backup_days（無效回 0 列）
@@ -384,7 +387,8 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
     ]
   },
   ai_usage: {
-    read: [{ sql: of("ai_usage", "tenant_id", () => A.tenant), allow: ["admin"] }],
+    // 明細誰都讀不到，要看總數用 company_overview()
+    read: [{ sql: of("ai_usage", "tenant_id", () => A.tenant), allow: [] }],
     write: [
       { name: "直接記用量（要走 add_ai_usage）", sql: () => ins("ai_usage", mine({ day: "2020-01-02", purpose: "score", micro_usd: 100 })), allow: [] },
       // 寫到呼叫者自己目前這家公司
@@ -512,13 +516,17 @@ describe("交分前看不到別人與 AI 的分數，也推測不出有沒有", 
   test("只交了一部分、或同時是負責人但沒交分：都看不到別人與 AI 的", async () => {
     assert.equal(await reads(A.who("half"), "select 1 from iv.scores where interview_id = $1 and account_id <> $2", [A.i1, A.me.half]), false, "half scores");
     assert.equal(await reads(A.who("half"), "select 1 from iv.ai_scores where interview_id = $1", [A.i1]), false, "half ai_scores");
-    await sys("insert into iv.assignments (tenant_id, candidate_id, account_id) values ($1, $2, $3)", [A.tenant, A.c1, A.me.lead]);
-    try {
-      assert.equal(await reads(A.who("lead"), "select 1 from iv.scores where interview_id = $1", [A.i1]), false, "負責人自己也要面試時，先交分");
-      assert.equal(await reads(A.who("lead"), "select 1 from iv.ai_scores where interview_id = $1", [A.i1]), false);
-    } finally {
-      await sys("delete from iv.assignments where candidate_id = $1 and account_id = $2", [A.c1, A.me.lead]);
-    }
+    // 負責人只能在開始前加入，所以另開一家公司照順序來
+    const s = await shop(2);
+    const x = await s.planned();
+    await s.join(s.lead, x.c, s.lead.me!);
+    await s.start(x.id, "room");
+    await s.say(x.id);
+    await s.scoreAll(x.id, s.iv);
+    await s.aiScore(x.id, s.lead2);
+    assert.ok(await reads(s.iv,"select 1 from iv.ai_scores where interview_id = $1", [x.id]), "交完的人看得到（對照）");
+    assert.equal(await reads(s.lead, "select 1 from iv.scores where interview_id = $1", [x.id]), false, "負責人自己也要面試時，先交分");
+    assert.equal(await reads(s.lead, "select 1 from iv.ai_scores where interview_id = $1", [x.id]), false);
   });
 
   test("在上一場交過分，不代表看得到下一場別人的", async () => {
@@ -571,10 +579,14 @@ describe("交分前看不到別人與 AI 的分數，也推測不出有沒有", 
 let shops = 0;
 async function shop(credits: number) {
   const s = `shop${++shops}`;
-  const { tenant, ids } = await openCompany(on, s, [{ email: `admin@${s}.test`, name: "管理員", admin: true }, { email: `lead@${s}.test`, name: "負責人", hire: true }, { email: `iv@${s}.test`, name: "面試官" }]);
-  const lead: Who = { me: ids[1]!, tenant }, iv: Who = { me: ids[2]!, tenant };
+  const { tenant, ids } = await openCompany(on, s, [
+    { email: `admin@${s}.test`, name: "管理員姓名甲", admin: true }, { email: `lead@${s}.test`, name: "負責人姓名乙", hire: true }, { email: `iv@${s}.test`, name: "面試官姓名丙" },
+    { email: `lead2@${s}.test`, name: "共同負責人", hire: true }, { email: `iv2@${s}.test`, name: "第二面試官" }
+  ]);
+  const admin: Who = { me: ids[0]!, tenant }, lead: Who = { me: ids[1]!, tenant }, iv: Who = { me: ids[2]!, tenant }, lead2: Who = { me: ids[3]!, tenant }, iv2: Who = { me: ids[4]!, tenant };
   const t = { tenant_id: tenant };
   const job = await as(lead, (q) => h.addJob(q, { me: ids[1]!, tenant }, "職缺", ""), on);
+  await as(lead, (q) => h.assign(q, tenant, job, ids[3]!, true), on);
   const standard = (await add("standards", { ...t, job_id: job, version: 1 })).id as string;
   const skills: string[] = [];
   for (let i = 1; i <= 4; i++) skills.push((await add("skills", { ...t, ...skillRow(standard), position: i })).id);
@@ -597,7 +609,34 @@ async function shop(credits: number) {
   const end = (id: string) => as(iv, (q) => q("update iv.interviews set status = 'ended', ended_at = now() where id = $1", [id]), on);
   const row = async (id: string) => (await sys("select status, mode, started_at::text as started_at from iv.interviews where id = $1", [id]))[0]!;
   const used = async () => (await sys("select interview_id, amount from iv.quota_ledger where tenant_id = $1 and kind = 'use' order by interview_id", [tenant])).map((r) => [r.interview_id, r.amount]);
-  return { tenant, lead, iv, job, standard, skills, consent, planned, start, say, end, row, used };
+  const join = (by: Who, candidate_id: string, account: string) =>
+    as(by, (q) => q("insert into iv.assignments (tenant_id, candidate_id, account_id) values ($1, $2, $3)", [tenant, candidate_id, account]), on);
+  const leave = (by: Who, candidate_id: string, account: string) =>
+    as(by, (q) => q("delete from iv.assignments where candidate_id = $1 and account_id = $2", [candidate_id, account]), on);
+  const scoreStmt = (who: Who, interview_id: string, k: number, submitted: boolean) =>
+    ins("scores", { ...t, interview_id, account_id: who.me, skill_id: skills[k], score: 3, reason: "有實例", submitted_at: submitted ? new Date() : null });
+  const scoreAll = async (interview_id: string, who: Who) => {
+    for (let k = 0; k < 4; k++) await add("scores", { ...t, interview_id, account_id: who.me, skill_id: skills[k], score: 3, reason: "有實例", submitted_at: new Date() }, who);
+  };
+  const aiStmt = async (interview_id: string, k = 0) => {
+    const line = (await sys("select id from iv.lines where interview_id = $1 limit 1", [interview_id]))[0]?.id;
+    return ins("ai_scores", { ...t, interview_id, skill_id: skills[k], standard_id: standard, score: line ? 3 : null, reason: "依原話", line_ids: line ? [line] : [], model: "fake" });
+  };
+  const aiScore = async (interview_id: string, who: Who = lead, k = 0) => {
+    const [, sql, params] = await aiStmt(interview_id, k);
+    return as(who, (q) => q(sql, params), on);
+  };
+  return { tenant, admin, lead, lead2, iv, iv2, job, standard, skills, consent, planned, start, say, end, row, used, join, leave, scoreStmt, scoreAll, aiStmt, aiScore };
+}
+/** 回傳錯誤的代碼與訊息（寫得進就回「寫入成功」），試做後還原 */
+async function answer(who: Who, [, sql, params]: [string, string, unknown[]]) {
+  try {
+    await as(who, async (q) => { await q(sql, params); throw new Done(true); }, on);
+  } catch (e) {
+    if (e instanceof Done) return "寫入成功";
+    return `${(e as any).code} ${(e as any).message}`;
+  }
+  return "?";
 }
 const refused = (why: string) => ({ code: "P0001", message: why });
 
@@ -722,6 +761,155 @@ describe("扣場：iv.start_interview 與第一句逐字稿", () => {
     const ai = (score: number | null) => raw(...ins("ai_scores", { tenant_id: s.tenant, interview_id: x.id, skill_id: s.skills[0], standard_id: s.standard, score, reason: "", line_ids: [], model: "x" }));
     assert.equal(await ai(null), true);
     assert.equal(await ai(3), false);
+  });
+});
+
+describe("招募負責人只能在面試開始前加入這一場", () => {
+  const already = refused("already_started");
+
+  test("開始前可以；開始後（進行中、已結束、manual）不行；一般面試官不受限", async () => {
+    const s = await shop(3);
+    const early = await s.planned();
+    await s.join(s.lead, early.c, s.lead.me!);
+    await s.leave(s.lead, early.c, s.lead.me!);
+    await s.join(s.lead2, early.c, s.lead.me!); // 開始前退出可以再加回
+    for (const [mode, ended] of [["room", false], ["call", true], ["manual", false]] as const) {
+      const x = await s.planned();
+      await s.start(x.id, mode);
+      if (ended) await s.end(x.id);
+      await assert.rejects(s.join(s.lead, x.c, s.lead.me!), already, `${mode} 自己加`);
+      await assert.rejects(s.join(s.lead2, x.c, s.lead.me!), already, `${mode} 別的負責人代加`);
+      await assert.rejects(s.join(s.lead, x.c, s.lead2.me!), already, `${mode} 加別的負責人`);
+      await s.join(s.lead, x.c, s.iv2.me!);
+    }
+  });
+
+  test("開始後才退出：算沒被指派、看得到全部，但加不回來", async () => {
+    const s = await shop(2);
+    const x = await s.planned();
+    await s.join(s.lead, x.c, s.lead.me!);
+    await s.start(x.id, "room");
+    await s.say(x.id);
+    await s.scoreAll(x.id, s.iv);
+    assert.equal(await reads(s.lead, "select 1 from iv.scores where interview_id = $1", [x.id]), false);
+    await s.leave(s.lead, x.c, s.lead.me!);
+    assert.ok(await reads(s.lead, "select 1 from iv.scores where interview_id = $1", [x.id]));
+    for (const by of [s.lead, s.lead2]) await assert.rejects(s.join(by, x.c, s.lead.me!), already);
+    assert.equal(await writes(s.lead, "scores", ...(s.scoreStmt(s.lead, x.id, 0, true).slice(1) as [string, unknown[]])), false, "看完分數不能再打分");
+  });
+
+  test("看過上一場別人分數的負責人，就算進得了下一場，也不能回頭替上一場打分", async () => {
+    const s = await shop(3);
+    const x = await s.planned();
+    await s.start(x.id, "room");
+    await s.say(x.id);
+    await s.scoreAll(x.id, s.iv);
+    await s.end(x.id);
+    const second = (await add("interviews", { tenant_id: s.tenant, candidate_id: x.c, standard_id: s.standard, mode: "room" })).id as string;
+    assert.ok(second);
+    let joined = true;
+    await s.join(s.lead, x.c, s.lead.me!).catch((e) => { assert.equal(e.code, "P0001", e.message); joined = false; });
+    if (joined) assert.equal(await writes(s.lead, "scores", ...(s.scoreStmt(s.lead, x.id, 0, true).slice(1) as [string, unknown[]])), false);
+  });
+
+  test("被擋下的訊息和別人打了沒、AI 打了沒無關", async () => {
+    const s = await shop(3);
+    const empty = await s.planned(), full = await s.planned();
+    for (const x of [empty, full]) { await s.start(x.id, "room"); await s.say(x.id); }
+    await s.scoreAll(full.id, s.iv);
+    await s.aiScore(full.id, s.lead2);
+    const attempt = (c: string) => answer(s.lead, ins("assignments", { tenant_id: s.tenant, candidate_id: c, account_id: s.lead.me }));
+    assert.equal(await attempt(full.c), "P0001 already_started");
+    assert.equal(await attempt(empty.c), "P0001 already_started");
+  });
+
+  test("被指派又沒交分的負責人：不能觸發 AI 評分，也試不出有沒有 AI 分數；交完才可以", async () => {
+    const s = await shop(2);
+    const x = await s.planned();
+    await s.join(s.lead, x.c, s.lead.me!);
+    await s.start(x.id, "room");
+    await s.say(x.id);
+    await s.aiScore(x.id, s.lead2, 0);
+    const has = await answer(s.lead, await s.aiStmt(x.id, 0)), none = await answer(s.lead, await s.aiStmt(x.id, 1));
+    assert.match(has, /^(42501|P0001) /);
+    assert.equal(has, none);
+    await s.scoreAll(x.id, s.lead);
+    assert.equal(await answer(s.lead, await s.aiStmt(x.id, 1)), "寫入成功");
+  });
+
+  test("AI 分數每場每項能力只有一筆，不能重打", async () => {
+    const s = await shop(1);
+    const x = await s.planned();
+    await s.start(x.id, "room");
+    await s.say(x.id);
+    await s.aiScore(x.id, s.lead, 0);
+    await assert.rejects(s.aiScore(x.id, s.lead, 0), { code: "23505" });
+    const [, sql, params] = await s.aiStmt(x.id, 0);
+    await assert.rejects(sys(sql, params), { code: "23505" });
+  });
+});
+
+describe("分數要在面試開始後才能寫", () => {
+  test("排定中、沒開始就取消的都寫不進（草稿與交出都一樣）；開始後可以", async () => {
+    const s = await shop(3);
+    const x = await s.planned(), cancelled = await s.planned(), manual = await s.planned();
+    await s.end(cancelled.id);
+    const can = (id: string, submitted: boolean) => writes(s.iv, "scores", ...(s.scoreStmt(s.iv, id, 0, submitted).slice(1) as [string, unknown[]]));
+    for (const id of [x.id, cancelled.id]) for (const submitted of [false, true]) assert.equal(await can(id, submitted), false, `${id === x.id ? "排定中" : "取消"} ${submitted}`);
+    await s.start(x.id, "room");
+    await s.start(manual.id, "manual");
+    for (const id of [x.id, manual.id]) assert.equal(await can(id, false), true);
+    await s.end(x.id);
+    assert.equal(await can(x.id, true), true, "結束後還能交分");
+  });
+});
+
+describe("iv.company_overview()", () => {
+  const overview = (who: Who) => as(who, (q) => q("select * from iv.company_overview()"), on);
+  const numbers = (r: Row) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, Number(v)]));
+  async function refusedOr0(who: Who) {
+    try {
+      return (await overview(who)).length === 0;
+    } catch (e) {
+      assert.ok(DENIED.includes((e as any).code), `${(e as any).code} ${(e as any).message}`);
+      return true;
+    }
+  }
+
+  test("管理員與招募負責人（不必同時是兩者）拿到全公司的數量，沒有姓名", async () => {
+    const s = await shop(3);
+    const spent = await s.planned(), open = await s.planned(), manual = await s.planned();
+    await s.planned();
+    await s.start(spent.id, "room");
+    await s.say(spent.id);
+    await s.start(open.id, "call");
+    await s.start(manual.id, "manual");
+    await as(s.lead2, (q) => h.addJob(q, { me: s.lead2.me!, tenant: s.tenant }, "另一個職缺", ""), on);
+    await as(s.iv, (q) => q("select iv.add_ai_usage('score', 1200)"), on);
+    await sys("insert into iv.ai_usage (tenant_id, day, purpose, micro_usd) values ($1, (date_trunc('month', now() at time zone 'Asia/Taipei') - interval '1 day')::date, 'score', 999999)", [s.tenant]);
+    const want = { interviews_left: 2, interviews_pending: 1, ai_used_micro_usd: 1200, ai_limit_micro_usd: 20_000_000, jobs: 2, candidates: 4, interviews: 4 };
+    for (const [name, who] of [["管理員", s.admin], ["負責人", s.lead], ["另一位負責人", s.lead2]] as const) {
+      const rows = await overview(who);
+      assert.equal(rows.length, 1, name);
+      // 欄位剛好是這幾個數字，沒有地方放姓名
+      assert.deepEqual(Object.keys(rows[0]!).sort(), Object.keys(want).sort(), name);
+      assert.deepEqual(numbers(rows[0]!), want, name);
+    }
+  });
+
+  test("一般面試官、停用的人、沒登入、別家公司的人都叫不到；各公司只看到自己的", async () => {
+    const s = await shop(3), other = await shop(7);
+    await s.planned();
+    for (const [name, who] of [
+      ["面試官", s.iv], ["第二面試官", s.iv2], ["沒登入", NOBODY], ["只帶公司", { me: null, tenant: s.tenant }],
+      ["別家管理員換公司", { me: other.admin.me, tenant: s.tenant }], ["別家負責人換公司", { me: other.lead.me, tenant: s.tenant }]
+    ] as const) assert.ok(await refusedOr0(who), name);
+    const theirs = numbers((await overview(other.admin))[0]!);
+    assert.deepEqual([theirs.interviews_left, theirs.jobs, theirs.candidates, theirs.interviews], [7, 1, 0, 0]);
+    await sys("update iv.memberships set active = false where tenant_id = $1 and account_id = $2", [s.tenant, s.lead2.me]);
+    assert.ok(await refusedOr0(s.lead2), "停用");
+    await sys("update iv.tenants set status = 'suspended' where id = $1", [s.tenant]);
+    assert.ok(await refusedOr0(s.admin), "公司停權");
   });
 });
 
@@ -1168,8 +1356,8 @@ describe("刪除應徵者", () => {
     for (const item of ["transcript", "ai_score", "keep"]) await add("consents", { ...t, candidate_id: c, item, granted: true, notice_id: A.notice });
     await add("requests", { ...t, candidate_id: c, kind: "correct", body: `我是${secrets.name}`, handled_by: A.me.lead, result: `已改 ${secrets.email}` });
     await add("assignments", { ...t, candidate_id: c, account_id: A.me.iv1 });
-    const i = (await add("interviews", { ...t, candidate_id: c, standard_id: A.std.id, mode: "room", status: "ended" })).id as string;
-    const l = (await add("lines", { ...t, interview_id: i, client_id: randomUUID(), speaker: "candidate", text: secrets.line, start_ms: 0, end_ms: 1 })).id as string;
+    const i = (await add("interviews", { ...t, candidate_id: c, standard_id: A.std.id, mode: "room", status: "ended", started_at: new Date() })).id as string;
+    const l =(await add("lines", { ...t, interview_id: i, client_id: randomUUID(), speaker: "candidate", text: secrets.line, start_ms: 0, end_ms: 1 })).id as string;
     for (const skill_id of A.std.skills) await add("scores", { ...t, interview_id: i, account_id: A.me.iv1, skill_id, score: 3, reason: `${secrets.name}：${secrets.line}`, submitted_at: new Date() });
     await add("ai_scores", { ...t, interview_id: i, skill_id: A.std.skills[0], standard_id: A.std.id, score: 4, reason: secrets.line, line_ids: [l], model: "fake" });
     await add("decisions", { ...t, candidate_id: c, decided_by: A.me.lead, decision: "no", reason: `${secrets.name} 經驗不足` }, A.who("lead"));
