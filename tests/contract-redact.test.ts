@@ -171,6 +171,9 @@ describe("內部介面 core/redact.ts", () => {
     check(who, "林成功成功導入庫存系統，專案很成功", ["林成功"], ["成功導入庫存系統", "專案很成功"]);
     check(who, "主管稱讚林先生很細心", ["林"], ["很細心"]);
     for (const k of ["成功導入庫存系統", "上線後很成功"]) assert.equal(redact(k, who), k);
+    // 比較常當人名的，單獨出現也要遮
+    for (const given of ["建國", "志成", "國華", "玫瑰"])
+      for (const t of [`${given}，請你介紹一下自己`, `好的${given}。`]) check({ name: `林${given}`, email: "lin@example.com" }, t, [given]);
   });
 
   test("公司名、產品名、數字不能當成 Email、帳號或電話", () => {
