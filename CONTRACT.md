@@ -240,6 +240,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 |---|---|---|---|
 | 收款 | `GET /pay/sweep` | 每 10 分鐘 | `CRON_SECRET` |
 | 結案停用 | `GET /closing/sweep` | 每天 UTC 16:30 | `JOB_CRON_SECRET` |
+| 清掉沒完成的註冊 | `GET /signup/sweep` | 每小時，間隔不能超過 1 小時 | `SIGNUP_CRON_SECRET` |
 
 - 不靠 Vercel 內建的排程：它只會自動帶 `CRON_SECRET` 這一把。上線時改用能自己填標頭的排程服務，每一個都帶 `Authorization: Bearer <自己那一把>`。密鑰只放主機與排程服務的設定，不放網址、不進 git。
 - 回覆不是 200，或時間到了卻沒有叫，都要有人收到通知。
@@ -257,7 +258,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 | `iv.signup_start(公司, 統編, email, 姓名)` → `token, code, email` | 申請與重寄都用它，同一個 Email 舊的那份立刻失效。交易提交之後才寄信，**只能寄到回傳的 `email`，不能寄到使用者填的原文**（兩者解出來可能是不同網域）；`token` 給瀏覽器（放 httpOnly cookie，不放網址），`code` 只能放進信裡，不能回給瀏覽器、不能寫進記錄 | `bad_company`、`bad_name`、`bad_tax_id`、`bad_signup_email`、`free_email`、`signup_wait`、`signup_wait_day`、`signup_busy` |
 | `iv.signup_check(token, code)` | 只記一次輸入，對或錯都一樣沒有回答 | `signup_expired`、`signup_tries`、`bad_code`（不是 6 位數，不算一次） |
 | `iv.signup_open(token)` | 上一步提交之後，在另一個交易呼叫：猜錯是 `bad_code`；對的話，公司、帳號、管理員、試用 3 場、稽核在同一個交易成立，申請刪掉 | `bad_code`、`signup_tries`、`signup_expired`、`tax_id_taken`、`signup_same_step`（和上一步放在同一個交易，是程式寫錯） |
-| `iv.signup_purge()` | 清掉過期的，排程**一定要接**，至少每小時一次；`signup_start` 只有申請成功時才順手清，被拒絕的那次會一起取消 | |
+| `iv.signup_purge()` | 清掉過期的，由 `GET /signup/sweep` 叫，排程**一定要接**，至少每小時一次；`signup_start` 只有申請成功時才順手清，被拒絕的那次會一起取消 | |
 
 - 分兩步是為了猜錯的次數一定記得到：對錯只有在次數提交之後才問得到，取消交易的人也得不到答案。
 - 統編：財政部檢查碼規則（來源寫在 SQL 檔），存成半形 8 碼，放在 `tenants.tax_id`，資料庫保證唯一，停權的公司也佔著。**只驗格式，不代表公司真的存在，也不代表申請人屬於那家公司**；付款時再核對。腳本開的舊公司沒有統編（`null`），所以擋不住同一家公司再註冊一次，要由人補上統編。
@@ -269,6 +270,9 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 - 不能登入 Google 的 Email 也驗證得過，開通後卻登不進去：註冊頁要先說明「之後要用這個 Email 以 Google 登入」；已經發生的由管理工具處理。
 - 不洩漏：統編或 Email 註冊過沒有，`signup_start` 與 `signup_check` 的回答都一樣；`tax_id_taken` 只有驗證過 Email 的人看得到。
 - 個資：申請（公司、統編、Email、姓名）開通就刪，沒完成的留 1 小時；寄送紀錄只有 Email 的雜湊與統編，留 24 小時。兩者都要等下一次清除才真的刪掉。
+- **清除的排程**：`GET /signup/sweep`，帶 `Authorization: Bearer <SIGNUP_CRON_SECRET>`（至少 32 字的隨機字串，在 `.env.example`）。這一把是自己的，不沿用 `CRON_SECRET` 或 `JOB_CRON_SECRET`：這條路徑隨時都有人叫，也最不重要，不能因為它外流就叫得動收款與停用。沒設、不對、和另外兩把任何一把一樣，都是 401，什麼都不做。
+  - 用網站的連線、沒有身分（`{ me: null, tenant: null }`）只叫 `iv.signup_purge()`，不另開資料庫身分：網站本來就能執行它，它只刪得掉過期的申請（1 小時）與寄送紀錄（24 小時），碰不到已經開通的公司。
+  - 做完回 200 與 `{ done: true }`，出錯回 500；`Cache-Control: no-store`。回覆與紀錄不寫 Email、統編、公司、密鑰。重跑、同時跑都安全。檢查在 `tests/signup-sweep.test.ts`。
 - 開通的人是管理員，也有招募權限（不然只有一個人的公司開不了職缺）。
 - Email 已經是別家公司的成員也可以開：同一個帳號多一家公司，登入後到 `/choose` 選；原本的公司不受影響，也不會知道。
 
