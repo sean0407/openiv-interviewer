@@ -86,8 +86,17 @@ export async function whole(t: Pages, ec: Ecpay) {
   await admin.getByRole("navigation", { name: "主選單" }).getByRole("link", { name: "購買場次" }).click();
   await admin.getByRole("heading", { level: 1, name: "購買場次" }).waitFor();
   for (const word of ["20 場", "NT$2,490", "60 場", "NT$5,990", `剩 ${before} 場`]) assert.ok((await admin.locator("main").innerText()).includes(word), word);
-  await admin.locator('input[name=plan][value=pack60]').check();
+  // 網路慢：程式還沒載入完就選了手機條碼，載入後欄位一樣要出現
+  let open = () => {};
+  const loaded = new Promise<void>((r) => { open = r; }), scripts = /\/_next\/.*\.js/;
+  await admin.route(scripts, async (r) => { await loaded; await r.continue(); });
+  await admin.goto(`${t.base}/pay`, { waitUntil: "commit" });
   await admin.locator('input[name=carrier][value=mobile]').check();
+  assert.equal(await admin.locator("input[name=barcode]").count(), 0);
+  open();
+  await admin.locator("input[name=barcode]").waitFor();
+  await admin.unroute(scripts);
+  await admin.locator('input[name=plan][value=pack60]').check();
   await admin.locator("input[name=barcode]").fill("/ab");
   await admin.locator("input[name=tax]").fill(tax);
   await admin.getByLabel(/抬頭/).fill(buyer);

@@ -16,7 +16,7 @@ const ABOUT: Partial<Record<Order["status"], string>> = {
   pending: "還沒收到付款結果。剛付完的話，請等一下再重新整理。沒有付款的訂單，一天後會自動取消。",
   failed: "這筆沒有付款成功，沒有加場次。",
   expired: "超過一天沒有收到付款，沒有加場次。",
-  refunding: "已收到退款，場次已經先收回。稍後會自動處理，不用再送一次。"
+  refunding: "已收到你的退款申請，場次已經先收回。系統會接著處理，不用再送一次。超過一天還沒完成，請聯絡我們。"
 };
 const price = (n: number) => `NT$${n.toLocaleString("en-US")}`;
 function bill({ status, invoice }: Order) {

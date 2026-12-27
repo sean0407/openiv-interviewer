@@ -23,7 +23,7 @@ export async function refund(f: FormData): Promise<Result> {
     const r = await pay.refund(pay.site(), who, f.get("order"));
     revalidatePath("/", "layout");
     if (!r.ok) return { error: pay.say(r.code) };
-    return { ok: r.status === "refunded" ? "退款完成。" : "已收到退款，處理中。場次已經先收回，稍後會自動處理，不用再送一次。" };
+    return { ok: r.status === "refunded" ? "退款完成。" : "已收到你的退款申請，場次已經先收回。系統會接著處理，不用再送一次。超過一天還沒完成，請聯絡我們。" };
   } catch (e) {
     return { error: messageOf(codeOf(e))! };
   }

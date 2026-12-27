@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Form } from "../../components/form.tsx";
 import { buy, type Checkout } from "./actions.ts";
 import css from "./pay.module.css";
@@ -15,7 +15,9 @@ function leave({ action, fields }: Checkout) {
 
 /** buyer 是空的：沒有登記統編，或公司名稱不能直接當抬頭，請買的人填。 */
 export function Buy({ plans, taxId, buyer }: { plans: { id: string; credits: number; price: string }[]; taxId: string | null; buyer: string | null }) {
-  const [mobile, setMobile] = useState(false);
+  const [mobile, setMobile] = useState(false), byPhone = useRef<HTMLInputElement>(null);
+  // 網頁程式載入前就選好的，不會觸發 onChange
+  useEffect(() => setMobile(byPhone.current!.checked), []);
   return (
     <Form className="stack" label="購買場次" action={async (f) => {
       const r = await buy(f);
@@ -31,7 +33,7 @@ export function Buy({ plans, taxId, buyer }: { plans: { id: string; credits: num
       <fieldset className={css.group}>
         <legend>電子發票存到哪裡</legend>
         <label className={css.choice}><input type="radio" name="carrier" value="ecpay" defaultChecked onChange={() => setMobile(false)} /><span>綠界載具，發票通知寄到你的 Email</span></label>
-        <label className={css.choice}><input type="radio" name="carrier" value="mobile" onChange={() => setMobile(true)} /><span>手機條碼</span></label>
+        <label className={css.choice}><input ref={byPhone} type="radio" name="carrier" value="mobile" onChange={() => setMobile(true)} /><span>手機條碼</span></label>
       </fieldset>
       {mobile && <label>手機條碼（「/」開頭，共 8 碼，英文要大寫）<input name="barcode" required autoComplete="off" autoCapitalize="characters" spellCheck={false} /></label>}
       {taxId ? <p className={css.long}>發票會開給{buyer ? `「${buyer}」，` : ""}統一編號 {taxId}。{!buyer && "公司名稱超過 60 字或有特殊字元，不能直接印在發票上，請填發票抬頭。"}</p> : <label>發票的統一編號（8 位數字）<input name="tax" required inputMode="numeric" autoComplete="off" /></label>}
