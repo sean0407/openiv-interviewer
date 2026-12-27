@@ -29,7 +29,7 @@
 | `decisions` | `hire`、`again`、`no`；一定有人與理由（至少 5 個字）。只加不改。沒有任何排程或系統身分能寫。見「比較與決定」 |
 | `closings` | 結案提醒、留用同意、匯出與刪除的時間。結案滿 30 天沒處理就停用應徵者。見「結案、匯出、刪除」 |
 | `quota_ledger` | 場次帳，只加不改：試用、購買、退回、使用。`interview_id` 唯一，確保只扣一次。線上付款的購買與退回帶 `order_id`（見「付款」）。網站身分不能自己加任何一種 |
-| `devices` | 桌面 App 的裝置憑證：帳號、公司、憑證雜湊、到期（30 天）、作廢。成員停用或公司停用時立即無效 |
+| `devices` | 桌面 App 的裝置憑證：帳號、公司、憑證雜湊、到期（30 天）、作廢、系統種類、最後使用時間。成員停用或公司停權時全部作廢，恢復後要重新登入。見「登入的電腦」 |
 | `ai_usage` | 公司、日期、用途、百萬分之一美元。不含內容 |
 
 每張表都有「誰能讀、誰能新增、誰能改、誰能刪」的測試；沒寫到的一律不行。刪除應徵者會連同履歷、逐字稿、分數、同意內容一起刪掉，只留不含個資的稽核（時間、動作、數量）。
@@ -75,7 +75,7 @@
 - 資料庫丟出的每一個代碼，`core/errors.ts` 都要有給人看的句子。`already_started` 寫「面試已經開始，不能再改進行方式，也不能再加入負責人。」
 - 並行規則在真的 Postgres 上測（`tests/parallel.test.ts`）。
 - `Schema<T>` 是 `{ parse(value: unknown): T; json?: Record<string, unknown> }`。`json` 是同一個樣子的 JSON Schema，最外層是 `object`，不能放應徵者內容；真的模型靠它照格式回。型別上可省略，但 `ask` 沒拿到時，替身與真的都直接丟 `TypeError`（程式錯誤，不是 `AiOff`），不送出。凡是送出應徵者內容的用途（`resume`、`follow_up`、`score`）都要 `ai_score` 這一項同意，畫面上叫「AI 輔助」，而且要先遮蔽。這三種用途一定要給 `person`（用來遮蔽）和 `consent`（一個會去資料庫查的函式）：`ask` 自己把每一段 `material` 遮蔽過才送，而且每次送出前（包括重試）都重新呼叫 `consent()`，不是 `true` 或查詢失敗就丟 `AiOff('no_consent')`，不送出。已經送出的那次費用照記。
-- `iv.device(token)` 不用登入就能呼叫，回傳 `account_id, tenant_id`，無效時 0 列。成員只能建、看、作廢自己的裝置憑證。
+- `iv.device(token)` 不用登入就能呼叫，回傳 `account_id, tenant_id`，無效時 0 列。成員只能建、看、作廢自己的裝置憑證；管理員看與登出別人的只走 `iv.company_devices()`、`iv.sign_out_device(id)`。
 - 逐字稿只能寫進已開始、還沒結束的 `room` 或 `call`。`iv.start_interview` 與扣場要鎖住公司那一列，同時開場不能超用。
 
 ## 內部介面
@@ -106,7 +106,7 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 
 | 方法與路徑 | 送 | 回 |
 |---|---|---|
-| `POST /api/desk/token` | `{code, verifier}` | `{token, expires_at, me, tenant}`；`me`、`tenant` 是使用者與公司的 id |
+| `POST /api/desk/token` | `{code, verifier, system}`；`system` 是 `mac` 或 `windows`，沒給或看不懂記成 `unknown`，不擋登入 | `{token, expires_at, me, tenant}`；`me`、`tenant` 是使用者與公司的 id |
 | `GET /api/desk/interviews` | | 指派給我、還沒結束的面試 |
 | `POST /api/desk/interviews/<id>/start` | `{mode}` | `{started_at}`；重送相同；沒同意回 409 `no_consent` |
 | `POST /api/desk/interviews/<id>/lines` | `{lines: [{client_id, speaker, text, start_ms, end_ms}]}` 最多 50 筆 | `{saved: [client_id]}`；重送不重複，斷線後把沒收到回覆的再送一次即可 |
@@ -155,7 +155,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 事件 `live` 和 `live_state` 同一個形狀：`{seq, interview, phase, problem, dropped, sending, waiting, downloading, speaking, lang, partial, lines, gone, others, others_ending, expiring, expired, unkept}`。
 - 事件的 `lines` 只有新增或改過的句子，`gone` 是作廢的 `client_id`（換語言會重聽最後幾秒）。`seq` 每次加 1，跳號就重新叫 `live_state`。先聽事件再要狀態。
 - `lines` 是 `{client_id, speaker, text, start_ms, end_ms, saved}`；`phase` 是 `idle／starting／listening／stopping／ended`；`sending` 是 `ok／offline／signed_out`；`waiting` 是還沒存的句數。
-- `problem`：`no_permission`、`no_device`、`no_model`、`hearing_failed`、`missed`（停止時漏了一點）、`slept`、`lang_failed`、`no_consent`（`dropped` 是刪掉幾句）、`offline`（開始不了）、`signed_out`、`no_interviews_left`，或伺服器代碼原樣（`other_device` 是另一台電腦正在收這一場；`taken_over` 是中途有另一台接手過，現在沒有人在收）。每一種都要說發生什麼、接下來怎麼做，已有的字留在畫面上。
+- `problem`：`no_permission`、`no_device`、`no_model`、`hearing_failed`、`missed`（停止時漏了一點）、`slept`、`lang_failed`、`no_consent`（`dropped` 是刪掉幾句）、`offline`（開始不了）、`signed_out`、`revoked`（這台被登出了）、`no_interviews_left`，或伺服器代碼原樣（`other_device` 是另一台電腦正在收這一場；`taken_over` 是中途有另一台接手過，現在沒有人在收）。每一種都要說發生什麼、接下來怎麼做，已有的字留在畫面上。
 
 - 最後五個欄位是整台電腦的，不分哪一場，也不帶任何內容：`others` 是別的帳號或公司還沒送出的句數、`others_ending` 是別的帳號或公司還沒送出的「結束面試」場數；`expiring` 是 24 小時內會因為滿 7 天被刪的句數、`expired` 是已經因此刪掉的句數（下次開始收音或登出後歸零），這兩個每個帳號的都算；`unkept` 是 `true` 時，這台電腦存不了未送出的字。
 - `/interviews` 與面試頁在 App 裡用 region「這台電腦」說這些事，每一件各一句，都沒有就不顯示：
@@ -197,19 +197,19 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 | `POST /api/desk/session` | `{}` 與 `Set-Cookie: iv_session`（最多 12 小時，HttpOnly、SameSite=Lax、正式環境 Secure），App 放進自己的視窗。這是「App 的網頁登入」，權限比瀏覽器登入小，見下面 |
 | `DELETE /api/desk/session` | 204，作廢這台電腦的憑證；用同一張再叫一次、或憑證早已無效都回 401 `signed_out`，App 當成已登出 |
 
-- `/api/desk/` 只認 `Authorization: Bearer`，不認 cookie；全部 `Cache-Control: no-store`。401 只有 `signed_out`；404 只有資料庫明確說不存在或沒指派（丟出 `not_found`、`forbidden` 這兩個字）、或編號亂填；資料庫自己的權限錯誤（`42501`，例如少了 grant）與其他沒料到的錯誤都是 503 `unavailable`，**不可以變成 404**，App 會因此刪掉字；400 是內容不對；狀態不允許是 409；資料庫暫時不行是 503。App 只認代碼 `not_found`，看不懂的 404 不算。
+- `/api/desk/` 只認 `Authorization: Bearer`，不認 cookie；全部 `Cache-Control: no-store`。401 只有 `signed_out`，憑證是被作廢的另外帶 `revoked: true`（見「登入的電腦」）；404 只有資料庫明確說不存在或沒指派（丟出 `not_found`、`forbidden` 這兩個字）、或編號亂填；資料庫自己的權限錯誤（`42501`，例如少了 grant）與其他沒料到的錯誤都是 503 `unavailable`，**不可以變成 404**，App 會因此刪掉字；400 是內容不對；狀態不允許是 409；資料庫暫時不行是 503。App 只認代碼 `not_found`，看不懂的 404 不算。
 - App 送字時收到 404（應徵者已刪除、這個人不再被指派）：先再問一次 `GET /api/desk/interviews/<id>`，還是 404 就刪掉這台電腦上那一場的字，畫面說「這一場的資料已經不在了，這台電腦上沒送出的 N 句也刪了」。401、409、5xx、斷線都不刪；409 `candidate_closed` 也要再查一次，照查到的決定。
 - **App 的網頁登入**（`POST /api/desk/session` 給的 cookie）記著是哪一張裝置憑證：
   - 每次請求都查那張憑證還有沒有效；作廢、過期、停用之後，cookie 馬上失效，等同沒登入。
   - 只能用憑證的那一家公司：`all` 只有那一家，不能切換，選單沒有「切換公司」。
-  - 不能做：成員管理、購買與退款、發布告知頁、允許另一個 App 登入。職缺層級的指派（誰是這個職缺的成員、誰面試這位應徵者）是日常工作，App 裡可以做。這些不能做的頁在 App 裡只顯示「請在瀏覽器操作」，沒有表單；**伺服器動作自己也要擋**（代碼 `browser_only`），不能只靠畫面。之後新增這類頁面與動作都要接上同一個檢查。
+  - 不能做：成員管理、購買與退款、發布告知頁、允許另一個 App 登入、看或登出「登入的電腦」。職缺層級的指派（誰是這個職缺的成員、誰面試這位應徵者）是日常工作，App 裡可以做。這些不能做的頁在 App 裡只顯示「請在瀏覽器操作」，沒有表單；**伺服器動作自己也要擋**（代碼 `browser_only`），不能只靠畫面。之後新增這類頁面與動作都要接上同一個檢查。
   - 舊的、沒有記裝置的 cookie 是瀏覽器登入，不受影響。
 - 允許頁照實寫：30 天內可以用你的身分看和修改這家公司的職缺（包括指派）、應徵者與面試，收音、寫逐字稿；不能管理成員、購買或退款、發布告知頁、換公司。
 - 登出這台電腦（選單、本機頁、網頁右上角的「登出」都是同一個流程）：停止收音 → 送完 → 請伺服器作廢憑證 → 清掉鑰匙圈、檔案（包括讀不出來的舊檔與別的帳號的）與視窗裡的 `iv_session`。登出後不會自動再登入。
   - **按下登出，進行中的登入就取消**，不管最後有沒有真的登出（問了以後按取消也算）。那次登入的憑證晚回來時：不存鑰匙圈、不換上、不進網站、不換頁，並請伺服器作廢那一張。舊的那張照樣作廢，不能因為晚到的登入而撤錯張。登出後重開，要是沒有登入的樣子。
   - 還有沒送出的句子、待送的「結束面試」、或別的帳號的東西時，先問，選「還是要登出」才往下做。本機頁的網址是 `?unsent=<自己的句數>`，另外有才加 `&ending=<場數>`、`&others=<別的帳號的句數>`、`&others_ending=<場數>`，照這個順序。說法也是「另一個帳號或公司」；有待送的結束（自己的或別人的）時，要說刪掉後那一場會一直顯示「進行中」，要再進那一場按「結束面試」。
   - 最多等 6 秒收完最後幾句；還沒收完就什麼都不清，回到同一頁，最後加 `&closing`，請人等一下再按。按過「還是要登出」也一樣。
-  - 伺服器連不上照樣清本機，並說「已在這台電腦登出，但沒能通知公司網站」，再說怎麼辦：網站上的那張憑證最晚 30 天到期；不放心就請公司管理員在「成員」先把這個帳號停用，停用時馬上不能用，但**重新啟用後、到期前又能用**，所以要停到到期為止。現在沒有單獨撤銷一張裝置憑證的畫面，不能寫成有。通知到了就不說這些。憑證作廢了、只是視窗的 cookie 清不掉時，說明它已經失效；兩個都沒做到才說「最晚 12 小時」。
+  - 伺服器連不上照樣清本機，並說「已在這台電腦登出，但沒能通知公司網站」，再說怎麼辦：網站上的那張憑證最晚 30 天到期；不放心就用瀏覽器登入，在右上角選單的「登入的電腦」把這台登出，馬上不能用。不再叫人停用帳號。通知到了就不說這些。憑證作廢了、只是視窗的 cookie 清不掉時，說明它已經失效；兩個都沒做到才說「最晚 12 小時」。
   - **網頁上有沒存的字**（職缺、評分標準、評分草稿、決定理由，凡是用 `useUnsaved` 的）時，按網頁右上角的「登出」，頁面先用 `sure()` 問「還有內容沒儲存」，和瀏覽器一樣。先不要就留在原頁，字還在，App 沒有開始登出；確定了連結只走一次，**之後 App 照舊問自己的「還有字沒送出」**，兩個問題先後各問各的，頁面不提也不替 App 問。確定之後就算在 App 那一問按取消，網頁上沒存的字也不會回來。沒有沒存的字就不多問。檢查在 `tests/pages/unsaved-app.ts`。
   - App 的網頁登入在選單裡放的是連結（`tauri://localhost/sign-out`），不是表單。萬一還是叫到網站的登出動作，伺服器同時作廢那張裝置憑證。
 - 同一場同時只能一台電腦收音（`db/0010_recorder.sql`）：`start` 佔住這一場；佔住的那台每次 `GET` 延長 2 分鐘。別台在這段時間 `start` 或 `GET` 都是 409 `other_device`。
@@ -228,6 +228,36 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 - `core/live.ts` 給：`plan(q, who, candidateId)` 安排一場（這個職缺最新的定案標準；有還沒開始的就回那一場；沒有標準是 `bad_standard`，不是負責人是 `not_found`）、`deskCode(who, challenge, now?)` 給登入代碼。
 - 登入：App 產生 `verifier` 與 `state` → 系統瀏覽器開 `/interviews/device?challenge=<S256>&state=…` → 本人按「數字一樣，允許登入」 → 頁面給連結 `opensaid://login?code=…&state=…`（不自動轉址）→ App 核對 `state` 後用 `verifier` 換憑證。代碼 60 秒、只能換一次，失敗一律 400 `state`。
 - 核對碼：App 等登入時和允許頁都顯示同一組 6 位數（寫成 `123 456`），允許頁請本人確認兩邊一樣才按，App 沒有顯示就不要按。算法：`challenge` 字串的 SHA-256，前 4 個位元組當大端整數，除以 1000000 的餘數，補滿 6 位。例：`E9Melhoa2OwvFrEMTJguCM0suHe9TGCo-dGC8wC5Y_w` → `964 404`。只用來讓人比對，伺服器不拿它當憑證。App 取消、逾時或登入完成就收掉。
+
+### 登入的電腦
+電腦遺失或不用時，把那一台登出。資料庫提案 `tests/devices/0013_devices.sql` 與回復檔；檢查在 `tests/devices.test.ts`、`tests/devices-parallel.test.ts`、`tests/pages/devices.ts`、`desktop/live/tests/revoked.rs`。
+
+**誰能做**
+- 每個人看得到自己登入中的電腦，管理員另外看得到公司其他人的；都能登出其中一台。面試官與職缺負責人看不到、也登不出別人的。別家公司的、猜的編號、不是自己的，一律 `not_found`，不說有沒有這一台。
+- 只能在瀏覽器做。App 裡 `/devices` 只顯示「請在瀏覽器操作」，選單沒有連結；動作 `signOutDevice`（`app/devices/actions.ts`，欄位 `tenant`、`device`）用 `actInBrowser` 擋。
+- 顯示的只有：系統種類（Mac、Windows、不知道）、登入時間、最後使用時間；管理員看別人的另外有姓名與 Email。**不收、不存、不顯示** IP、電腦名稱、系統版本；憑證與雜湊不出現在畫面、回覆或紀錄。
+- 只列還有效的（沒作廢、沒過期）。`core/devices.ts`：`mine(q)`、`others(q)`（不是管理員丟 `forbidden`）、`signOut(q, id)`。
+
+**登出之後**
+- 那一張永遠失效，沒有復原；App 裡的網頁登入同時失效。別台不受影響。再按一次也算成功，時間不變。稽核記是誰、哪一台，不記每次使用。
+- 登出、停用、停權之後，`/api/desk/interviews…` 一律回 401 `{"error": {"code": "signed_out", "message", "revoked": true}}`；剛核對完憑證、還沒做事就被登出的也一樣。過期或不認得的憑證沒有 `revoked`；`/api/desk/session` 也不用帶。
+- **過期和被登出不同**：收音中過期照樣收音；看到 `revoked: true`（一定要是布林的 true）就馬上停止收音，最多晚 5 秒（下一次查詢）。App 的 `problem` 是 `revoked`，`sending` 是 `signed_out`，拿舊憑證的不再問、不再送。查詢、開始、送字、更正、結束、別場的固定查詢，哪一個先知道都一樣。登入後，舊憑證晚到的回覆不算。
+- 沒存的字（包括停下來的最後一句）照既有規則：加密留在那台電腦，同一個人重新登入就自動送；換了人就是「另一個帳號」的；滿 7 天刪掉。重新登入後 `problem` 清掉，不自己再收音。網站沒辦法遠端刪掉那台電腦上的檔案，畫面不能寫成有。
+- 正在收的那一場，另一台電腦馬上可以按「開始收音」，不用等 2 分鐘。
+- 按下「登出這台」先問，說清楚收音會停止、沒存的字留在那台、重新登入才會送；管理員登出別人的要說是誰的。
+
+**停用帳號、停權公司**
+- 停用成員時，這個人在**這家公司**的憑證全部作廢，重新啟用後要重新登入；在別家公司的不受影響。「成員」頁要先說。
+- 停權公司時，全公司的憑證也全部作廢，恢復後每個人重新登入一次。停權期間沒有人進得去登出遺失的電腦，如果恢復後舊憑證又能用，那段時間不見的電腦就跟著活過來；而且和停用帳號是同一種規則，不用分兩種說法。還沒送的字留在電腦上，重新登入後接著送（超過 7 天照規則刪掉）。
+- 作廢**只寫在資料庫一處**（`iv.revoke_devices()`，看 `memberships.active` 與 `tenants.status`）。公司管理員、營運工具（0011 的 `iv.ops_set_member`、`iv.ops_set_company`）、以後新增的路都一樣，程式不另外寫。應徵者結案不會停用成員，不影響電腦。
+- 換憑證和停用同時發生：停用先，換憑證就是 400 `state`；換憑證先，那一張跟著作廢。不會留下恢復後還能用的。
+- 瀏覽器的登入不是一張憑證，不在這裡：停用時馬上不能用，最晚 12 小時到期；到期前重新啟用的話，同一個瀏覽器登入又能用。
+
+**資料庫**（權限只開這些）
+- `devices` 加 `system`、`seen_at`；`iv_app` 只多了新增時寫 `system`，`seen_at` 不能直接寫。
+- `iv.device_seen(雜湊)`：App 每次核對憑證、App 裡的網頁每次開頁都叫；5 分鐘內記過就不寫。
+- `iv.device_revoked(憑證)`：回 401 之前問是不是被作廢的。
+- 上線順序：先套 0013 再換程式。套用時會把已經停用、停權的人的舊憑證一起作廢。回復要先換回舊版程式；作廢過的不會復原。
 
 ### 安全
 - 憑證只在鑰匙圈與記憶體，不進檔案、網址、紀錄、網頁；要求不跟著轉址走。紀錄不能有說話內容。

@@ -175,6 +175,22 @@ fn revoking_says_whether_the_server_really_did() {
 }
 
 #[test]
+fn a_computer_that_was_signed_out_is_not_the_same_as_one_whose_sign_in_ran_out() {
+    let body = |more: &str| format!(r#"{{"error":{{"code":"signed_out","message":"x"{more}}}}}"#);
+    // 只有真的是 true 才算；看不懂的當成過期，過期的照樣收音
+    for (more, want) in [(r#","revoked":true"#, Refused::Code("revoked".into())), ("", Refused::SignedOut), (r#","revoked":false"#, Refused::SignedOut), (r#","revoked":"true""#, Refused::SignedOut), (r#","revoked":null"#, Refused::SignedOut)] {
+        for one in [Ask::Look { interview: at(), listening: true }, Ask::Start { interview: at() }, Ask::Save { interview: at(), lines: vec![] }, Ask::End { interview: at() }] {
+            let (base, _) = site(json("401 Unauthorized", &body(more)), Duration::ZERO);
+            assert_eq!(ask(&mut Http::new(&base, Some(TOKEN.into())), one.clone()), Err(want.clone()), "{more} {one:?}");
+        }
+        // 進網站與登出：一樣是「要重新登入」與「已經登出」
+        let (base, _) = site(json("401 Unauthorized", &body(more)), Duration::ZERO);
+        let net = Http::new(&base, Some(TOKEN.into()));
+        assert_eq!((net.web_session().err(), net.revoke()), (Some(Refused::SignedOut), Ok(())), "{more}");
+    }
+}
+
+#[test]
 fn signing_in_and_the_page_session() {
     let (base, log) = site(json("200 OK", r#"{"token":"secret-new-token","expires_at":"2027-01-01T00:00:00.000Z","me":"a-person","tenant":"a-company"}"#), Duration::ZERO);
     let net = Http::new(&base, None);
@@ -188,7 +204,7 @@ fn signing_in_and_the_page_session() {
     }
     let got = log.lock().unwrap()[0].clone();
     assert_eq!(got.first, "POST /api/desk/token HTTP/1.1");
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&got.body).unwrap(), serde_json::json!({ "code": "the-code", "verifier": "the-verifier" }));
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&got.body).unwrap(), serde_json::json!({ "code": "the-code", "verifier": "the-verifier", "system": if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "mac" } else { "unknown" } }), "只說是哪一種系統，不說電腦名稱或版本");
     // 紀錄裡看不到憑證
     net.set_token(Some(TOKEN.into()));
     for s in [format!("{net:?}"), format!("{t:?}")] { assert!(!s.contains("secret"), "{s}"); }

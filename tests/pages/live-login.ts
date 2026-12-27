@@ -264,10 +264,10 @@ async function liveLogin(t: Pages) {
       await page.goto(home + at);
       const s = await words(page);
       assert.match(s, /已經登出|已在這台電腦登出/);
-      // 沒通知到網站才說，而且要說怎麼辦；現在沒有單獨撤銷一台的畫面，不能叫人去找
+      // 沒通知到網站才說，而且要說怎麼辦：到瀏覽器把這一台登出，不叫人停用帳號
       const untold = at === "?out=token" || at === "?out=both";
-      for (const h of [/已在這台電腦登出，但沒能通知公司網站/, /請公司管理員.*「成員」.*停用/, /到期前.*重新啟用|重新啟用.*到期前/]) assert[untold ? "match" : "doesNotMatch"](s, h, at);
-      assert.doesNotMatch(s, /撤銷/, at);
+      for (const h of [/已在這台電腦登出，但沒能通知公司網站/, /瀏覽器.*「登入的電腦」.*登出/]) assert[untold ? "match" : "doesNotMatch"](s, h, at);
+      assert.doesNotMatch(s, /撤銷|停用|重新啟用/, at);
       if (untold) for (const [width, height] of [[320, 560], [375, 667]] as const) {
         await page.setViewportSize({ width, height });
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${at} ${width}：可以橫向捲動`);

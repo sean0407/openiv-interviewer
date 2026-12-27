@@ -61,6 +61,8 @@ pub struct Server {
     pub rooms: HashMap<String, Room>,
     pub offline: bool,
     pub signed_out: bool,
+    /// 這台電腦的憑證被人登出了（不是過期）
+    pub revoked: bool,
     /// 存好了，但回覆沒有回來
     pub lose_replies: bool,
     /// 回覆要等幾秒
@@ -169,6 +171,7 @@ impl Server {
     fn answer(&mut self, ask: &Ask, now: SystemTime) -> Result<Reply, Refused> {
         let no = |c: &str| Err(Refused::Code(c.into()));
         if let Some(r) = self.once.pop_front() { return Err(r); }
+        if self.revoked { return no("revoked"); }
         if self.signed_out { return Err(Refused::SignedOut); }
         if self.shut && matches!(ask, Ask::Save { .. } | Ask::End { .. }) { return Err(Refused::Offline); }
         if let Some(c) = &self.refuse { return no(c); }
