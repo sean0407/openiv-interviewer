@@ -86,7 +86,7 @@ describe("排程停了就不收新訂單", () => {
     await w.sweep();
     for (const o of late) assert.equal((await w.show(o.id)).status, "expired");
     w.until("2027-03-05T07:00:00+08:00");
-    w.ec.trouble(PATH.more, "down", back.length);
+    w.ec.trouble(PATH.detail, "down", back.length);
     for (const o of back) { w.ec.settle(o.t, "要關帳"); assert.deepEqual(await w.refund(o.id), { ok: true, status: "refunding" }); }
     w.ec.trouble(PATH.issue, "down", 2);
     for (let i = 0; i < 2; i++) await w.paid();

@@ -17,7 +17,7 @@ async function stops(env: Env, about: RegExp) {
   const { payConfig } = await payModule();
   assert.throws(() => payConfig(env), (e: Error) => { assert.match(e.message, about); clean("錯誤訊息", `${e.message}${e.stack}`); return true; }, String(about));
 }
-const KEYS = ["PUBLIC_BASE_URL", "ECPAY_MERCHANT_ID", "ECPAY_HASH_KEY", "ECPAY_HASH_IV", "ECPAY_CREDIT_CHECK", "ECPAY_INVOICE_MERCHANT_ID", "ECPAY_INVOICE_HASH_KEY", "ECPAY_INVOICE_HASH_IV"];
+const KEYS = ["PUBLIC_BASE_URL", "ECPAY_MERCHANT_ID", "ECPAY_HASH_KEY", "ECPAY_HASH_IV", "ECPAY_INVOICE_MERCHANT_ID", "ECPAY_INVOICE_HASH_KEY", "ECPAY_INVOICE_HASH_IV"];
 
 test("完全沒有設定：還沒開放購買，不是錯誤", async () => {
   const { payConfig } = await payModule();
@@ -34,6 +34,10 @@ test("測試：收款單位可以還沒有，其他缺了就拒絕", async () =>
   const { payConfig } = await payModule(), c = payConfig(ENV)!;
   assert.deepEqual([c.mode, c.seller, c.base], ["test", null, "https://pay.example.com"]);
   for (const k of KEYS) await stops({ ...ENV, [k]: undefined }, new RegExp(k));
+});
+test("不需要商家檢查碼：沒有也能用；舊的還留著、寫成什麼都不算錯", async () => {
+  const { payConfig } = await payModule();
+  for (const env of [ENV, LIVE]) for (const v of [undefined, "", "abc", "11223344"]) assert.deepEqual(payConfig({ ...env, ECPAY_CREDIT_CHECK: v }), payConfig(env));
 });
 test("模式沒寫、寫錯、只設了一部分：拒絕，不猜", async () => {
   for (const mode of [undefined, "", "production", "TEST", "live ", "stage"]) await stops({ ...ENV, ECPAY_MODE: mode }, /ECPAY_MODE/);
