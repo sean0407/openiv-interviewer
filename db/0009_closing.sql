@@ -1,5 +1,4 @@
--- 提案：結案、匯出、刪除、每天的停用（之後是 db/0009_closing.sql，由總控建立）。這個檔不會被任何程式套用。
--- 回復在同一個資料夾的 db-proposal-rollback.sql。約定見 CONTRACT.md「結案、匯出、刪除」。
+-- 結案、匯出、刪除、每天的停用。回復在 db/rollback/0009_closing.sql。約定見 CONTRACT.md「結案、匯出、刪除」。
 --  * 狀態只能往前走：active → closed → disabled，任何一步之後都可以刪除（active 要先結案）。網站不能再直接改狀態、刪應徵者、寫 closings。
 --  * 上鎖順序照舊：應徵者 → 面試 → closings；一次處理好幾位時照 id 排，兩批同時來也不會互相等死。
 --  * 每天的停用走新的身分 iv_job：只能執行 iv.closing_run，沒有任何一張表的權限。

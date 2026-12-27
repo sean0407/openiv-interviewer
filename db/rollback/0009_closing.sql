@@ -1,4 +1,4 @@
--- 回復 db-proposal.sql（之後是 db/rollback/0009_closing.sql），在單一交易裡執行。不會自動套用。
+-- 回復 db/0009_closing.sql，在單一交易裡執行。不會自動套用。
 -- 先換回沒有結案功能的網站版本，並停掉每天的排程。已經結案、停用、刪除的不會變回來；只少了停用的時間，網站又可以直接改狀態。
 -- 最後把 public.migrations 裡 0009_closing.sql 那一列拿掉。iv_job 這個身分還有登入帳號掛著時會刪不掉，先移除那個帳號。
 set local role iv_owner;
