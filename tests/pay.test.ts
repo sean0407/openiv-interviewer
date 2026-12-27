@@ -194,13 +194,37 @@ describe("下單", () => {
     await w.alive();
     const n = w.ec.calls.length;
     no(await buy(), "check_limit");
-    no(await w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "ecpay" }), "check_limit");
     assert.match(w.m.say("check_limit"), /稍後再試.*沒有扣款/);
     assert.equal(w.ec.calls.length, n, "超過了就不能再問");
     await (await world(pg)).order();
     assert.equal((await w.m.orders(w.d, w.c.admin)).length, 0);
     w.later(HOUR - 9 * MIN);
     await w.order();
+  });
+  check("驗證次數用完後改選綠界載具：不再問綠界，照格式收下；格式、檢查碼與訂單上限照舊，手機條碼照擋", async (w) => {
+    await w.alive();
+    w.ec.treasury("down");
+    const buy = (more: Record<string, unknown>) => w.m.buy(w.d, w.c.admin, { plan: "pack20", barcode: "/AB+1-.9", buyer: "虛構買受人", ...more }), tax = taxId();
+    for (let i = 0; i < 10; i++) no(await buy({ carrier: "mobile", tax }), "barcode_unchecked");
+    w.ec.treasury("ok");
+    const n = w.ec.calls.length;
+    no(await buy({ carrier: "mobile", tax }), "check_limit");
+    no(await buy({ carrier: "ecpay", tax: "12345678" }), "bad_tax_id");
+    no(await buy({ carrier: "other", tax }), "bad_carrier");
+    assert.deepEqual(await w.m.orders(w.d, w.c.admin), []);
+    for (let i = 0; i < 5; i++) assert.equal((await buy({ carrier: "ecpay", tax })).ok, true);
+    no(await buy({ carrier: "ecpay", tax }), "too_many_orders");
+    no(await buy({ carrier: "mobile", tax }), "too_many_orders");
+    assert.equal(w.ec.calls.length, n, "超過了就不能再問");
+  }, { tax: null });
+  check("手機條碼檢核回得看不懂：記一行固定的代碼，沒有條碼也沒有綠界的原文；查得到、查不到都不用記", async (w) => {
+    await w.alive();
+    const buy = async () => (await w.said(() => w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "mobile", barcode: "/AB+1-.9" }))).filter((x) => x.includes("手機條碼"));
+    for (const v of [{ RtnCode: 2019001, RtnMsg: "手機條碼為8碼 /AB+1-.9", IsExist: "" }, { RtnCode: 1, RtnMsg: "" }, { RtnCode: 1, RtnMsg: "", IsExist: "/AB+1-.9" }]) {
+      w.ec.edit(PATH.code, () => v);
+      assert.deepEqual(await buy(), ["[pay] check 下單前的手機條碼 barcode_unreadable"]);
+    }
+    for (const IsExist of ["N", "Y"]) { w.ec.edit(PATH.code, () => ({ RtnCode: 1, RtnMsg: "", IsExist })); assert.deepEqual(await buy(), []); }
   });
   check("第 10 次同時按兩下：只有一個能去問，另一個請他稍後再試", async (w) => {
     await w.alive();

@@ -33,7 +33,11 @@
 | 一般信用卡付款能不能用 | 可以，剛付完就查得到 |
 | `TradeID` | 和查詢訂單的 `gwsr` 是同一個，數字、沒有補零（四筆付款中查了三筆） |
 | `AuthTime` | `2026/12/28 06:52:00`，24 小時制、小時兩位數。比付款時間早 12 秒，三筆都一樣 |
-| 沒付款或不存在 | `RtnCode=10000185`、`RtnMsg=Cant not find the trade data`。和文件寫的 `error_nopay` 不同，程式當作要不到 |
+| 查成功時外層 | `TransCode` 是數字 1，`TransMsg` 是 `Success!` |
+| 查成功時解密後的內容 | `RtnMsg` 是**空字串**，沒有 `RtnCode` 這一欄；另外只有 `RtnValue` 和 `CloseData`。看了 8 次都一樣，和程式「`RtnMsg` 不是空字串就是查不到」相符 |
+| `RtnValue` 的型別 | `TradeID`、`Amount`、`ClsAmt` 是數字；`AuthTime`、`Status` 是字串 |
+| `CloseData` 的型別 | 沒有關帳紀錄是空物件 `{}`；有的話是陣列，每筆的 `Amount` 是數字（退刷是負的），`Status`、`DateTime` 是字串 |
+| 沒付款或不存在 | `RtnCode=10000185`（數字）、`RtnMsg=Cant not find the trade data`。和文件寫的 `error_nopay` 不同，程式當作要不到 |
 
 都是早上付的，所以看不出下午會不會不同。
 

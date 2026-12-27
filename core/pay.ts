@@ -194,7 +194,11 @@ async function check(d: Open, which: string, path: string, data: Row): Promise<R
 /** 手機條碼在不在；問不到是 null。 */
 async function barcodeExists(d: Open, which: string, code: string): Promise<boolean | null> {
   const r = await check(d, which, BARCODE, { BarCode: code });
-  return Number(r?.RtnCode) !== 1 ? null : r!.IsExist === "Y" ? true : r!.IsExist === "N" ? false : null;
+  if (!r) return null;
+  if (Number(r.RtnCode) === 1 && (r.IsExist === "Y" || r.IsExist === "N")) return r.IsExist === "Y";
+  // 只記固定的代碼：綠界的回覆可能有條碼
+  note("check", which, new Unclear("barcode_unreadable"));
+  return null;
 }
 
 // ---- 下單與通知 ----
@@ -214,8 +218,11 @@ export async function buy(d: Deps, who: Staff, input: Record<string, unknown>): 
     const plan = short(input.plan), carrier = short(input.carrier);
     if (!plan || !Object.hasOwn(PLANS, plan)) throw new UserError("bad_plan");
     const barcode = short(input.barcode), given = () => [plan, carrier, barcode, short(input.tax), short(input.buyer), new Date(d.now())];
-    // 先記一次、提交，再問綠界。回空的是暫停中，照格式收
-    const [ask] = await as(who, (q) => q("select iv.pay_check($1, $2, $3, $4, $5, $6) as tax", given()), d.on);
+    // 先記一次、提交，再問綠界。回空的是暫停中，照格式收。次數用完時，綠界載具也照格式收，手機條碼不行；其他內容都查過了，下單時還會再查一次
+    const [ask] = await as(who, (q) => q("select iv.pay_check($1, $2, $3, $4, $5, $6) as tax", given()), d.on).catch((e): Row[] => {
+      if (carrier === "ecpay" && codeOf(e) === "check_limit") return [{ tax: null }];
+      throw e;
+    });
     if (ask!.tax) {
       const on = { ...d, config };
       // 只有檢查碼錯才擋；查不到公司名稱不代表不存在

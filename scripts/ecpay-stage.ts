@@ -9,7 +9,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
-import { createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import type { Db, Row } from "../core/db.ts";
 import type { Deps } from "../core/pay.ts";
 
@@ -75,7 +75,7 @@ const guarded = (async (input: string | URL | globalThis.Request, init?: Request
 // ---- 正式會用的程式 ----
 registerHooks({ load(url, context, next) {
   const r = next(url, context);
-  return url.endsWith("/core/pay.ts") ? { ...r, source: `${String(r.source)}\nexport const inner = { ask, sealed, bill, verified, parse, hosts, signed, taipei, fromTaipei, cardTime, authNo, act, lookUp, issue, findInvoice, cancelInvoice };\n` } : r;
+  return url.endsWith("/core/pay.ts") ? { ...r, source: `${String(r.source)}\nexport const inner = { ask, sealed, bill, verified, parse, hosts, signed, taipei, fromTaipei, cardTime, authNo, nextStep, act, lookUp, issue, findInvoice, cancelInvoice };\n` } : r;
 } });
 const pay = await import("../core/pay.ts"), inner = (pay as unknown as { inner: Record<string, (...a: any[]) => any> }).inner;
 const none: Db = { end: async () => {}, tx: (run) => run(async () => [{ yes: false }]) };
@@ -149,11 +149,25 @@ const look = (name: string) => tell(`查詢訂單 ${name}`, async () => {
   save();
   return o;
 });
-const detail = (name: string) => tell(`用訂單編號查明細 ${name}`, async () => {
-  const r = await inner.sealed!(d, `https://${HOSTS[2]}/1.0.0/CreditDetail/QueryTrade`, config.shop, { MerchantTradeNo: order(name).trade_no }), o = order(name), v = r.RtnValue;
+/** 只送一個要求：同一份回應存檔、比對，再交給 core/pay.ts 的 nextStep 判斷下一步。只判斷，不會送退款。 */
+const detail = (name: string, o = order(name), via = guarded) => tell(`用訂單編號查明細 ${name}`, async () => {
+  const url = `https://${HOSTS[2]}/1.0.0/CreditDetail/QueryTrade`, got = await via(url, { method: "POST", ...await wrapped(o) }), text = await got.text();
+  const again: Deps = { ...d, fetch: (async () => new Response(text, { status: got.status })) as typeof fetch };
+  const r: Row | string = await inner.sealed!(again, url, config.shop, {}).catch((e: Error) => e.message), v = typeof r === "string" ? null : r.RtnValue;
+  const file = join(DIR, `detail-${o.trade_no}-${Date.now()}.json`);
+  writeFileSync(file, show({ 時間: inner.taipei!(Date.now()), 訂單: o.trade_no, http: got.status, 內容: r }));
+  console.log("  存檔", file);
+  // 停手時 nextStep 會丟錯，訊息就是正式記錄會寫的代碼
+  console.log("  nextStep", await (o.paid_at ? inner.nextStep!(again, { ...o }).then((x: string) => `下一步 ${x}`, (e: Error) => `停手 ${e.message}`) : "沒有付款時間，要先 look"));
   const at = (() => { try { return inner.cardTime!(v?.AuthTime); } catch (e) { return (e as Error).message; } })();
   return { 同一個授權單號: inner.authNo!(v?.TradeID) === o.auth_no, 授權比付款晚幾秒: typeof at === "number" ? (at - o.paid_at) / 1000 : at };
 });
+/** 和 sealed() 送的一樣：借它包好內容，不送出去 */
+async function wrapped(o: Row): Promise<RequestInit> {
+  let sent: RequestInit = {};
+  await inner.sealed!({ ...d, fetch: async (_: string, init: RequestInit) => { sent = init; throw new Error(); } }, "", config.shop, { MerchantTradeNo: o.trade_no }).catch(() => {});
+  return sent;
+}
 /** 直接送動作，不經過 act() 的時間限制（E 平常要等隔天） */
 const send = (name: string, Action: string) => tell(`${name} 送 ${Action}`, async () => inner.parse!(await inner.ask!(d, "/CreditDetail/DoAction", { MerchantID: config.shop.merchant, MerchantTradeNo: order(name).trade_no, TradeNo: order(name).ecpay_no, Action, TotalAmount: String(order(name).amount) })).RtnCode);
 const row = (more: Row = {}): Row => ({ order_id: "stage", work: "issue", relate_no: tradeNo(), tries: 1, plan: "pack20", credits: 20, amount: 2490, tax_id: "01034056", buyer_name: "虛構測試(台灣)股份有限公司 Fake Co., Ltd.", carrier: "ecpay", barcode: null, email: "buyer@example.com", ...more });
@@ -210,6 +224,22 @@ const steps: Record<string, (...a: string[]) => Promise<unknown>> = {
   },
   /** 格式對、但不存在的手機條碼，開發票會怎樣 */
   ghost: () => tell("存到不存在的手機條碼 /+++++++", () => inner.issue!(d, row({ carrier: "mobile", barcode: "/+++++++" }))),
+  /** 不連線：用假的回應確認 detail 印得出下一步、停手的原因，也存得了檔 */
+  fake: async () => {
+    const o: Row = { trade_no: "IVST0000000000000000", amount: 2490, auth_no: "14880592", paid_at: new Date("2026-12-28T06:55:22+08:00") }, was = state.used;
+    const reply = (inside: unknown) => (async () => {
+      const c = createCipheriv("aes-128-cbc", config.shop.key, config.shop.iv);
+      return Response.json({ MerchantID: Number(config.shop.merchant), TransCode: 1, TransMsg: "Success!", Data: Buffer.concat([c.update(encodeURIComponent(JSON.stringify(inside)), "utf8"), c.final()]).toString("base64") });
+    }) as typeof fetch;
+    const say = (Status: string, CloseData: unknown = {}, more: Row = {}) => reply({ RtnMsg: "", RtnValue: { TradeID: 14880592, Amount: 2490, ClsAmt: 0, AuthTime: "2026/12/28 06:55:10", Status, ...more }, CloseData });
+    const shot = (Status: string, Amount = 2490) => ({ Status, Amount, DateTime: "2026/12/29 02:00:00" });
+    for (const [what, via] of Object.entries({
+      已授權: say("Authorized"), 已關帳: say("Captured", [shot("Captured")]), 退刷後: say("Captured", [shot("Captured"), shot("To be captured", -2490)]),
+      沒看過的狀態: say("Has been settled", [shot("Has been settled")]), 別筆的單號: say("Captured", [shot("Captured")], { TradeID: 1 }), 看不懂的時間: say("Captured", [shot("Captured")], { AuthTime: "12/28/2026" }),
+      查不到: reply({ RtnCode: 10000185, RtnMsg: "Cant not find the trade data" }), 解不開: (async () => new Response("<html>")) as typeof fetch
+    })) await detail(what, o, via);
+    assert.equal(state.used, was, "不可以連線");
+  },
   /** 付款後：run <名稱或訂單編號> <動作>...；動作是 look、detail，或 C（關帳）、R（退刷）、E（取消關帳）、N（放棄）。例如 run p2 look detail R detail */
   run: async (given = "", ...todo) => {
     const name = Object.keys(state.orders).find((k) => state.orders[k]!.trade_no === given) ?? given;
