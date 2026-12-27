@@ -62,6 +62,15 @@ test("看過之後姓名改了，遮蔽結果不同：不送出，請人重看",
   assert.equal(calls[0]!.material[0]!.text, now.text, "送出的就是看過的那一份");
 });
 
+test("私事和原句對不上的混在一起，一條都不剩：說的是私事被拿掉，不是 AI 失敗", { timeout: 10_000 }, async () => {
+  const s = await ready(), { mark, seen } = await preview(s);
+  const ask = (...follow_ups: { ask: string; quote: string }[]) => c.suggestFollowUps({ who: s.lead, ai: fakeAi(() => ({ follow_ups }), { db: on }), on }, s.id, mark, seen);
+  const lost = { ask: "怎麼帶 20 人的？", quote: "帶領 20 人團隊" };
+  await assert.rejects(ask({ ask: "你結婚了嗎？", quote: GOOD.quote }, lost), refused("follow_ups_unfair"));
+  await assert.rejects(ask(lost, { ask: "你是什麼星座、血型？", quote: "帶領 20 人團隊" }), refused("follow_ups_unfair"));
+  await assert.rejects(ask(lost), (e) => codeOf(e) !== "follow_ups_unfair"); // 沒有私事就不能怪到私事
+});
+
 describe("修改姓名與 Email", () => {
   const WAS = { name: "林測試", email: "lin.test@example.com" };
   const now = async (id: string) => { const [x] = await sys("select name, email from iv.candidates where id = $1", [id]); return [x!.name, x!.email]; };

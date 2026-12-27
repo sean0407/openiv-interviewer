@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { AiOff, type Ai, type Schema } from "./ai.ts";
 import { as, type Db, type Query, type Row } from "./db.ts";
 import { UserError } from "./errors.ts";
+import { unfair } from "./fair.ts";
 import { id as uuid } from "./hiring.ts";
 import { redact } from "./redact.ts";
 
@@ -264,31 +265,21 @@ const REPLY: Schema<ResumeReply> = {
     return { follow_ups: list.map(({ ask, quote }) => ({ ask, quote })) };
   }
 };
-// 就業服務法第 5 條那些和工作無關的事。寧可多擋：少一條可以自己補，問了就是歧視
-const UNFAIR = new RegExp([
-  "年齡|年紀|歲數|幾歲|(?:你|您)(?:今年|現在)?\\s*\\d+\\s*歲|(?:19|20)\\d\\d\\s*年(?:出)?生(?=$|[\\s,，、。])",
-  "[結已未離訂再]婚|婚姻|婚育|婚後|配偶|老公|老婆|丈夫|妻子|太太|男友|女友|男朋友|女朋友|單身",
-  "懷孕|孕期|備孕|待產|產假|生育|育兒|育嬰|生產計[畫劃]|小孩|孩子|子女|兒女|家庭(?:狀況|計[畫劃]|規劃|責任|因素|生活)|照顧家人",
-  "性別|女性|男性|身為[男女]|[男女]生|性傾向|性取向|同性戀|異性戀|跨性別",
-  "宗教|信仰|信教|佛堂|佛教|共修|基督|天主教|伊斯蘭|教友|政黨|黨派|黨籍|種族|族裔|原住民|籍貫|省籍|出生地",
-  "容貌|長相|外貌|身高|體重|身心障礙|殘障|星座|血型|生肖",
-  "\\b(?:age|how old|married|marriage|marital|pregnan\\w*|children|kids|husband|wife|spouse|religio\\w*|church|gender|sexual\\w*|ethnic\\w*|nationality|disabilit\\w*)\\b"
-].join("|"), "i");
 
 /** AI 的草稿。dropped：因為是應徵者的個人事項而拿掉幾條；原句對不上、太長、重複的不算在內。 */
 export type Draft = { follow_ups: FollowUp[]; dropped: number };
 /** 能直接存的草稿：原句換回履歷真的有的文字，對不上、太長、不該問的都拿掉。 */
 function usable(body: string, list: ResumeReply["follow_ups"]) {
-  const out: FollowUp[] = [], unfair = new Set<string>();
+  const out: FollowUp[] = [], personal = new Set<string>();
   for (const x of list) {
     const ask = clean(x.ask);
-    if (ask && (UNFAIR.test(ask) || UNFAIR.test(x.quote))) { unfair.add(ask); continue; }
+    if (ask && (unfair(ask, "question") || unfair(x.quote, "text"))) { personal.add(ask); continue; }
     // 頭尾的 [姓名] 是遮蔽後才有的，履歷裡找不到
     const quote = locate(body, x.quote.replace(/^(?:\s*\[[^[\]]{1,6}\])+|(?:\[[^[\]]{1,6}\]\s*)+$/g, ""));
     if (!ask || size(ask) > 500 || !quote || out.some((o) => o.ask === ask)) continue;
     out.push({ ask, quote });
   }
-  return { follow_ups: out.slice(0, 30), dropped: unfair.size };
+  return { follow_ups: out.slice(0, 30), dropped: personal.size };
 }
 /**
  * 只回傳草稿，不存。confirmed 是人看過、確認過的那個 mark；履歷已經不同就丟 changed，不送出。
@@ -296,7 +287,7 @@ function usable(body: string, list: ResumeReply["follow_ups"]) {
  * 不在交易裡等 AI，signal 要傳給 ai.ask（取消就停，不算 AiOff）。等的時候使用者手動存了追問不影響結果，草稿照樣回傳。
  * 等回來後再確認一次同意，已撤回就丟 AiOff('no_consent')，結果丟掉。等的時候結案或停用就不再重試，丟 candidate_closed。
  * 原句對不上履歷的、太長存不進去的、涉及年齡、婚育、性別、宗教等的，都不回傳；最多 30 筆，回傳的一定存得起來。
- * 一條都不剩時不當成功：全部是個人事項丟 follow_ups_unfair，其他丟 AiOff('failed')。
+ * 一條都不剩時不當成功：只要有一條是因為個人事項拿掉的，就丟 follow_ups_unfair（告訴負責人真正的原因），其他丟 AiOff('failed')。
  */
 export async function suggestFollowUps({ who, ai, on, signal }: { who: Staff; ai: Ai; on?: Db; signal?: AbortSignal }, id: unknown, confirmed: unknown, seen?: unknown): Promise<Draft> {
   const at = uuid(id);
@@ -316,7 +307,7 @@ export async function suggestFollowUps({ who, ai, on, signal }: { who: Staff; ai
   }, on);
   const draft = usable(body, reply.follow_ups);
   // 一條都不能用時不能當成功：畫面會拿空的換掉使用者的字
-  if (!draft.follow_ups[0]) throw draft.dropped > 0 && draft.dropped === new Set(reply.follow_ups.map((x) => clean(x.ask))).size ? new UserError("follow_ups_unfair") : new AiOff("failed");
+  if (!draft.follow_ups[0]) throw draft.dropped ? new UserError("follow_ups_unfair") : new AiOff("failed");
   return draft;
 }
 

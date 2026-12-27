@@ -69,7 +69,8 @@ export default async function review(t: Pages) {
     await first.fill("自己寫的追問");
     t.answer("resume", { follow_ups: [bad] });
     await go();
-    await alert(lead, /都是應徵者的個人事項/);
+    await alert(lead, /問到應徵者個人事項的，面試不該問/);
+    await t.look(lead, "candidates-review-unfair");
     assert.equal(await first.inputValue(), "自己寫的追問");
     t.answer("resume", { follow_ups: [bad, GOOD] });
     await go();
