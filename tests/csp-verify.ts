@@ -1,13 +1,24 @@
 // 正式版的安全規則（CSP）。執行：node tests/csp-verify.ts（會真的建置一次）。全過才印 VERIFY 那一行，否則結束碼是 1。約定在 CONTRACT.md「網頁的安全規則」。
-// 平常的頁面檢查跑的是開發模式，規則比較寬；'unsafe-eval'、行內樣式、快取、存起來的頁面只有這裡看得到。沒有資料庫，不連線、不寄信、不收錢。
+// 平常的頁面檢查跑的是開發模式，規則比較寬；'unsafe-eval'、行內樣式、快取、存起來的頁面只有這裡看得到。
+// 先不接資料庫（登入前的頁面、錯誤頁），再接本機的假資料資料庫，走過登入後的每一頁。都用 Chrome 和 WebKit（桌面 App 與 iPhone 的核心）各跑一次；
+// 沒有 WebKit 時印出略過，雲端不准略過（IV_NEED_WEBKIT、IV_WEBKIT_FROM 見 tests/pages/signup.ts）。不連到外面、不寄信、不收錢。
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
-import { chromium } from "playwright";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { ALIVE, attack, ATTACKS, ECPAY, LISTEN, nonceOf, wrong, type Page as Seen } from "./csp-kit.ts";
 import { seal } from "../core/token.ts";
+import { dbAt, type Pages } from "../scripts/pages-kit.ts";
+import { filled, TOLD, told } from "./pages/csp.ts";
+import { safari } from "./pages/signup.ts";
+import { ENV } from "./pay-kit.ts";
+import { CRON, crowd } from "./pay-pages.ts";
+import { taxId } from "./signup-kit.ts";
 
 const next = "node_modules/next/dist/bin/next", AUTH_SECRET = randomBytes(32).toString("hex");
 const port = await new Promise<number>((ok, no) => {
@@ -28,8 +39,9 @@ const saved = readdirSync(".next/server/app", { recursive: true, encoding: "utf8
 assert.deepEqual(saved.filter((f) => f !== "_global-error.html"), [], "這些頁面在建置時就存好了，要改成每次產生");
 ok("沒有先存好的頁面");
 
-async function site(mode: "test" | "live" | "", run: () => Promise<void>) {
-  const server = spawn("node", [next, "start", "-H", "127.0.0.1", "-p", String(port)], { env: { ...env, ECPAY_MODE: mode }, stdio: ["ignore", "pipe", "pipe"] });
+/** more：多給的環境變數；load：先載入的檔案。 */
+async function site(mode: "test" | "live" | "", run: () => Promise<void>, more: Record<string, string> = {}, load: string[] = []) {
+  const server = spawn("node", [...load.map((f) => `--import=${f}`), next, "start", "-H", "127.0.0.1", "-p", String(port)], { env: { ...env, ECPAY_MODE: mode, ...more }, stdio: ["ignore", "pipe", "pipe"] });
   let log = "";
   for (const s of [server.stdout, server.stderr]) s.on("data", (d) => { log += d; });
   try {
@@ -44,6 +56,34 @@ async function site(mode: "test" | "live" | "", run: () => Promise<void>) {
     if (server.exitCode === null && server.kill()) await gone;
   }
 }
+// ---- 瀏覽器 ----
+const webkit = await safari("正式版的安全規則");
+const engines: [string, () => Promise<Browser>][] = [["Chrome", () => chromium.launch({ channel: "chrome" })], ...(webkit ? [["WebKit", () => safari("") as Promise<Browser>] as [string, () => Promise<Browser>]] : [])];
+await webkit?.close();
+const each = async (run: (browser: Browser, engine: string) => Promise<void>) => {
+  for (const [engine, launch] of engines) {
+    const browser = await launch();
+    try { await run(browser, engine); } finally { await browser.close(); }
+  }
+};
+/** 有登入的樣子。 */
+const signed = (me: string, tenant: string | null) => ({ cookies: [{ name: "iv_session", value: seal({ me, tenant, exp: Date.now() + 3600_000 }, AUTH_SECRET), domain: "127.0.0.1", path: "/", expires: -1, httpOnly: true, secure: false, sameSite: "Lax" as const }], origins: [] });
+/** 這個視窗的主控台錯誤、程式錯誤與安全規則的訊息。 */
+const errors = (ctx: BrowserContext) => {
+  const out: string[] = [];
+  // 網站沒有放 favicon.ico，是瀏覽器自己去要的；其他的 404 都算
+  ctx.on("console", (m) => { if (m.location().url !== `${base}/favicon.ico` && (m.type() === "error" || /Content Security Policy/i.test(m.text()))) out.push(`${m.text().slice(0, 300)} ${m.location().url}`); });
+  ctx.on("weberror", (e) => out.push(String((e.error() as Error)?.message ?? e.error()).slice(0, 300)));
+  return out;
+};
+/** 自己的程式有跑、沒有東西被擋，eval 不行。 */
+const healthy = async (page: Page, what: string) => {
+  await page.waitForFunction(ALIVE, undefined, { timeout: 15_000 }).catch(() => assert.fail(`${what}：頁面自己的程式沒有跑起來`));
+  assert.deepEqual(await page.evaluate(() => { const w = window as unknown as Seen; return [w.refused, w.hits]; }), [[], []], what);
+  // 晚一點才跑：Playwright 直接執行的那一段不受 CSP 限制
+  assert.equal(await page.evaluate(() => new Promise((done) => setTimeout(() => { try { done((0, eval)("1")); } catch { done("擋住"); } }))), "擋住", `${what}：eval 要擋住`);
+  await page.evaluate(() => { (window as unknown as Seen).refused.length = 0; });
+};
 const nonces: string[] = [];
 const get = async (path: string, init: RequestInit = {}, pay: string[] = []) => {
   const r = await fetch(base + path, { redirect: "manual", ...init }), csp = r.headers.get("content-security-policy"), body = await r.text(), nonce = nonceOf(csp)!;
@@ -80,27 +120,23 @@ const log = await site("live", async () => {
   ok("程式與樣式檔");
 
   // ---- 真瀏覽器 ----
-  const browser = await chromium.launch({ channel: "chrome" });
-  try {
+  await each(async (browser, engine) => {
     // 有登入的樣子但沒有資料庫，所以每一頁都會是錯誤頁
-    const me = { cookies: [{ name: "iv_session", value: seal({ me: "00000000-0000-4000-8000-000000000001", tenant: null, exp: Date.now() + 3600_000 }, AUTH_SECRET), domain: "127.0.0.1", path: "/", expires: -1, httpOnly: true, secure: false, sameSite: "Lax" as const }], origins: [] };
+    const me = signed("00000000-0000-4000-8000-000000000001", null);
     const views = [["/login", undefined], ["/signup", undefined], ["/nope", undefined], [`/c/${token}`, undefined], ["/", me], ["/closing", me]] as const;
     for (const [path, state] of views) {
-      const ctx = await browser.newContext({ storageState: state }), page = await ctx.newPage(), blocked: string[] = [];
-      page.on("console", (m) => { if (/Content Security Policy/i.test(m.text())) blocked.push(m.text()); });
+      const ctx = await browser.newContext({ storageState: state }), page = await ctx.newPage(), bad = errors(ctx);
       await ctx.addInitScript(LISTEN);
       await page.goto(base + path);
-      await page.waitForFunction(ALIVE, undefined, { timeout: 15_000 }).catch(() => assert.fail(`${path}：頁面自己的程式沒有跑起來`));
-      assert.deepEqual([await page.evaluate(() => (window as unknown as Seen).refused), blocked], [[], []], path);
-      // 晚一點才跑：Playwright 直接執行的那一段不受 CSP 限制
-      assert.equal(await page.evaluate(() => new Promise((done) => setTimeout(() => { try { done((0, eval)("1")); } catch { done("擋住"); } }))), "擋住", `${path}：eval 要擋住`);
+      await healthy(page, `${engine} ${path}`);
+      assert.deepEqual(bad.filter((x) => /Content Security Policy/i.test(x) && !/eval/i.test(x)), [], `${engine} ${path}`);
       if (path === "/closing") await page.getByRole("heading", { name: "暫時無法使用" }).waitFor();
       await ctx.close();
-      assert.deepEqual((await attack(browser, base + path, { state })).hits, [], `${path} 擋不住`);
+      assert.deepEqual((await attack(browser, base + path, { state })).hits, [], `${engine} ${path} 擋不住`);
     }
-    assert.deepEqual([...(await attack(browser, `${base}/login`, { strip: true })).hits].sort(), [...ATTACKS].sort(), "沒有規則時應該全部跑得起來，不然檢查不算數");
-    assert.deepEqual((await attack(browser, `${base}/login`, { right: true })).hits, ["正確的nonce"]);
-    ok("頁面照常，塞進來的都不跑，eval 也不行");
+    assert.deepEqual([...(await attack(browser, `${base}/login`, { strip: true })).hits].sort(), [...ATTACKS].sort(), `${engine}：沒有規則時應該全部跑得起來，不然檢查不算數`);
+    assert.deepEqual((await attack(browser, `${base}/login`, { right: true })).hits, ["正確的nonce"], engine);
+    ok(`${engine}：頁面照常，塞進來的都不跑，eval 也不行`);
 
     // 最外層的錯誤頁（app/global-error.tsx）：第一次聽通知就丟錯，按「再試一次」要能恢復
     const ctx = await browser.newContext(), page = await ctx.newPage();
@@ -109,14 +145,71 @@ const log = await site("live", async () => {
       const was = window.__TAURI__.event.listen; window.__TAURI__.event.listen = (...a) => { if (first) { first = false; throw new Error("故意的"); } return was(...a); }; })()`);
     await page.goto(`${base}/login`);
     await page.getByRole("heading", { name: "暫時無法使用" }).waitFor();
-    assert.deepEqual(await page.evaluate(() => (window as unknown as Seen).refused), [], "最外層的錯誤頁");
+    assert.deepEqual(await page.evaluate(() => (window as unknown as Seen).refused), [], `${engine} 最外層的錯誤頁`);
     await page.getByRole("button", { name: "再試一次" }).click();
     await page.getByRole("heading", { name: "面試官" }).waitFor();
     await ctx.close();
-    ok("最外層的錯誤頁按得動");
-  } finally { await browser.close(); }
+    ok(`${engine}：最外層的錯誤頁按得動`);
+  });
 });
-assert.deepEqual(nonces.filter((x) => log.includes(x)), [], "nonce 寫進紀錄了");
+
+// ---- 登入後、有資料的每一頁 ----
+// 正式版不會自己開本機資料庫（core/db.ts 要有 DATABASE_URL），所以先替它開好放在 globalThis.ivDb：在記憶體裡，網站關掉就沒了。網址是假的，用不到。
+const dir = mkdtempSync(join(tmpdir(), "iv-csp-")), socket = join(dir, "db.sock"), at = (f: string) => pathToFileURL(join(import.meta.dirname, "..", f)).href;
+const open = `data:text/javascript,${encodeURIComponent(`import { localDb } from "${at("core/db.ts")}"; globalThis.ivDb = localDb(); await globalThis.ivDb;`)}`;
+const FAKE = "postgres://nobody:nobody@127.0.0.1:1/none";
+// 編的收款設定，付款頁才會有表單。這裡不按「前往付款」，所以不會問綠界
+const shop = { ...ENV, ECPAY_MODE: "live", ECPAY_SELLER_NAME: "虛構收款有限公司", ECPAY_SELLER_TAX_ID: taxId(), CRON_SECRET: CRON };
+let more = "";
+try {
+  more = await site("live", async () => {
+    const t = { db: dbAt(socket) }, email = "csp@csp.test", { lead, pages } = await filled(t, email, true), state = signed(lead.me, lead.tenant);
+    await crowd(t as Pages, email, 6);
+    for (const path of ["/", "/members", "/pay"]) assert.ok(pages.includes(path));
+    for (const path of pages) assert.equal((await get(path, { headers: { cookie: `iv_session=${state.cookies[0]!.value}` } }, path === "/pay" ? [ECPAY.live] : [])).status, 200, path);
+    ok(`登入後的 ${pages.length} 頁：標頭與原始碼`);
+    await each(async (browser, engine) => {
+      const shown = new Set<string>();
+      for (const path of pages) {
+        const ctx = await browser.newContext({ storageState: state }), page = await ctx.newPage(), bad = errors(ctx);
+        await ctx.addInitScript(LISTEN);
+        const got = (await page.goto(base + path, { waitUntil: "networkidle" }))!;
+        assert.deepEqual([got.status(), new URL(page.url()).pathname], [200, new URL(base + path).pathname], `${path} 沒有真的打開`);
+        // 先看錯誤再試 eval：被擋下來的 eval 自己也會印一行
+        await page.waitForFunction(ALIVE, undefined, { timeout: 15_000 }).catch(() => {});
+        assert.deepEqual(bad, [], `${engine} ${path} 主控台有錯誤`);
+        await healthy(page, `${engine} ${path}`);
+        for (const what of await told(page)) shown.add(what);
+        await ctx.close();
+        assert.deepEqual((await attack(browser, base + path, { state })).hits, [], `${engine} ${path} 擋不住`);
+      }
+      assert.deepEqual(TOLD.filter((x) => !shown.has(x)), [], `${engine}：這些資料沒有出現在任何一頁，等於沒檢查到`);
+      ok(`${engine}：登入後的 ${pages.length} 頁有資料、沒有違規、沒有主控台錯誤，塞進來的都不跑`);
+
+      // 按選單換頁；最後到付款頁，表單送得到綠界（由這裡接住；萬一沒接到，代理是壞的，也連不出去）
+      const ctx = await browser.newContext({ storageState: state, viewport: { width: 1366, height: 800 }, proxy: { server: "http://127.0.0.1:1", bypass: "127.0.0.1" } }), page = await ctx.newPage(), bad = errors(ctx);
+      await ctx.addInitScript(LISTEN);
+      await ctx.route((u) => u.hostname !== "127.0.0.1", (r) => (r.request().url().startsWith(`${ECPAY.live}/`) ? r.fulfill({ contentType: "text/html; charset=utf-8", body: "<!doctype html><title>fake</title><link rel=icon href=data:,><h1>fake payment page</h1>" }) : r.abort()));
+      await page.goto(base);
+      const menu = page.getByRole("navigation", { name: "主選單" }).getByRole("link");
+      for (const name of ["應徵者", "面試", "評分", "職缺", "成員", "購買場次"]) {
+        const link = menu.filter({ hasText: new RegExp(`^${name}$`) }), to = await link.getAttribute("href");
+        await link.click();
+        await page.waitForURL((u) => u.pathname === to);
+        await page.waitForLoadState("networkidle");
+        assert.deepEqual([await page.evaluate(() => (window as unknown as Seen).refused), bad], [[], []], `${engine} 換到「${name}」`);
+      }
+      await page.getByRole("button", { name: "前往付款" }).waitFor();
+      await page.evaluate((action) => { const f = Object.assign(document.createElement("form"), { method: "post", action }); document.body.append(f); f.submit(); }, `${ECPAY.live}/Cashier/AioCheckOut/V5`);
+      await page.getByRole("heading", { name: "fake payment page" }).waitFor();
+      assert.deepEqual(bad, [], `${engine} 送到綠界`);
+      await ctx.close();
+      ok(`${engine}：按選單換頁，付款表單送得到綠界`);
+    });
+  }, { DATABASE_URL: FAKE, PAY_DATABASE_URL: FAKE, IV_PAGES_SOCKET: socket, ...shop }, [at("scripts/pages-db.ts"), open]);
+} finally { rmSync(dir, { recursive: true, force: true }); }
+assert.doesNotMatch(more, /⨯|\[pay\]/, "登入後的頁面在伺服器上有錯誤");
+assert.deepEqual(nonces.filter((x) => (log + more).includes(x)), [], "nonce 寫進紀錄了");
 ok("nonce 沒有寫進紀錄");
 for (const mode of ["test", ""] as const) await site(mode, async () => {
   const forms = /form-action ([^;]+)/.exec((await get("/pay", {}, mode ? [ECPAY[mode]] : [])).headers.get("content-security-policy")!)![1];

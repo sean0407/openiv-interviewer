@@ -20,11 +20,11 @@ const short = (what: string) => `<img src=x onerror=hit("${what}")>`;
 const seen = (p: Page) => p.evaluate(() => { const w = window as unknown as Seen; return { hits: w.hits, refused: w.refused }; });
 const text = (p: Page) => p.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll("textarea, input")].map((e) => (e as HTMLInputElement).value)].join("\n"));
 
-async function csp(t: Pages) {
-  const site: Db = { tx: (run) => run(t.db), end: async () => {} }, k = closingKit(() => site), email = "csp@csp.test";
-  // ---- 每一種會顯示出來的資料都塞程式 ----
+/** 開一家公司，每一種會顯示出來的資料都塞程式。pages 是從 app/ 找到的每一頁（built：正式版，沒有 .dev 的）。tests/csp-verify.ts 也用。 */
+export async function filled(t: Pick<Pages, "db">, email: string, built = false) {
+  const site: Db = { tx: (run) => run(t.db), end: async () => {} }, k = closingKit(() => site);
   const { tenant, ids } = await openCompany(site, `安全公司${short("company")}`, [{ email, name: `員${short("member")}`, admin: true, hire: true }, { email: "iv@csp.test", name: "面試官" }, { email: "other@csp.test", name: "別的負責人", hire: true }]);
-  const [lead, iv, other] = ids.map((me): Staff => ({ me, tenant })) as [Staff, Staff, Staff], job = await openJob(t, tenant, lead.me, `職缺${short("job")}`);
+  const [lead, iv, other] = ids.map((me): Staff => ({ me, tenant })) as [Staff, Staff, Staff], job = await openJob(t as Pages, tenant, lead.me, `職缺${short("job")}`);
   const c = await k.company({ tenant, admin: lead, lead, other, onJob: iv, iv: lead, job, job2: job });
   const r = await k.interview(c, { name: `姓名${short("name")}`, team: [lead, iv], talk: [["interviewer", "請說"], ["candidate", evil("line")], ["interviewer", "再說"], ["candidate", evil("line2")], ["interviewer", "還有"], ["candidate", "沒有了"]] });
   const live = await k.interview(c, { name: `收音${short("live")}`, status: "live", talk: [["candidate", evil("line")]] });
@@ -39,25 +39,33 @@ async function csp(t: Pages) {
     "/dev/ask": `/dev/ask?job=${job}`, "/jobs/[id]": `/jobs/${job}`, "/scores/[id]": `/scores/${r.id}`
   };
   const app = join(import.meta.dirname, "../../app");
-  const found = readdirSync(app, { recursive: true, encoding: "utf8" }).filter((f) => /(?:^|\/)page\.(?:dev\.)?tsx$/.test(f)).map((f) => `/${f.split("/").slice(0, -1).join("/")}`).sort();
-  assert.ok(found.length >= 24, "找不到頁面");
+  const found = readdirSync(app, { recursive: true, encoding: "utf8" }).filter((f) => /(?:^|\/)page\.(?:dev\.)?tsx$/.test(f) && !(built && f.endsWith(".dev.tsx"))).map((f) => `/${f.split("/").slice(0, -1).join("/")}`).sort();
+  assert.ok(found.length >= (built ? 20 : 24), "找不到頁面");
   assert.deepEqual(found.filter((f) => f.includes("[") && !VALUES[f]), [], "新的頁面網址有參數：在 VALUES 加一行，才會檢查到");
-  const pages = [...found.map((f) => VALUES[f] ?? f), `/login?error=${encodeURIComponent(evil("error"))}`, `/${encodeURIComponent(evil("path"))}?q=${encodeURIComponent(evil("query"))}`, "/%E0%A4%A"];
+  return { lead, pages: found.map((f) => VALUES[f] ?? f) };
+}
+/** 塞了什麼。要真的顯示在某一頁，才算檢查過。 */
+export const TOLD = ["company", "member", "job", "name", "line", "resume", "request", "reason", "ai", "live"];
+export const told = async (p: Page) => [...(await text(p)).matchAll(/hit\("(\w+)"\)/g)].map((m) => m[1]!);
+
+async function csp(t: Pages) {
+  const email = "csp@csp.test", { pages: real } = await filled(t, email);
+  const pages = [...real, `/login?error=${encodeURIComponent(evil("error"))}`, `/${encodeURIComponent(evil("path"))}?q=${encodeURIComponent(evil("query"))}`, "/%E0%A4%A"];
 
   // ---- 平常打開：自己的程式照常，資料裡的程式只是字，沒有任何違規 ----
-  const page = await t.as(email), told = new Set<string>(), nonces = new Set<string>();
+  const page = await t.as(email), shown = new Set<string>(), nonces = new Set<string>();
   await page.addInitScript(LISTEN);
   for (const path of pages) {
     const got = (await page.goto(t.base + path))!;
-    if (found.includes(path) || Object.values(VALUES).includes(path)) assert.deepEqual([got.status(), new URL(page.url()).pathname], [200, new URL(t.base + path).pathname], `${path} 沒有真的打開`);
+    if (real.includes(path)) assert.deepEqual([got.status(), new URL(page.url()).pathname], [200, new URL(t.base + path).pathname], `${path} 沒有真的打開`);
     await page.waitForFunction(ALIVE, undefined, { timeout: 15_000 }).catch(() => assert.fail(`${path}：頁面自己的程式沒有跑起來`));
     assert.deepEqual(await seen(page), { hits: [], refused: [] }, path);
-    for (const [, what] of (await text(page)).matchAll(/hit\("(\w+)"\)/g)) told.add(what!);
+    for (const what of await told(page)) shown.add(what);
     nonces.add(got.headers()["content-security-policy"]!);
   }
   assert.equal(nonces.size, pages.length, "每次打開的 nonce 都要不同");
   // 要真的顯示出來，上面才算檢查過
-  for (const what of ["company", "member", "job", "name", "line", "resume", "request", "reason", "ai", "live"]) assert.ok(told.has(what), `「${what}」沒有出現在任何一頁`);
+  for (const what of TOLD) assert.ok(shown.has(what), `「${what}」沒有出現在任何一頁`);
 
   // ---- 在網頁裡換頁，也不會有違規 ----
   await page.goto(t.base);
