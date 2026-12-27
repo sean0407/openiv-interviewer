@@ -47,10 +47,23 @@ const TLD = "(?:com|net|org|edu|gov|tw|io|me|cc|jp|hk|cn)\\b";
 const SITE_END = "(?:com|net|org|edu|gov|tw|io|me|cc|jp|hk|cn|dev|app|co|ai|info|biz|xyz|site|page|design|studio|online|blog|art|tech)(?![\\w-])";
 const APPS = "(?:(?<!\\b(?:production|product|assembly) ?)line|wechat|微信|telegram|skype|instagram|\\big)";
 const HANDLE = "@?[a-z\\d][\\w.-]{2,40}";
-// 「good at ASP dot NET」「worked at Booking.com」：at 前面是這些字時不是 Email
-const NOT_USER = "(?!(?:good|great|expert|experts|skilled|proficient|excellent|look|looking|looked|work|works|worked|working|job|role|intern|interned|internship|engineer|developer|designer|manager|director|specialist|assistant|lead|leader|team|staff|employee|sales|marketing|based|was|is|am|are|been|be|me|us|it|people|started|joined|stayed|arrived|sold|listed|hosted|available)[ \\n])";
+// 沒有冒號時，後面像地點才算：「地址是新的」「地址在網站上」不是
+const PLACE = `(?:(?:[臺台]灣)?${HAN}{2}[縣市]|${HAN}{1,6}[市區鄉鎮]${HAN}{1,6}${ROAD}|${HAN}{1,6}${ROAD}${S}${NO}${S}[段巷弄號])`;
 
-type Rule = [label: string, pattern: RegExp, ok?: (hit: string) => boolean];
+// 「good at ASP dot NET」「worked at Yahoo.com」：at 前面是這些字時不是 Email
+const NOT_USER = /^(?:good|great|expert|experts|skilled|proficient|excellent|look|looking|looked|work|works|worked|working|job|role|intern|interned|internship|engineer|developer|designer|manager|director|specialist|assistant|lead|leader|team|staff|employee|sales|marketing|based|was|is|am|are|been|be|me|us|it|people|started|joined|stayed|arrived|sold|listed|hosted|available)$/i;
+const MAILBOX = /(?:^|\.)(?:gmail|googlemail|yahoo|ymail|kimo|hotmail|outlook|live|msn|icloud|me|mac|aol|gmx|zoho|proton|protonmail|hinet|pchome|seed|qq|163|126|foxmail)\./i;
+const MAIL_NEARBY = /(?:e-?mail|信箱|郵件|郵箱|[聯連]絡|\bcontact)(?:[^\n。;|@]{0,15}|[ :]{0,4}\n[ ]{0,4})$/i;
+/** 「PM at Booking.com」是在哪裡工作，不是 Email：只有空格的 at，要再看信箱商、帳號的樣子或前面的字。 */
+function mail(hit: string, before: string) {
+  const [user, host] = hit.split(/[ \n]at[ \n]+(?=[^ \n]*(?:\.| dot | ?點| ?[[(]dot))/i) as [string, string?];
+  if (host === undefined || MAIL_NEARBY.test(before)) return true;
+  if (NOT_USER.test(user.trim().split(/[ \n]/).at(-1)!)) return false;
+  return / dot |點|[[(]dot/i.test(host) || MAILBOX.test(host) || (/[._\d]/.test(user) && /[a-z]/i.test(user));
+}
+
+/** before 是命中位置前面的幾十個字。 */
+type Rule = [label: string, pattern: RegExp, ok?: (hit: string, before: string) => boolean];
 const RULES: Rule[] = [
   ["照片", /!\[[^\]]{0,300}\]\([^)]{0,2000}\)|<img\b[^>]{0,2000}>|data:image\/[\w.+-]{1,40};base64,[a-z\d+/=]*(?:\n[a-z\d+/=]{40,})*/giu],
   ["照片", new RegExp(`https?://${URL_END}{1,2000}${IMAGE}(?:\\?${URL_END}*)?|(?<=(?:照片|大頭照|相片|photo)${S}:${S})https?://\\S+`, "giu")],
@@ -62,19 +75,19 @@ const RULES: Rule[] = [
   // 點前後有空格、斷行或全形句點時，後面要是 com 這類字，才不會吃到下一句
   ["Email", new RegExp(`(?<![\\w.%+-])[\\w.%+-]+ ?(?:@|[[(]at[\\])])${G}[\\w-]{1,63}(?:\\.[\\w-]{1,63}|(?: dot | ?點 ?)[\\w-]{1,63}|${G}[.。]${G}${TLD})+`, "giu")],
   // 唸出來的，也可能和打的混在一起。at 是常用字，所以結尾要像網域
-  ["Email", new RegExp(`(?<![\\w.%+-])${NOT_USER}(?:[a-z\\d] ){0,30}[\\w.%+-]{1,64}(?:(?: (?:dot|underscore|dash) | ?(?:點|底線) ?)[\\w.%+-]{1,64}){0,5}(?:[ \\n]{1,3}at[ \\n]{1,3}| ?[[(]at[\\])] ?|[ \\n]{0,3}小老鼠[ \\n]{0,3})(?:[\\w-]{1,63}(?:\\.| dot | ?點 ?| ?[[(]dot[\\])] ?)){1,4}${SITE_END}`, "giu")],
+  ["Email", new RegExp(`(?<![\\w.%+-])(?:[a-z\\d] ){0,30}[\\w.%+-]{1,64}(?:(?: (?:dot|underscore|dash) | ?(?:點|底線) ?)[\\w.%+-]{1,64}){0,5}(?:[ \\n]{1,3}at[ \\n]{1,3}| ?[[(]at[\\])] ?|[ \\n]{0,3}小老鼠[ \\n]{0,3})(?:[\\w-]{1,63}(?:\\.| dot | ?點 ?| ?[[(]dot[\\])] ?)){1,4}${SITE_END}`, "giu"), mail],
   // 「LINE Pay」「line by line」「product line: …」不是帳號
   ["帳號", new RegExp(`(?<=(?<![a-z])${APPS}${S}的?${S}(?:(?:id|帳號)${G}(?:[:=是為-]${G})?|[是為]${S}))${HANDLE}`, "giu")],
   ["帳號", new RegExp(`(?<=(?<![a-z] ?)${APPS}${S}:${G})${HANDLE}(?= {0,4}(?:$|[\\n,;、。|/)]))`, "giu")],
-  // 「加我 LINE ming0912」：什麼標籤都沒有，要英文開頭又帶數字或底線才算
-  ["帳號", new RegExp(`(?<=(?<![a-z] ?)${APPS}[ \\t]{1,4})@?(?=[a-z.-]{2,40}[\\d_])${HANDLE}`, "giu")],
+  // 「加我 LINE ming0912」：什麼標籤都沒有，要英文開頭又帶數字或底線才算；「LINE iOS15 版本」不是
+  ["帳號", new RegExp(`(?<=(?<![a-z] ?)${APPS}[ \\t]{1,4})(?!(?:ios|ipados|android|windows|macos|version|ver|v|api|sdk|bot|oa|pay)[ .-]?\\d)@?(?=[a-z.-]{2,40}[\\d_])${HANDLE}`, "giu")],
   ["生日", new RegExp(`(?<=${BORN}${S}(?:[:為是於在]|on|in)?${S})${DATE}`, "giu")],
   ["生日", new RegExp(`(?<=${BORN}${S}:?${S}\\n${S})${YMD}`, "giu")],
   ["生日", new RegExp(`${ERA}${YEAR}${S}年次(?![要數級月年日])`, "giu")],
   // 「3月5日生效」「生產」不是生日
   ["生日", new RegExp(`(?:${YMD}|${YM}|${MD})${S}(?:出生(?!率)|是?(?:我的?)?生日|生(?=[於的]|\\P{Script=Han}|$))`, "giu")],
   // 有標籤的：找得到門牌就遮到門牌樓層為止，後面可能接著經歷；沒有門牌時，中文到逗號為止，英文地址本來就用逗號分段
-  ["地址", new RegExp(`(?<=${ADDRESS}${S}(?::|[是為在](?=${S}(?:[臺台]灣)?${HAN}{2}[縣市])))${S}(?:[^\\n。;|]{0,60}?${DOOR}|(?=[^\\n,。;|]{0,60}${HAN})[^\\n,。;|]+|(?:(?!\\. [A-Z][a-z]+(?: [a-z]|ed ))[^\\n。;|\\p{Script=Han}])+)`, "gu")],
+  ["地址", new RegExp(`(?<=${ADDRESS}${S}(?::|[是為在](?=${S}${PLACE})))${S}(?:[^\\n。;|]{0,60}?${DOOR}|(?=[^\\n,。;|]{0,60}${HAN})[^\\n,。;|]+|(?:(?!\\. [A-Z][a-z]*(?: [a-z]|ed ))[^\\n。;|\\p{Script=Han}])+)`, "gu")],
   ["地址", new RegExp(`(?:\\d{3,6}${S})?(?:[台臺]灣${S})?${CITY}[^,。;、]{0,30}?(?:路|街|大道|巷|村|里)[^,。;、]{0,30}?${DOOR}`, "giu")],
   ["地址", new RegExp(`${HAN}{1,6}${ROAD}(?:${G}${NO}${S}段)?(?:${G}${NO}${S}巷)?(?:${G}${NO}${S}弄)?${G}${DOOR}`, "giu")],
   // 沒講門牌：要說是住的地方才算，不然「在台北市復興路門市工作」也會被拿掉
@@ -101,7 +114,7 @@ const landline = (hit: string) => phone(hit) && (/^\+?886/.test(hit) || [9, 10].
 // 這幾條在「中文數字也換成阿拉伯數字」的副本上比對；一個字換一個字，位置不變
 const DIGITS = "〇一二三四五六七八九";
 const NUMBERS: Rule[] = [
-  ["證號", /(?<![a-z\d])[a-z](?:[1289a-d]\d{8}|[ \t\n-]{1,2}[1289]\d{8}|[ \t\n-]{0,2}[1289]\d{2}[ \t-]{1,2}\d{3}[ \t-]{1,2}\d{3}|[1289]\d{0,7}\n\d{1,8}(?<=[a-z][\d\n]{10}))(?![a-z\d])/giu, (hit) => !/^a [1289]\d\d[ \t]/.test(hit)], // team a 100 200 300
+  ["證號", /(?<![a-z\d])[a-z](?:[1289a-d]\d{8}|[ \t\n-]{1,2}[1289]\d{8}|[ \t\n-]{0,2}[1289]\d{2}[ \t-]{1,2}\d{3}[ \t-]{1,2}\d{3}|[1289]\d{0,7}\n\d{1,8}(?<=[a-z][\d\n]{10}))(?![a-z\d])/giu, (hit) => !/^[a-z][ \t]+\d\d0[ \t]+\d\d0[ \t]+\d\d0$/i.test(hit)], // 「Plan B 200 300 400」是數量
   ["證號", new RegExp(`(?<=(?:身[分份]證|居留證|護照|健保卡|證件|證號|\\bpassport)(?:統一編號|字號|號碼|號| ?no\\.?)?${S}[:是為]?${S})[a-z]{0,2}(?:[ \\t\\n-]{0,2}\\d){7,12}(?!\\d)`, "giu")],
   ["電話", /(?<!\d)(?:\+?886[ .-]?(?:\(0\)|0)?|0)9(?:[ -]?\d{8}|\d{2}([ .-]?)\d{3}\1\d{3})(?!\d)/gu],
   // 前面不能是「數字加分隔」，才不會把 2018-03 2019-2020 這種期間當電話
@@ -171,7 +184,7 @@ export function redact(text: string, who: Person): string {
   if (email) rules.push(["Email", new RegExp([...email].map(escape).join("\\n?"), "giu")]);
 
   const find = (from: string, list: Rule[]) =>
-    list.flatMap(([label, pattern, ok]) => [...from.matchAll(pattern)].filter((m) => m[0] && (!ok || ok(m[0]))).map((m) => ({ label, from: m.index, to: m.index + m[0].length })));
+    list.flatMap(([label, pattern, ok]) => [...from.matchAll(pattern)].filter((m) => m[0] && (!ok || ok(m[0], from.slice(Math.max(0, m.index - 40), m.index)))).map((m) => ({ label, from: m.index, to: m.index + m[0].length })));
   const hits = [...find(flat, rules), ...find(digits, NUMBERS)].sort((a, b) => a.from - b.from || b.to - a.to);
 
   let out = "", done = 0;

@@ -80,7 +80,7 @@ export function aiWith(send: Send, on?: Db): Ai {
         } catch {
           // 不記內容：錯誤訊息可能帶到應徵者資料
         }
-        await Promise.all(bills);
+        await Promise.allSettled(bills); // 沒記到也不丟掉已經拿到的結果
         if (good) return good.value;
         signal?.throwIfAborted();
       }
