@@ -27,8 +27,12 @@ const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 export type Staff = { me: string; tenant: string };
 export const ITEMS = ["transcript", "ai_score", "keep"] as const;
 export type Item = (typeof ITEMS)[number];
-/** null：應徵者還沒回答過這一項（畫面不能預先打勾，也不能當成同意）。 */
-export type Choice = boolean | null;
+/**
+ * 應徵者最後一次的選擇。id 是那一筆紀錄，還沒回答過是 null；current 是「那一筆看的是發給他的最新告知版本」。
+ * granted 和 current 都是 true 才算同意：不算數的不能預先打勾，也不能說成同意。
+ */
+export type Choice = { granted: boolean; id: string | null; current: boolean };
+export type Choices = Record<Item, Choice>;
 
 // ---- 應徵者與履歷（招募負責人；被指派的面試官只能看） ----
 export type Status = "active" | "closed" | "disabled";
@@ -38,7 +42,8 @@ export type Listed = { id: string; name: string; email: string; status: Status; 
 export type FollowUp = { ask: string; quote: string | null };
 /** mark：履歷與追問點目前內容的記號，內容一變就不同。存檔時帶著看到的那一個，對不上就是 changed。還沒有履歷時也有值。 */
 export type Resume = { body: string; follow_ups: FollowUp[]; mark: string };
-export type Consent = { granted: Choice; at: Date | null; notice_version: number | null };
+/** granted 是 null：還沒回答過。current 是 false：看的是舊版告知，就算 granted 也不算同意。結案或停用要另外看 status。 */
+export type Consent = { granted: boolean | null; at: Date | null; notice_version: number | null; current: boolean };
 export type Invite = { id: string; created_at: Date; expires_at: Date; state: "active" | "expired" | "revoked" };
 export type Asked = { id: string; kind: Kind; body: string; created_at: Date; result: string | null; handled_by: string | null };
 /** invites 與 requests 只有負責人看得到，面試官拿到空的。 */
@@ -93,11 +98,11 @@ export async function candidate(q: Query, id: unknown): Promise<Candidate> {
   const base = (await q(`${LISTED} where c.id = $1`, at))[0] as Listed | undefined;
   if (!base) throw new UserError("not_found");
   const resume = await stored(q, at[0]!);
-  const said = await q(`select distinct on (s.item) s.item, s.granted, s.at, n.version as notice_version from iv.consents s
+  const said = await q(`select distinct on (s.item) s.item, s.granted, s.at, n.version as notice_version, iv.on_last_notice(s.candidate_id, s.notice_id) as current from iv.consents s
     left join iv.notices n on n.id = s.notice_id where s.candidate_id = $1 order by s.item, s.seq desc`, at);
   const consent = (item: Item): Consent => {
     const x = said.find((r) => r.item === item);
-    return { granted: x?.granted ?? null, at: x?.at ?? null, notice_version: x?.notice_version ?? null };
+    return { granted: x?.granted ?? null, at: x?.at ?? null, notice_version: x?.notice_version ?? null, current: x?.current ?? false };
   };
   return {
     ...base,
@@ -165,7 +170,8 @@ export async function saveResume(q: Query, who: Staff, id: unknown, mark: unknow
 }
 /**
  * 存追問點，整份取代，最多 30 筆；還沒貼履歷也能存。沒有 AI 也走這裡。回傳存好之後的新 mark。
- * fromAi：這份草稿是不是從 AI 的結果改來的。是的話，要鎖住應徵者之後確認 ai_score 還是同意，已撤回就丟 no_consent、不存。
+ * fromAi：這份草稿是不是從 AI 的結果改來的。是的話，要鎖住應徵者之後確認 ai_score 還是同意，已撤回就丟 no_consent、不存；
+ * 結案或停用後同意也不算數，但原因不同，先丟 candidate_closed。
  */
 export async function saveFollowUps(q: Query, who: Staff, id: unknown, mark: unknown, items: FollowUp[], fromAi: boolean): Promise<string> {
   const at = uuid(id);
@@ -178,6 +184,7 @@ export async function saveFollowUps(q: Query, who: Staff, id: unknown, mark: unk
     return { ask, quote: x?.quote };
   });
   await hold(q, at);
+  if (fromAi && !(await open(q, at))) throw new UserError("candidate_closed");
   if (fromAi && !(await agreed(q, at))) throw new UserError("no_consent");
   // 原句以現在的履歷為準，對不上的不存
   return store(q, who, at, mark, 0, (now) => ({ ...now, follow_ups: asks.map(({ ask, quote }) => ({ ask, quote: locate(now.body, quote) })) }));
@@ -268,17 +275,20 @@ const UNFAIR = new RegExp([
   "\\b(?:age|how old|married|marriage|marital|pregnan\\w*|children|kids|husband|wife|spouse|religio\\w*|church|gender|sexual\\w*|ethnic\\w*|nationality|disabilit\\w*)\\b"
 ].join("|"), "i");
 
+/** AI 的草稿。dropped：因為是應徵者的個人事項而拿掉幾條；原句對不上、太長、重複的不算在內。 */
+export type Draft = { follow_ups: FollowUp[]; dropped: number };
 /** 能直接存的草稿：原句換回履歷真的有的文字，對不上、太長、不該問的都拿掉。 */
 function usable(body: string, list: ResumeReply["follow_ups"]) {
-  const out: FollowUp[] = [];
+  const out: FollowUp[] = [], unfair = new Set<string>();
   for (const x of list) {
     const ask = clean(x.ask);
+    if (ask && (UNFAIR.test(ask) || UNFAIR.test(x.quote))) { unfair.add(ask); continue; }
     // 頭尾的 [姓名] 是遮蔽後才有的，履歷裡找不到
     const quote = locate(body, x.quote.replace(/^(?:\s*\[[^[\]]{1,6}\])+|(?:\[[^[\]]{1,6}\]\s*)+$/g, ""));
-    if (!ask || size(ask) > 500 || !quote || UNFAIR.test(ask) || UNFAIR.test(quote) || out.some((o) => o.ask === ask)) continue;
+    if (!ask || size(ask) > 500 || !quote || out.some((o) => o.ask === ask)) continue;
     out.push({ ask, quote });
   }
-  return out.slice(0, 30);
+  return { follow_ups: out.slice(0, 30), dropped: unfair.size };
 }
 /**
  * 只回傳草稿，不存。confirmed 是人看過、確認過的那個 mark；履歷已經不同就丟 changed，不送出。
@@ -286,8 +296,9 @@ function usable(body: string, list: ResumeReply["follow_ups"]) {
  * 不在交易裡等 AI，signal 要傳給 ai.ask（取消就停，不算 AiOff）。等的時候使用者手動存了追問不影響結果，草稿照樣回傳。
  * 等回來後再確認一次同意，已撤回就丟 AiOff('no_consent')，結果丟掉。等的時候結案或停用就不再重試，丟 candidate_closed。
  * 原句對不上履歷的、太長存不進去的、涉及年齡、婚育、性別、宗教等的，都不回傳；最多 30 筆，回傳的一定存得起來。
+ * 一條都不剩時不當成功：全部是個人事項丟 follow_ups_unfair，其他丟 AiOff('failed')。
  */
-export async function suggestFollowUps({ who, ai, on, signal }: { who: Staff; ai: Ai; on?: Db; signal?: AbortSignal }, id: unknown, confirmed: unknown, seen?: unknown): Promise<FollowUp[]> {
+export async function suggestFollowUps({ who, ai, on, signal }: { who: Staff; ai: Ai; on?: Db; signal?: AbortSignal }, id: unknown, confirmed: unknown, seen?: unknown): Promise<Draft> {
   const at = uuid(id);
   const { person, body, mark } = await as(who, (q) => toSend(q, at), on);
   if (confirmed !== mark || (seen !== undefined && seen !== sha(redact(body, person)))) throw new UserError("changed");
@@ -303,10 +314,10 @@ export async function suggestFollowUps({ who, ai, on, signal }: { who: Staff; ai
     if (!(await agreed(q, at))) throw new AiOff("no_consent");
     if ((await stored(q, at))?.body !== body) throw new UserError("changed");
   }, on);
-  const good = usable(body, reply.follow_ups);
+  const draft = usable(body, reply.follow_ups);
   // 一條都不能用時不能當成功：畫面會拿空的換掉使用者的字
-  if (!good[0]) throw new AiOff("failed");
-  return good;
+  if (!draft.follow_ups[0]) throw draft.dropped > 0 && draft.dropped === new Set(reply.follow_ups.map((x) => clean(x.ask))).size ? new UserError("follow_ups_unfair") : new AiOff("failed");
+  return draft;
 }
 
 // ---- 告知頁（公司管理員發布，發布後不可改） ----
@@ -335,10 +346,24 @@ export async function publishNotice(q: Query, who: Staff, body: unknown, backupD
 }
 
 // ---- 應徵者連結與要求（負責人） ----
-/** 用最新的已發布告知產生連結。token 只在這裡回傳這一次。沒發布過就丟 notice_not_published；最新一版沒有真的聯絡 Email 就丟 old_notice。 */
-export async function createInvite(q: Query, who: Staff, id: unknown): Promise<{ id: string; token: string }> {
+/** 現在算數、但用最新的告知產生連結後就不算數的同意（應徵者看的是比較舊的版本）。 */
+export async function losing(q: Query, id: unknown): Promise<Item[]> {
+  const rows = await q(`select x.item from (select distinct on (s.item) s.item, s.granted, s.candidate_id, s.notice_id, n.version from iv.consents s
+      join iv.notices n on n.id = s.notice_id where s.candidate_id = $1 order by s.item, s.seq desc) x
+    where x.granted and iv.on_last_notice(x.candidate_id, x.notice_id) and x.version < (select max(version) from iv.notices where published_at is not null)`, [uuid(id)]);
+  return ITEMS.filter((i) => rows.some((r) => r.item === i));
+}
+/**
+ * 用最新的已發布告知產生連結。token 只在這裡回傳這一次。沒發布過就丟 notice_not_published；最新一版沒有真的聯絡 Email 就丟 old_notice。
+ * told 是畫面已經告訴負責人會失效的同意（losing 的結果），還有別的會失效就丟 changed；網站一定要帶，省略只給測試用。
+ */
+export async function createInvite(q: Query, who: Staff, id: unknown, told?: unknown): Promise<{ id: string; token: string }> {
   const at = uuid(id);
   await leading(q, at);
+  if (told !== undefined) {
+    await hold(q, at); // 之後才同意的也算得到
+    if ((await losing(q, at)).some((i) => !Array.isArray(told) || !told.includes(i))) throw new UserError("changed");
+  }
   const [notice] = await q("select id from iv.notices where published_at is not null order by version desc limit 1");
   if (!notice) throw new UserError("notice_not_published");
   const made = randomUUID(), token = randomBytes(32).toString("base64url");
@@ -374,7 +399,7 @@ export type Visit = {
   job_title: string;
   expires_at: Date;
   notice: { version: number; body: string; backup_days: number; contact_email: string };
-  choices: Record<Item, Choice>;
+  choices: Choices;
   requests: { kind: Kind; body: string; result: string | null }[];
 };
 /** 過期、作廢、亂打（包括奇怪的字元）一律是 null，分不出是哪一種。 */
@@ -390,31 +415,33 @@ export async function visit(q: Query, token: unknown): Promise<Visit | null> {
     requests: (await q("select kind, body, result from iv.invite_requests($1)", [token])) as Visit["requests"]
   };
 }
+const isUuid = (v: unknown) => typeof v === "string" && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(v);
 /** 奇怪的字元不送進資料庫，免得出現別種錯誤。 */
 const looksRight = (token: unknown): token is string => typeof token === "string" && /^[\w-]{20,100}$/.test(token);
 async function choices(q: Query, token: string) {
-  const rows: Row[] = await q("select item, granted from iv.invite_consents($1)", [token]);
-  return Object.fromEntries(ITEMS.map((i) => [i, rows.find((r) => r.item === i)?.granted ?? null])) as Record<Item, Choice>;
+  const rows: Row[] = await q("select item, granted, id, current from iv.invite_consents($1)", [token]);
+  return Object.fromEntries(rows.map((r) => [r.item, { granted: r.granted, id: r.id, current: r.current }])) as Choices;
 }
-/** seen：打開頁面時看到的狀態。 */
-export type Answer = { item: Item; granted: boolean; seen: Choice };
+/** seen：打開頁面時看到的那一筆（Choice.id）。 */
+export type Answer = { item: Item; granted: boolean; seen: string | null };
 /**
- * 已經是那個狀態的不再寫（重送、連點）。撤回一律照做；要同意但現在的狀態和 seen 不同，就丟 changed，
- * 舊分頁或晚到的重送才不會把撤回的又變回同意。連結無效一律 bad_invite。
+ * 已經是那個狀態的不再寫（重送、連點），但看舊版告知的同意不算數，再同意要寫新的一筆。撤回一律照做。
+ * 要同意但最後一筆不是 seen，就丟 changed，舊分頁或晚到的重送才不會把撤回的又變回同意。
+ * 不能新增同意的其他原因：old_notice（連結不是最新版告知的）、candidate_closed、company_suspended。連結無效一律 bad_invite。
  */
 export async function answer(q: Query, token: unknown, answers: Answer[]): Promise<void> {
   if (!looksRight(token)) throw new UserError("bad_invite");
   const ok = Array.isArray(answers) && new Set(answers.map((a) => a?.item)).size === answers.length
-    && answers.every((a) => ITEMS.includes(a?.item) && typeof a.granted === "boolean" && (a.seen === null || typeof a.seen === "boolean"));
+    && answers.every((a) => ITEMS.includes(a?.item) && typeof a.granted === "boolean" && (a.seen === null || isUuid(a.seen)));
   if (!ok) throw new UserError("bad_item");
   // 同一個連結一次只處理一張表單，連點才看得到前一次寫的
   await q("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`iv.invites:${sha(token)}`]);
   if (!(await q("select 1 from iv.invite_view($1)", [token]))[0]) throw new UserError("bad_invite");
   const now = await choices(q, token);
   for (const { item, granted, seen } of answers) {
-    if (now[item] === granted) continue;
-    if (granted && now[item] !== seen) throw new UserError("changed");
-    await q("select iv.invite_consent($1, $2, $3)", [token, item, granted]);
+    const last = now[item];
+    if (last.id !== null && last.granted === granted && (!granted || last.current)) continue;
+    await q("select iv.invite_consent($1, $2, $3, $4)", [token, item, granted, seen]);
   }
 }
 /** 回傳要求的 id。同樣的要求還沒處理時再送一次，資料庫會回傳原本那一筆。delete 可以不寫內容，也不受 20 筆上限。 */

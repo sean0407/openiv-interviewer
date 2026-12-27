@@ -24,8 +24,9 @@ export const storeResume = async (f: FormData): Promise<Result<string>> =>
   act("履歷已儲存。", f, async (q, who) => ({ ok: true, data: await c.saveResume(q, who, f.get("candidate"), f.get("mark"), f.get("body")) }));
 export async function storeFollowUps(f: FormData): Promise<Result<string>> {
   const r = await act("追問已儲存。", f, async (q, who) => ({ ok: true, data: await c.saveFollowUps(q, who, f.get("candidate"), f.get("mark"), parse(f.get("items")), f.get("ai") === "1") }));
-  // 只有 AI 的草稿會被同意擋下，要說清楚怎麼樣才存得了其他的
-  return r.error === messageOf("no_consent") ? { error: "應徵者沒有同意 AI 輔助，或已經撤回，所以 AI 的草稿不能存，這次都沒有儲存。刪掉標著「AI 草稿」的格子，就能存其他的追問。" } : r;
+  // 只有 AI 的草稿會被這兩個原因擋下，要說清楚怎麼樣才存得了其他的
+  const why = r.error === messageOf("no_consent") ? "應徵者沒有同意 AI 輔助、已經撤回，或公司更新了告知還沒重新同意" : r.error === messageOf("candidate_closed") ? "這位應徵者已結案或停用" : null;
+  return why ? { error: `${why}，所以 AI 的草稿不能存，這次都沒有儲存。刪掉標著「AI 草稿」的格子，就能存其他的追問。` } : r;
 }
 /** 改姓名與 Email。data 是存好的樣子。 */
 export const rename = async (f: FormData): Promise<Result<{ name: string; email: string }>> =>
@@ -38,8 +39,10 @@ export const assign = async (f: FormData): Promise<Result> => act("已指派。"
 export const unassign = async (f: FormData): Promise<Result> => act("已移除。", f, (q) => c.unassignInterviewer(q, f.get("candidate"), f.get("account")));
 
 /** token 只在這一次的回覆裡出現，不寫進網址、紀錄或資料庫。 */
-export const invite = async (f: FormData): Promise<Result<{ id: string; token: string }>> =>
-  act("連結做好了。請複製後傳給應徵者。", f, async (q, who) => ({ ok: true, data: await c.createInvite(q, who, f.get("candidate")) }));
+export async function invite(f: FormData): Promise<Result<{ id: string; token: string }>> {
+  const r = await act("連結做好了。請複製後傳給應徵者。", f, async (q, who) => ({ ok: true, data: await c.createInvite(q, who, f.get("candidate"), parse(f.get("told")) ?? null) }));
+  return r.error === messageOf("changed") ? { error: "還沒有產生連結：公司剛發布了新版的告知，或應徵者剛改過選擇，產生後會讓原本的同意不算數。請重新整理，看過說明再產生。" } : r;
+}
 export const revoke = async (f: FormData): Promise<Result> => act("連結已作廢。", f, (q) => c.revokeInvite(q, f.get("invite")));
 export const withdraw = async (f: FormData): Promise<Result> => act("已登記撤回。", f, (q) => c.withdrawFor(q, f.get("candidate"), f.get("item")));
 export const reply = async (f: FormData): Promise<Result> =>

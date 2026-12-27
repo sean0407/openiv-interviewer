@@ -5,7 +5,7 @@ import { useState } from "react";
 import { AskNote, useAsk } from "../../../components/ask.tsx";
 import { Form } from "../../../components/form.tsx";
 import type { Result } from "../../../core/act.ts";
-import type { FollowUp } from "../../../core/candidates.ts";
+import type { Draft, FollowUp } from "../../../core/candidates.ts";
 import { preview, storeFollowUps, storeResume } from "../actions.ts";
 import css from "../candidates.module.css";
 
@@ -39,13 +39,16 @@ export function Work({ id, body: firstBody, follow_ups, mark: firstMark, person,
   const shown = looked?.person === person ? looked : null;
   /** 被 AI 草稿換掉的內容，可以換回來。 */
   const [before, setBefore] = useState<Row[] | null>(null);
+  /** 這份草稿拿掉了幾條問到個人事項的。 */
+  const [dropped, setDropped] = useState(0);
 
   const items = filled(rows).map(({ ask, quote }) => ({ ask, quote }));
-  const ask = useAsk<FollowUp[]>("/candidates/suggest", {
+  const ask = useAsk<Draft>("/candidates/suggest", {
     value: items,
     fill: (draft) => {
       setBefore(rows);
-      setRows(listed(draft, true, top(rows)));
+      setRows(listed(draft.follow_ups, true, top(rows)));
+      setDropped(draft.dropped);
     }
   });
   const changed = body !== savedBody;
@@ -128,7 +131,7 @@ export function Work({ id, body: firstBody, follow_ups, mark: firstMark, person,
           <AskNote ask={ask} />
           {before && (
             <div className="note ok asking">
-              <p role="status">AI 的草稿已填在下面，標著「AI 草稿」，還沒儲存。請逐條看過，需要時修改。</p>
+              <p role="status">AI 的草稿已填在下面，標著「AI 草稿」，還沒儲存。請逐條看過，需要時修改。{dropped > 0 && `另外拿掉 ${dropped} 條，因為問到應徵者的個人事項，面試不該問。`}</p>
               {filled(before).length > 0 && <button type="button" onClick={() => { setRows(before); setBefore(null); }}>換回原本的內容</button>}
             </div>
           )}

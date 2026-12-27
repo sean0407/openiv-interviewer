@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { Form } from "../../../components/form.tsx";
 import { Shell } from "../../../components/shell.tsx";
 import { ai } from "../../../core/ai.ts";
-import { candidate, ITEMS, notices, type Candidate, type Item } from "../../../core/candidates.ts";
+import { candidate, ITEMS, losing, notices, type Candidate, type Item } from "../../../core/candidates.ts";
 import { UserError } from "../../../core/errors.ts";
 import { people } from "../../../core/hiring.ts";
 import { context } from "../../../core/session.ts";
@@ -22,15 +22,22 @@ const WITHOUT = {
   ai_score: "沒有同意時，不能把資料送給 AI，追問和評分都由人來做。",
   keep: "沒有同意時，結案後不能為了以後的職缺留用資料。"
 } as const;
-const said = ({ granted, at }: Candidate["consents"][Item]) =>
-  granted === null ? "還沒回答" : `${granted ? "同意" : "不同意或已撤回"}${at ? `（${when(at)}）` : ""}`;
+const said = ({ granted, at, current }: Candidate["consents"][Item]) =>
+  granted === null ? "還沒回答" : `${!granted ? "不同意或已撤回" : current ? "同意" : "同意過舊的說明，現在不算數"}${at ? `（${when(at)}）` : ""}`;
+/** 這一項現在能不能用。先看應徵者的狀態，再看同意。 */
+function effect({ status, consents }: Candidate, i: Item) {
+  const { granted, current } = consents[i];
+  if (status !== "active" && i !== "keep") return "這位應徵者已結案或停用，這一項現在不會再用到。";
+  if (granted && current) return null;
+  return granted ? `公司更新了告知，需要重新同意。${status === "active" ? "請本人用最新的連結重新選擇。" : ""}${WITHOUT[i]}` : WITHOUT[i];
+}
 
 export default async function One({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const { run, here } = await context();
-  const { c, notice, staff } = await run(async (q) => {
+  const { c, notice, staff, lost } = await run(async (q) => {
     const c = await candidate(q, id);
-    return c.lead ? { c, notice: (await notices(q))[0], staff: await people(q) } : { c, notice: undefined, staff: [] };
+    return c.lead ? { c, notice: (await notices(q))[0], staff: await people(q), lost: await losing(q, id) } : { c, notice: undefined, staff: [], lost: [] };
   }).catch((e) => { if (e instanceof UserError) notFound(); throw e; });
   const head = (
     <div>
@@ -53,7 +60,7 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
       <section className="card"><h2>履歷</h2><p className="long">{c.resume.body || "負責人還沒有貼上履歷。"}</p></section>
       <section className="card">
         <h2>應徵者同意了什麼</h2>
-        <ul className={css.facts}>{ITEMS.map((i) => <li key={i}><strong>{ITEM[i]}</strong><span>{said(c.consents[i])}</span></li>)}</ul>
+        <ul className={css.facts}>{ITEMS.map((i) => <li key={i}><strong>{ITEM[i]}</strong><span>{said(c.consents[i])}。{effect(c, i)}</span></li>)}</ul>
       </section>
     </Shell>
   );
@@ -61,10 +68,12 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
   const waiting = c.requests.filter((r) => r.result === null).length;
   const live = c.invites.filter((i) => i.state === "active"), dead = c.invites.filter((i) => i.state !== "active");
   const free = staff.filter((p) => p.active && !c.interviewers.some((i) => i.account_id === p.account_id));
+  const over = c.status !== "active";
   const stuck = !notice ? "公司的告知頁還沒有發布，所以不能產生連結。" : noContact(notice.contact_email) ? "目前的告知頁沒有聯絡 Email，所以不能產生新的連結。" : null;
-  const blocked = c.status !== "active" ? "這位應徵者已結案或停用，不能再請 AI 整理。"
+  const blocked = over ? "這位應徵者已結案或停用，不能再請 AI 整理。"
     : ai() === null ? "目前沒有開啟 AI 功能，請自己寫在下面。"
-    : c.consents.ai_score.granted !== true ? "應徵者還沒有同意 AI 輔助，或已經撤回，所以不能請 AI。請自己寫在下面，或先請應徵者用連結回答。" : null;
+    : c.consents.ai_score.granted && !c.consents.ai_score.current ? "公司更新了告知，應徵者需要重新同意 AI 輔助，所以現在不能請 AI。請自己寫在下面，或先請應徵者用最新的連結重新選擇。"
+    : !c.consents.ai_score.granted ? "應徵者還沒有同意 AI 輔助，或已經撤回，所以不能請 AI。請自己寫在下面，或先請應徵者用連結回答。" : null;
   return (
     <Shell>
       {head}
@@ -74,8 +83,9 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
       <section className="card stack">
         <h2 className={css.tight}>應徵者連結</h2>
         <p>應徵者用自己的連結看公司的告知內容、選擇要不要同意，也能提出要求。系統不會自動寄信，要由你把連結傳給本人。連結 30 天內有效。</p>
-        {stuck && <p className="note bad">{stuck}{here.is_admin ? <Link href="/candidates/notice">到告知頁發布</Link> : "請公司管理員到「告知頁」發布新版本。"}</p>}
-        <MakeLink id={c.id} live={live.map((i) => i.id)} ready={!stuck} />
+        {over && <p className="note bad">這位應徵者已結案或停用，不能再產生連結。</p>}
+        {!over && stuck && <p className="note bad">{stuck}{here.is_admin ? <Link href="/candidates/notice">到告知頁發布</Link> : "請公司管理員到「告知頁」發布新版本。"}</p>}
+        <MakeLink id={c.id} live={live.map((i) => i.id)} ready={!stuck && !over} losing={lost} />
         {live.length > 0 && (
           <ul className={`people ${css.last}`} aria-label="有效的連結">
             {live.map((i) => (
@@ -104,7 +114,7 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
           <fieldset key={i} className={css.item}>
             <legend>{ITEM[i]}</legend>
             <p>{said(c.consents[i])}</p>
-            {c.consents[i].granted !== true && <p>{WITHOUT[i]}</p>}
+            {effect(c, i) && <p>{effect(c, i)}</p>}
             {c.consents[i].granted && (
               <Form action={withdraw} className="stack">
                 <input type="hidden" name="candidate" value={c.id} /><input type="hidden" name="item" value={i} />

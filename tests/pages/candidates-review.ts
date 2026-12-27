@@ -23,6 +23,7 @@ export default async function review(t: Pages) {
   const make = async (name = "林測試", email = "lin.test@example.com") => {
     const id = await f.candidate(tenant, job, name, email);
     await f.resume(tenant, id, RESUME);
+    await f.link(tenant, id, notice); // 沒發過連結，同意就不算數
     await f.consent(tenant, id, notice, "ai_score");
     return id;
   };
@@ -55,6 +56,26 @@ export default async function review(t: Pages) {
     await lead.getByRole("button", { name: /^儲存追問/ }).click();
     await lead.getByRole("status").filter({ hasText: "追問已儲存" }).waitFor({ timeout: 8000 });
     assert.deepEqual(await follow(id), ["自己寫的追問"]);
+  });
+
+  await step("AI 提到個人事項：說拿掉幾條；全部都是就說原因，寫好的字還在", async () => {
+    const id = await make(), bad = { ask: "你結婚了嗎？", quote: GOOD.quote };
+    const go = async () => {
+      await lead.getByRole("button", { name: /^請 ?AI/ }).click();
+      await lead.getByRole("button", { name: /^確認/ }).click();
+    };
+    const first = lead.getByRole("textbox", { name: /^追問/ }).first();
+    await to(lead, id);
+    await first.fill("自己寫的追問");
+    t.answer("resume", { follow_ups: [bad] });
+    await go();
+    await alert(lead, /都是應徵者的個人事項/);
+    assert.equal(await first.inputValue(), "自己寫的追問");
+    t.answer("resume", { follow_ups: [bad, GOOD] });
+    await go();
+    await lead.getByRole("status").filter({ hasText: "另外拿掉 1 條" }).waitFor({ timeout: 8000 });
+    assert.equal(await first.inputValue(), GOOD.ask);
+    await t.look(lead, "candidates-review-dropped");
   });
 
   await step("2 應徵者頁說明連結到期或失效後要寄信到哪裡", async () => {
@@ -170,6 +191,68 @@ export default async function review(t: Pages) {
         for (const s of secrets) assert.ok(!text.includes(s), `${path} ${rsc ? "RSC" : "HTML"} 帶了 ${s}`);
       }
     }
+  });
+
+  await step("A 新版告知：先告訴負責人；應徵者要重新選，舊連結不能再同意；別處改過就換成現在的狀態", async () => {
+    const v1 = (await t.db("select id from iv.notices where tenant_id = $1 and version = 1", [tenant]))[0]!.id as string;
+    const id = await f.candidate(tenant, job, "林測試", "lin.test@example.com");
+    const old = (await f.link(tenant, id, v1)).token;
+    await f.consent(tenant, id, v1, "ai_score");
+    const last = async () => (await t.db("select granted, iv.on_last_notice(candidate_id, notice_id) as current from iv.consents where candidate_id = $1 and item = 'ai_score' order by seq desc limit 1", [id]))[0];
+    await to(lead, id);
+    await lead.getByText(/產生新的連結後.*AI 輔助.*不算數/).first().waitFor({ timeout: 3000 });
+    await t.look(lead, "candidates-review-renew");
+    const asked: string[] = [];
+    lead.on("dialog", (d) => { asked.push(d.message()); });
+    await lead.getByRole("button", { name: /^產生/ }).click();
+    const url = await lead.getByLabel(/^新的連結/).inputValue({ timeout: 8000 });
+    assert.match(asked.join(), /不算數/);
+    await lead.getByText(/同意過舊的說明/).first().waitFor({ timeout: 8000 });
+    await t.look(lead, "candidates-review-renewed");
+
+    const open = async (at: string) => { const p = await (await t.browser.newContext()).newPage(); await p.goto(at); return p; };
+    const ai = (p: Page) => p.locator("input[name=ai_score]"), send = (p: Page) => p.getByRole("button", { name: /^送出/ }).click();
+    const page = await open(url), other = await open(url), stale = await open(`${t.base}/c/${old}`);
+    assert.equal(await ai(page).isChecked(), false, "不算數的不預先打勾");
+    await page.getByText("公司更新了說明，請重新選擇").waitFor({ timeout: 3000 });
+    await t.look(page, "candidates-review-again");
+    await ai(stale).check();
+    await send(stale);
+    await alert(stale, /最後一次給你的連結/);
+    await ai(page).check();
+    await send(page);
+    await page.getByRole("status").filter({ hasText: "已記下" }).waitFor({ timeout: 8000 });
+    assert.deepEqual(await last(), { granted: true, current: true });
+    // 不重新整理就撤回、再同意、再撤回，每次都帶得到最新的那一筆
+    for (const on of [false, true, false]) {
+      await ai(page).setChecked(on);
+      await send(page);
+      await idle(page);
+      for (let i = 0; i < 100 && (await last())!.granted !== on; i++) await page.waitForTimeout(50);
+      assert.equal((await last())!.granted, on);
+      await idle(page);
+    }
+    // 另一個分頁是更早打開的：擋下，換成現在的狀態，看過再送就可以
+    await ai(other).check();
+    await send(other);
+    await alert(other, /剛剛有更新/);
+    assert.equal((await last())!.granted, false);
+    assert.equal(await ai(other).isChecked(), false);
+    await t.look(other, "candidates-review-changed");
+    await ai(other).check();
+    await send(other);
+    await other.getByRole("status").filter({ hasText: "已記下" }).waitFor({ timeout: 8000 });
+    assert.equal((await last())!.granted, true);
+
+    // 結案：應徵者看得懂；負責人不能再產生連結，也知道是因為結案
+    await t.db("update iv.candidates set status = 'closed' where id = $1", [id]);
+    await other.locator("input[name=keep]").check();
+    await send(other);
+    await alert(other, /這次應徵已經結束/);
+    await to(lead, id);
+    assert.equal(await lead.getByRole("button", { name: /^產生/ }).isDisabled(), true);
+    await lead.getByText(/已結案或停用，不能再產生連結/).waitFor({ timeout: 3000 });
+    await t.look(lead, "candidates-review-closed");
   });
 
   assert.deepEqual(failed, []);
