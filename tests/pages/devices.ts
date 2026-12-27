@@ -53,6 +53,7 @@ async function devices(t: Pages) {
     assert.match(text, /最後使用時間/);
     assert.match(text, /登出這台/);
   }
+  await web.getByText("同一台電腦重新登入過，可能會有好幾筆。電腦不見了，請把那台的每一筆都登出。").waitFor();
   await clean(web);
   await t.look(web, "devices-mine");
 
@@ -63,6 +64,7 @@ async function devices(t: Pages) {
   const button = mineOf(web).filter({ hasText: "Windows" }).getByRole("button", { name: "登出這台" });
   await button.click();
   await web.waitForTimeout(300);
+  assert.match(asked[0] ?? "", /停止收音.*沒連上網路.*連上之後才會停/s, "離線的電腦不會馬上停");
   assert.match(asked[0] ?? "", /收音.*停止.*還沒存.*留在那台電腦.*重新登入/s);
   assert.deepEqual([await alive(mine[1]!), await mineOf(web).count()], [200, 3]);
   yes = true;
