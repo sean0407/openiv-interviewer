@@ -93,6 +93,7 @@ button:disabled { opacity: .55; cursor: default; }
   .list a, .people li:has(.checks) { flex-direction: column; align-items: stretch; }
   .people .checks button { margin-left: auto; }
   .row > button { flex: 1 0 100%; }
+  .asking .row { flex: 1 0 100%; }
 }
 /* 窄畫面放不下三個以上的項目：公司名和選單一行，項目自己一行 */
 @media (max-width: 520px) {

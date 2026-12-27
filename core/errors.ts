@@ -48,7 +48,7 @@ export const MESSAGES: Record<string, string> = {
   bad_notice: "請填告知內容（最多 40,000 字）與備份保留天數（0 到 3,650 天）。",
   empty_request: "請寫下你的要求，最多 4,000 字。",
   empty_result: "請寫下處理結果，最多 4,000 字，應徵者會看到。",
-  follow_up_too_long: "追問加起來最多 20,000 字，這次沒有儲存。請刪減後再存。",
+  follow_up_too_long: "追問最多 30 筆，每筆最多 500 字，這次沒有儲存。請刪減後再存。",
   no_notice: "還沒有發布告知頁，不能產生應徵者連結。請先請公司管理員發布告知頁。",
   refused: "內容有問題，沒有完成。請檢查後再試一次。",
   ask_too_long: "內容太長，沒有送給 AI。請刪減後再試，或手動填寫。",
