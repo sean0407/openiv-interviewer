@@ -8,7 +8,7 @@ pub mod terms;
 
 use std::time::SystemTime;
 
-pub use desk::Desk;
+pub use desk::{Desk, Others};
 pub use interview_audio::{Access, Event, Lang, Why};
 use serde::{Deserialize, Serialize};
 
@@ -63,7 +63,8 @@ pub struct State {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
-    Look { interview: String },
+    /// listening：這台的麥克風現在開著，公司才會讓這台繼續佔著這一場
+    Look { interview: String, listening: bool },
     Start { interview: String },
     Save { interview: String, lines: Vec<Line> },
     Speaker { interview: String, client_id: String, speaker: Speaker },

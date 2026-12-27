@@ -1,6 +1,8 @@
 //! 只有這個檔案碰作業系統。現在只有 Mac。
 use std::path::Path;
 use std::process::Command;
+#[cfg(target_os = "macos")]
+use std::sync::mpsc::channel;
 
 use anyhow::anyhow;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -8,7 +10,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
 use opensaid_live::{Keep, keep::{FileKeep, NoKey}};
-use tauri::Url;
+use tauri::{Url, WebviewWindow};
 
 use crate::Vault;
 
@@ -19,6 +21,42 @@ const NAME: &str = if cfg!(debug_assertions) { "com.opensaid.interviewer.dev" } 
 fn open(what: &str) { let _ = Command::new("/usr/bin/open").arg(what).spawn().map(|mut c| std::thread::spawn(move || c.wait())); }
 pub fn browser(url: &Url) { open(url.as_str()) }
 pub fn microphone_settings() { open("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") }
+
+const ASK: &str = "捨棄還沒送出的內容？";
+/// 系統的確認視窗，等使用者按；預設是取消，跳不出來也當作取消。會等，不能在視窗的執行緒上叫。
+/// 貼在視窗上、不佔住主執行緒：佔住的話，收音那一半要改標題時會跟著停
+#[cfg(target_os = "macos")]
+pub fn confirm(w: &WebviewWindow, words: &str) -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSWindow};
+    let (answer, answered) = channel();
+    let (on, words) = (w.clone(), words.to_string());
+    let shown = w.run_on_main_thread(move || {
+        let (Some(main), Ok(window)) = (MainThreadMarker::new(), on.ns_window()) else { return };
+        // SAFETY: Tauri 給的就是這個視窗的 NSWindow，現在在主執行緒，視窗還在
+        let Some(window) = (unsafe { Retained::retain(window.cast::<NSWindow>()) }) else { return };
+        let alert = NSAlert::new(main);
+        alert.setAlertStyle(NSAlertStyle::Critical);
+        alert.setMessageText(&NSString::from_str(ASK));
+        alert.setInformativeText(&NSString::from_str(&words));
+        // 按 Return 是取消。系統看到「取消」會改成 Esc，變成沒有預設的按鈕，所以要自己指定
+        alert.addButtonWithTitle(&NSString::from_str("取消")).setKeyEquivalent(&NSString::from_str("\r"));
+        let discard = alert.addButtonWithTitle(&NSString::from_str("捨棄"));
+        discard.setHasDestructiveAction(true);
+        discard.setKeyEquivalent(&NSString::new());
+        let done = block2::RcBlock::new(move |button| { let _ = answer.send(button == NSAlertSecondButtonReturn); });
+        alert.beginSheetModalForWindow_completionHandler(&window, Some(&done));
+    });
+    // 沒跳出來、或沒答就關了，answer 會跟著不見，這裡就收到錯誤
+    shown.is_ok() && answered.recv().unwrap_or(false)
+}
+#[cfg(windows)]
+pub fn confirm(w: &WebviewWindow, words: &str) -> bool {
+    use windows::{Win32::UI::WindowsAndMessaging::{IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL, MessageBoxW}, core::HSTRING};
+    let Ok(window) = w.hwnd() else { return false };
+    // SAFETY: 視窗與兩段字在這一行都還在。在自己的執行緒上等，視窗那一條照常；預設是第二個按鈕「取消」
+    unsafe { MessageBoxW(Some(window), &HSTRING::from(words), &HSTRING::from(ASK), MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) == IDOK }
+}
 
 /// 拿著的時候電腦不會自己睡著，也不會因為在背景就變慢
 pub struct Awake(Retained<ProtocolObject<dyn NSObjectProtocol>>);

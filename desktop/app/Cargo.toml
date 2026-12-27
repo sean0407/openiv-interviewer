@@ -21,5 +21,12 @@ objc2-foundation = "0.3"
 tauri = "2"
 uuid = "1"
 
+# 確認視窗；兩個都是 Tauri 本來就帶的
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAlert", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow"] }
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

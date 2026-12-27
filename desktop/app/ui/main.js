@@ -33,11 +33,12 @@ if (digits) {
   timer = setTimeout(() => open("等太久了，這次登入已經取消。請再登入一次。"), 600_000);
 } else if (page.has("leaving")) show("正在登出，先把最後幾句存好…");
 else if (page.has("unsent")) {
-  const said = { unsent: ["", " 句沒有存到公司"], ending: ["", " 場的「結束面試」還沒送出"], others: ["另一個帳號的 ", " 句還沒送出"], others_ending: ["另一個帳號 ", " 場的「結束面試」還沒送出"] };
+  const said = { unsent: ["", " 句沒有存到公司"], ending: ["", " 場的「結束面試」還沒送出"], others: ["另一個帳號或公司的 ", " 句還沒送出"], others_ending: ["另一個帳號或公司 ", " 場的「結束面試」還沒送出"] };
   const left = Object.entries(said).map(([name, [a, b]]) => [a, Number(page.get(name)), b]).filter((s) => s[1] > 0).map((s) => s.join(""));
   show([
     ...(page.has("closing") ? ["最後幾句還沒收完，現在還不能登出，請等一下再按。"] : []),
-    ...(left.length ? [`還有${left.join("、").replace(/^\d/, " $&")}。登出會把它們從這台電腦刪掉，救不回來。`] : [])
+    ...(left.length ? [`還有${left.join("、").replace(/^\d/, " $&")}。登出會把它們從這台電腦刪掉，救不回來。`] : []),
+    ...(Number(page.get("ending")) + Number(page.get("others_ending")) > 0 ? ["刪掉後，那幾場會一直顯示「進行中」，要再進那一場按「結束面試」。"] : [])
   ].join(""), "cancel", "anyway");
 }
 else if (page.has("out")) {
