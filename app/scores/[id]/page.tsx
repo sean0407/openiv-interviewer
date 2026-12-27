@@ -94,7 +94,7 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
             <>
             <p className={css.count}>共 {x.lines.length} 句。沒看到全部時，請在框裡往下捲。</p>
             <ol className={css.said} tabIndex={0} aria-label="逐字稿內容">
-              {x.lines.map((l) => <li key={l.id} className={l.speaker === "candidate" ? css.own : undefined}><p className={css.by}><strong>{SPEAKER[l.speaker]}</strong> {clock(l.start_ms)}</p><p className="long">{l.text}</p></li>)}
+              {x.lines.map((l) => <li key={l.id} id={`line-${l.id}`} className={l.speaker === "candidate" ? css.own : undefined}><p className={css.by}><strong>{SPEAKER[l.speaker]}</strong> {clock(l.start_ms)}</p><p className="long">{l.text}</p></li>)}
             </ol>
             </>
           )}

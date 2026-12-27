@@ -37,7 +37,7 @@ export const MESSAGES: Record<string, string> = {
   bad_invite: "這個連結已過期或失效。請聯絡邀請你的公司，重新取得連結。",
   company_suspended: "這家公司目前停用中，不能新增同意。你還是可以撤回同意或提出要求。",
   too_many_requests: "你還有 20 筆要求等公司處理，暫時不能再送。請等公司回覆後再提出。",
-  candidate_closed: "這位應徵者已結案或停用，不能再產生連結、新增同意、開始面試、記錄逐字稿或評分。撤回同意與提出要求仍然可以。",
+  candidate_closed: "這位應徵者已結案或停用，不能再產生連結、新增同意、開始面試、記錄逐字稿、評分或決定。撤回同意與提出要求仍然可以。",
   interview_used: "這場面試的編號已經用過，不能再用。請重新安排一場面試。",
   bad_item: "同意項目不正確，沒有撤回。請重新整理後再試。",
   temp_not_revoked: "資料庫更新沒有完成：請改用資料庫擁有者的身分重新執行。",
@@ -76,7 +76,11 @@ export const MESSAGES: Record<string, string> = {
   bad_code: "驗證碼不正確，請看信裡的 6 位數字。",
   no_candidate_words: "沒有可以送給 AI 的應徵者回答。請先看逐字稿的說話者有沒有標對，或直接由人評分。",
   signup_same_step: "這次沒有完成，請再按一次。",
-  tax_id_taken: "這個統編已經註冊。如果是你剛剛開通的，直接登入就可以；不是的話，請聯絡你們公司的管理員。"
+  tax_id_taken: "這個統編已經註冊。如果是你剛剛開通的，直接登入就可以；不是的話，請聯絡你們公司的管理員。",
+  own_scores_first: "請先交出你自己的評分，才能看決定或做決定。",
+  bad_decision: "還沒選決定，這次沒有儲存。請先選一個。",
+  bad_reason: "請寫下理由：空白和標點不算，至少 5 個字，最多 4,000 字。這次沒有儲存。",
+  too_many_compared: "一次最多比較 10 位應徵者。請取消勾選幾位再試。"
 };
 
 export class UserError extends Error {
