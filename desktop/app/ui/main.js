@@ -6,6 +6,8 @@ function show(words, ...shown) {
   clearTimeout(timer);
   at("say").textContent = words;
   for (const id of ["check", "in", "again", "cancel", "out", "anyway"]) at(id).hidden = !shown.includes(id);
+  // 只在離開也不會打斷事情的畫面放：等登入、登出到一半都不放
+  at("licenses").hidden = !shown.includes("in") && !shown.includes("again");
 }
 /** 進網站。正在等登入時，這也會取消那一次 */
 async function open(signedOut = "請先登入。會打開瀏覽器，在那裡按「數字一樣，允許登入」，再回到這裡。") {
@@ -21,8 +23,6 @@ at("in").onclick = () => invoke("desk_sign_in");
 at("again").onclick = at("cancel").onclick = () => open();
 at("out").onclick = () => invoke("desk_sign_out");
 at("anyway").onclick = () => invoke("desk_sign_out", { anyway: true });
-/** App 會叫：麥克風開著或正在關。停止收音是連結，App 看到就停，不會真的換頁 */
-function listening(on) { at("mic").hidden = !on; }
 
 const page = new URLSearchParams(location.search);
 const digits = /^\?wait=(\d{3})(\d{3})$/.exec(location.search);

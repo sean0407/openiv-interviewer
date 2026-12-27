@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""產生 app/ui/licenses.html（App 裡看得到的開源授權清單）。在任何地方執行：python3 desktop/licenses.py
+只讀 Cargo.lock、cargo metadata 與本機已下載的原始碼，不連網；只用 Python 內建的東西。
+授權全文照抄套件附的檔案，沒附的就列為沒附，不代寫。"""
+import html
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+OUT = HERE / "app/ui/licenses.html"
+# 會出貨的平台；和 app/tests/licenses.rs 一樣
+TARGETS = {
+    "aarch64-apple-darwin": "Mac",
+    "x86_64-apple-darwin": "Mac",
+    "x86_64-pc-windows-msvc": "Windows",
+    "aarch64-pc-windows-msvc": "Windows",
+}
+# 多選一時，排前面的先用
+PREFER = ["MIT", "Apache-2.0", "Zlib", "ISC", "BSD-3-Clause", "0BSD", "Unicode-3.0", "Unlicense", "MIT-0", "CC0-1.0", "CDLA-Permissive-2.0", "MPL-2.0"]
+# 檔名裡認得出是哪一種授權的
+NAMED = {"MIT": r"(?<![0-9A-Z])MIT(?!-0)", "Apache-2.0": "APACHE", "Zlib": "ZLIB", "0BSD": "0BSD", "Unlicense": "UNLICENSE"}
+
+
+def cargo(*args):
+    exe = os.environ.get("CARGO") or str(Path.home() / ".cargo/bin/cargo")
+    if not os.path.exists(exe):
+        exe = "cargo"
+    return subprocess.run([exe, *args, "--offline", "--locked"], cwd=HERE, check=True, capture_output=True, text=True).stdout
+
+
+def choose(expression):
+    """回傳要採用的授權（AND 的每一段都要，OR 挑一個）。"""
+    words = re.findall(r"\(|\)|[^\s()]+", expression.replace("/", " OR "))
+
+    def either():
+        picks = [both()]
+        while words and words[0] == "OR":
+            words.pop(0)
+            picks.append(both())
+        return min(picks, key=lambda p: max(PREFER.index(i) for i in p))
+
+    def both():
+        got = one()
+        while words and words[0] == "AND":
+            words.pop(0)
+            got += [i for i in one() if i not in got]
+        return got
+
+    def one():
+        word = words.pop(0)
+        if word == "(":
+            inside = either()
+            words.pop(0)
+            return inside
+        if word not in PREFER:
+            sys.exit(f"沒看過的授權：{expression}。先確認能不能出貨，再加進 licenses.py 和 app/tests/licenses.rs")
+        return [word]
+
+    return either()
+
+
+def shipped():
+    """(名稱, 版本) → 平台。不含只在測試、編譯時用的（含 proc-macro）。"""
+    found = {}
+    for target, platform in TARGETS.items():
+        out = cargo("tree", "-p", "opensaid-app", "--target", target, "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}")
+        for line in out.splitlines():
+            name, version = line.split()[:2]
+            found.setdefault((name, version.lstrip("v")), set()).add(platform)
+    return found
+
+
+def texts_of(folder, chosen):
+    """套件裡附的授權檔。多選一的只放採用的那一種，NOTICE、COPYRIGHT 一定放。"""
+    files = []
+    for root, dirs, names in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if d not in {"target", "tests", "benches", "examples"})
+        for name in sorted(names):
+            if re.match(r"(licen[cs]e|copying|copyright|notice|unlicense)", name, re.I) and not name.endswith((".rs", ".spdx")):
+                files.append(Path(root) / name)
+    top = [f for f in files if f.parent == folder]
+    ids = lambda f: {i for i, pattern in NAMED.items() if re.search(pattern, f.name.upper())}
+    wanted = [f for f in top if ids(f) & set(chosen)]
+    # 採用的每一種都找得到檔案，才拿掉沒採用的那幾份
+    if set(chosen) <= {i for f in wanted for i in ids(f)}:
+        files = [f for f in files if f not in top or f in wanted or not ids(f)]
+    return [(f.relative_to(folder).as_posix(), f.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").strip()) for f in files]
+
+
+def main():
+    meta = json.loads(cargo("metadata", "--format-version", "1"))
+    packages = {(p["name"], p["version"]): p for p in meta["packages"]}
+    sysroot = Path(subprocess.run([str(Path.home() / ".cargo/bin/rustc") if (Path.home() / ".cargo/bin/rustc").exists() else "rustc", "--print", "sysroot"], check=True, capture_output=True, text=True).stdout.strip())
+    apache = (sysroot / "share/doc/rust/licenses/Apache-2.0.txt").read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+
+    texts, used_by = [], []
+
+    def text_id(text, who):
+        if text not in texts:
+            texts.append(text)
+            used_by.append([])
+        n = texts.index(text)
+        if who not in used_by[n]:
+            used_by[n].append(who)
+        return n + 1
+
+    def link(url):
+        return f'<a href="{html.escape(url)}">{html.escape(url)}</a>'
+
+    def refs(files, who):
+        return "、".join(f'<a href="#t{text_id(t, who)}">{html.escape(f)}</a>' for f, t in files)
+
+    entries, missing, mpl = [], [], []
+    for (name, version), platforms in sorted(shipped().items()):
+        p = packages[(name, version)]
+        source = p["source"]
+        if source is None:  # 我們自己的
+            continue
+        if not p["license"]:
+            sys.exit(f"{name} {version} 沒有寫授權")
+        chosen = choose(p["license"])
+        who = f"{name} {version}"
+        if source.startswith("registry+"):
+            url = p["repository"] or f"https://crates.io/crates/{name}/{version}"
+        else:
+            url, commit = source.removeprefix("git+").split("#")
+            url = f"{url.split('?')[0].removesuffix('.git')}/tree/{commit}"
+        files = texts_of(Path(p["manifest_path"]).parent, chosen)
+        lines = [f"授權：{html.escape(p['license'])}"]
+        if p["license"] != " AND ".join(chosen):
+            lines.append(f"採用：{' AND '.join(chosen)}")
+        lines.append(f"平台：{'、'.join(sorted(platforms))}")
+        lines.append(f"原始碼：{link(url)}")
+        if "MPL-2.0" in chosen:
+            if not source.startswith("registry+"):
+                sys.exit(f"{who} 是 MPL-2.0 又不是從 crates.io 來的：改過沒有要人工確認")
+            lines.append(f"這個版本的原始碼可從這裡取得：{link(f'https://crates.io/api/v1/crates/{name}/{version}/download')}。我們沒有修改過它，用的是 crates.io 發佈的原樣。")
+            mpl.append(who)
+        if files:
+            lines.append(f"授權全文：{refs(files, who)}")
+        else:
+            missing.append(who)
+            if "Apache-2.0" in chosen:
+                lines.append(f"套件沒附授權檔。Apache-2.0 的標準條款（不含版權人）：{refs([('Apache-2.0', apache)], who)}")
+            else:
+                lines.append("套件沒附授權檔。")
+        entries.append((who, p["license"], " AND ".join(chosen), lines))
+
+    # 不在 Cargo.lock 裡、但也包進 App 的
+    extra = [
+        ("Rust 標準函式庫", ["授權：MIT OR Apache-2.0", "採用：Apache-2.0", "平台：Mac、Windows", f"原始碼：{link('https://github.com/rust-lang/rust')}", f"授權全文：{refs([('Apache-2.0', apache)], 'Rust 標準函式庫')}"]),
+    ]
+    if any(n == "webview2-com-sys" for n, _ in shipped()):
+        extra.append(("Microsoft WebView2 Loader", ["平台：Windows", "由 webview2-com-sys 附的二進位檔連進程式。套件沒附它的授權檔。", f"來源：{link('https://www.nuget.org/packages/Microsoft.Web.WebView2')}"]))
+
+    def item(title, attrs, lines):
+        return f"<li{attrs}><h3>{html.escape(title)}</h3>" + "".join(f"<p>{line}</p>" for line in lines) + "</li>"
+
+    out = [
+        "<!doctype html>",
+        '<html lang="zh-Hant">',
+        '<meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width">',
+        "<title>開放原始碼授權 — OpenSaid</title>",
+        '<link rel="stylesheet" href="style.css">',
+        '<body class="licenses">',
+        "<main>",
+        "<!-- 由 desktop/licenses.py 產生，不要手改 -->",
+        '<p><a href="index.html">← 返回</a></p>',
+        '<section id="mic" role="status" hidden><strong>正在收音</strong><a id="stop" class="button" href="stop" draggable="false">停止收音</a></section>',
+        "<h1>開放原始碼授權</h1>",
+        "<p>這個 App 用了下列開放原始碼軟體。授權全文在頁面下半部。</p>",
+        "<p>語音辨識用的是 macOS 內建的 Speech 框架；App 沒有附任何語音模型或第三方語音函式庫。收音與呼叫辨識的程式是 interview-audio（見清單）。</p>",
+        f"<p>MPL-2.0 的套件：{'、'.join(mpl) or '無'}。</p>",
+        f"<p>沒有附授權檔的套件（{len(missing)} 個）：{'、'.join(missing)}。</p>",
+        "<h2>套件</h2>",
+        "<ul>",
+        *[item(who, f' data-crate="{who}" data-license="{html.escape(lic)}" data-chosen="{chosen}"', lines) for who, lic, chosen, lines in entries],
+        *[item(title, "", lines) for title, lines in extra],
+        "</ul>",
+        "<h2>授權全文</h2>",
+    ]
+    for n, (text, who) in enumerate(zip(texts, used_by), 1):
+        out.append(f'<section id="t{n}"><h3>全文 {n}</h3><p>用於：{html.escape("、".join(who))}</p><pre>{html.escape(text)}</pre></section>')
+    out += ["</main>", '<script src="mic.js"></script>', "</body>", "</html>", ""]
+    OUT.write_text("\n".join(out), encoding="utf-8", newline="\n")
+    print(f"{OUT.relative_to(HERE.parent)}：{len(entries)} 個套件、{len(texts)} 份全文、{len(missing)} 個沒附授權檔、MPL：{'、'.join(mpl)}、{OUT.stat().st_size // 1024} KB")
+
+
+if __name__ == "__main__":
+    main()
