@@ -38,6 +38,23 @@ test("開通已經提交、回覆沒收到：每一步的句子都帶他去登�
   }
 });
 
+test("還沒開通就斷線（連不上資料庫、開通那一步沒跑完）：照原本的句子，不說公司可能開好了", async () => {
+  const mails: s.Mail[] = [], d: s.Deps = { mailer: { send: async (m) => { mails.push(m); } }, limits: { hit: () => true }, ip: null, on: db };
+  const a = await s.start(d, { company: "虛構公司", tax: taxId(), email: mailTo(), name: "王測試" });
+  assert.ok(a.ok);
+  const cut = (at: string): Db => ({ end: async () => {}, tx: (run) => db.tx((q) => run((sql, params) => { if (sql.includes(at)) throw Object.assign(new Error("lost"), { code: "ECONNREFUSED" }); return q(sql, params); })) });
+  for (const at of ["set_config", "signup_check", "signup_open"]) {
+    const r = await s.enter({ ...d, on: cut(at) }, a.token, codeIn(mails[0]!.text));
+    assert.deepEqual(r, { ok: false, code: "unavailable" }, at);
+    assert.deepEqual(s.afterEnter("unavailable"), { error: MESSAGES.unavailable }, at);
+  }
+  assert.deepEqual(await s.enter(d, a.token, codeIn(mails[0]!.text)), { ok: true });
+});
+
+test("驗證碼失效：先說重寄，再說可能已經開好", () => {
+  assert.equal(s.say("signup_expired"), "這組驗證碼已失效，請按「重寄驗證碼」。如果之前按確認後沒看到結果，公司可能已經開好了，請先試著登入。");
+});
+
 test("和開通無關的錯誤：照原本的句子，不叫人去登入", () => {
   for (const code of ["bad_code", "signup_tries", "signup_ip"]) assert.deepEqual(s.afterEnter(code), { error: s.say(code) });
   assert.equal(s.say("unavailable"), MESSAGES.unavailable, "申請時連不上，不能說公司可能開好了");

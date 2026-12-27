@@ -33,6 +33,10 @@ export default async function after(t: Pages) {
     await button(p, /驗證碼/).click();
     await p.waitForURL(`${t.base}/signup/code`);
     await field(p, "code").waitFor();
+    // 還沒按確認也看得到：之前按過、關掉又回來的人才知道可以去登入
+    const hint = p.locator("main p").filter({ hasText: /之前按過確認卻沒看到結果？公司可能已經開好了，請先試著登入。/ });
+    await hint.waitFor({ timeout: 5000 });
+    assert.equal(await hint.locator("a").getAttribute("href"), "/login");
     return { f, p };
   };
   const companies = async (tax: string) => (await t.db("select 1 from iv.tenants where tax_id = $1", [tax])).length;

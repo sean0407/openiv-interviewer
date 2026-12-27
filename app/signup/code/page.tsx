@@ -30,7 +30,8 @@ export default async function Code() {
   return (
     <main className="login">
       <h1>輸入驗證碼</h1>
-      <Enter email={kept.email} unsent={kept.sent ? null : say("signup_mail")} unsure={afterEnter("unavailable")} />
+      <Enter email={kept.email} unsent={kept.sent ? null : say("signup_mail")} unsure={afterEnter("signup_unsure")} />
+      <p><small>之前按過確認卻沒看到結果？公司可能已經開好了，請先<a href="/login">試著登入</a>。</small></p>
       <p>Email 填錯了？<a href="/signup">回去改資料</a></p>
       <Clear />
     </main>

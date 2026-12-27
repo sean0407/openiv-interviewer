@@ -80,8 +80,11 @@ export async function enter(d: Deps, token: string | null, code: unknown): Promi
     const checked = await refusal(run(d, (q) => q("select iv.signup_check($1, $2)", [token, typed])));
     // 過期或次數用完時，之前可能已經猜對，所以還是試著開通
     if (checked && checked !== "signup_expired" && checked !== "signup_tries") return no(checked);
-    const opened = await refusal(run(d, (q) => q("select iv.signup_open($1)", [token])));
+    let done = false;
+    const opened = await refusal(run(d, async (q) => { await q("select iv.signup_open($1)", [token]); done = true; }));
     if (!opened) return { ok: true };
+    // 開通那一步跑完、提交時才斷線：不知道成立了沒有。更早失敗的一定沒有開通
+    if (done && opened === "unavailable") return no("signup_unsure");
     // 沒猜對過的，要說這次真正的原因
     return no(opened === "bad_code" && checked ? checked : opened);
   } catch (e) {
@@ -96,15 +99,14 @@ const SAY: Record<string, string> = {
   signup_other: "你在另一個分頁用了別的 Email 申請，這次沒有送出。請重新整理這一頁，再繼續。",
   signup_mail: "驗證信沒有寄出，請按「重寄驗證碼」再試一次。",
   // 猜對過、已經開通的申請會刪掉，所以真的過期和「其實已經開好」分不出來，兩種都要說
-  signup_expired: "這組驗證碼已失效。如果剛才按過確認，公司可能已經開好了，請先試著登入；登不進去，再按「重寄驗證碼」。",
+  signup_expired: "這組驗證碼已失效，請按「重寄驗證碼」。如果之前按確認後沒看到結果，公司可能已經開好了，請先試著登入。",
   signup_unsure: "沒有收到結果，公司可能已經開好了。請先試著登入；登不進去，再按一次「確認」。"
 };
 /** 給人看的一句話，包含下一步。errors.ts 有的用那一句；這裡另外有 signup_off、signup_ip、signup_lost、signup_other、signup_mail、signup_unsure。 */
 export const say = (code: string): string => (Object.hasOwn(SAY, code) ? SAY[code]! : messageOf(code || "unavailable")!);
 /** 按下確認之後的說明。開通可能已經成立、只是沒收到回覆時，data 是 login，畫面要給登入的連結。只看代碼，不會透露別人的統編或 Email 註冊過沒有。 */
 export function afterEnter(code: string): { error: string; data?: "login" } {
-  const why = code === "unavailable" ? "signup_unsure" : code;
-  return { error: say(why), ...(["signup_expired", "signup_unsure", "tax_id_taken"].includes(why) && { data: "login" as const }) };
+  return { error: say(code), ...(["signup_expired", "signup_unsure", "tax_id_taken"].includes(code) && { data: "login" as const }) };
 }
 
 /**
@@ -131,7 +133,7 @@ function source(ip: string | null): string {
 /**
  * 記在記憶體的次數限制：每個 IP 一小時 10 次申請、30 次輸入碼，分開算。認不出 IP 的全部算同一個。IPv6 以 /64 計。
  * store 的鍵只能是加了隨機鹽的雜湊；過了一小時的要清掉，一分鐘最多掃一次，不然來源一多，每次都要全部看過。
- * 最多記 most 個來源，再多的新來源和認不出 IP 的算同一個：寧可擋到人，也不讓記憶體一直長。
+ * 最多記 most 筆，同一來源的申請與輸入碼各佔一筆；再多的新來源和認不出 IP 的算同一個：寧可擋到人，也不讓記憶體一直長。
  */
 export function memoryLimits({ now = Date.now, store = new Map(), most = 10_000 }: { now?: () => number; store?: Map<string, number[]>; most?: number } = {}): Limiter {
   const salt = randomBytes(32);
