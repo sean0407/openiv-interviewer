@@ -10,12 +10,12 @@ import { points } from "../../scores/words.ts";
 import css from "../compare.module.css";
 import { CHOICE, FIRST } from "../words.ts";
 
-/** 一個人的分數。有分數就能點回原話；沒有的只寫字。 */
-const Score = ({ who, href, children }: { who: string; href?: string; children: ReactNode }) => (
-  <li>{href ? <Link href={href} className={css.score}><span>{who}</span> <strong>{children}</strong></Link>
+/** 一個人的分數。有分數就能點回原話；沒有的只寫字。of 是哪位應徵者的哪項能力，給螢幕閱讀器唸。 */
+const Score = ({ of, who, href, children }: { of: string; who: string; href?: string; children: string }) => (
+  <li>{href ? <Link href={href} className={css.score} aria-label={`${of}，${who} ${children}`}><span>{who}</span> <strong>{children}</strong></Link>
     : <div className={css.score}><span>{who}</span> <span className={css.none}>{children}</span></div>}</li>
 );
-function Scores({ met, skill }: { met: Met; skill: string }) {
+function Scores({ of, met, skill }: { of: string; met: Met; skill: string }) {
   if (met.waiting) return <p>{FIRST}</p>;
   const talk = `/scores/${met.id}`, a = met.ai.find((x) => x.skill_id === skill);
   if (!met.people[0] && !a) return <p>還沒有人評分</p>;
@@ -23,29 +23,25 @@ function Scores({ met, skill }: { met: Met; skill: string }) {
     <ul className={css.scores}>
       {met.people.map((p, i) => {
         const x = p.scores.find((y) => y.skill_id === skill);
-        return <Score key={p.account_id} who={p.name ?? `面試官 ${i + 1}`} href={x && `${talk}#talk`}>{x ? points(x.score) : "還沒交分"}</Score>;
+        return <Score key={p.account_id} of={of} who={p.name ?? `面試官 ${i + 1}`} href={x && `${talk}#talk`}>{x ? points(x.score) : "還沒交分"}</Score>;
       })}
-      {a && <Score who="AI 參考" href={a.moved ? undefined : a.quotes[0] ? `${talk}#line-${a.quotes[0].line_id}` : `${talk}#talk`}>{a.moved ? "引用已變動" : points(a.score)}</Score>}
+      {a && <Score of={of} who="AI 參考" href={a.moved ? undefined : a.quotes[0] ? `${talk}#line-${a.quotes[0].line_id}` : `${talk}#talk`}>{a.moved ? "引用已變動" : points(a.score)}</Score>}
     </ul>
   );
 }
-const Decided = ({ job, c }: { job: string; c: Compared }) => (
+const Person = ({ job, c, link, children }: { job: string; c: { id: string; name: string }; link: string; children: ReactNode }) => (
   <li>
-    <div className="who">
-      <strong>{c.name}</strong>
-      <span>{c.locked ? FIRST : c.latest ? `${CHOICE[c.latest.decision]}，${c.latest.by ?? "負責人"}，${when(c.latest.at)}` : "還沒決定"}</span>
-      {!c.interviews[0] && <span>還沒有開始過的面試</span>}
-      {c.status !== "active" && <span>{STATUS[c.status]}</span>}
-    </div>
-    <Link href={`/compare/${job}/${c.id}`} className={`button ${css.none}`} aria-label={`決定與紀錄：${c.name}`}>決定與紀錄</Link>
+    <div className="who"><strong>{c.name}</strong>{children}</div>
+    <Link href={`/compare/${job}/${c.id}`} className={`button ${css.none}`} aria-label={`${link}：${c.name}`}>{link}</Link>
   </li>
 );
+const now = (c: Compared) => (c.locked ? FIRST : c.latest ? `${CHOICE[c.latest.decision]}，${c.latest.by ?? "負責人"}，${when(c.latest.at)}` : "還沒決定");
 
 export default async function Compare({ params, searchParams }: { params: Promise<{ job: string }>; searchParams: Promise<{ c?: string | string[] }> }) {
   const { job } = await params, ids = [...new Set([(await searchParams).c ?? []].flat())], many = ids.length > MOST;
   const { run } = await context();
   // 選太多時不比較，只留下選人的地方，勾過的都還在
-  const x = await run((q) => compare(q, job, ids[0] && !many ? ids : undefined)).catch((e) => { if (e instanceof UserError) notFound(); throw e; });
+  const x = await run((q) => compare(q, job, many ? [] : ids[0] ? ids : undefined)).catch((e) => { if (e instanceof UserError) notFound(); throw e; });
   const picked = many ? ids : x.candidates.map((c) => c.id);
   return (
     <Shell>
@@ -64,7 +60,7 @@ export default async function Compare({ params, searchParams }: { params: Promis
           </form>
         </details>
       )}
-      {!x.all[0] && <p className="card">這個職缺還沒有應徵者。</p>}
+      {!x.all[0] && <p className="card">這個職缺沒有進行中的應徵者。</p>}
       {!many && x.all[0] && (
         <>
           <p>照加入的先後列出。點分數可以看原話和理由。</p>
@@ -77,12 +73,12 @@ export default async function Compare({ params, searchParams }: { params: Promis
                 {s.skills.map((k, i) => (
                   <table key={k.id} className={css.table}>
                     <caption>能力 {i + 1}：{k.name}</caption>
-                    <thead><tr><th scope="col">應徵者</th><th scope="col">分數</th></tr></thead>
+                    <thead><tr><th scope="col">應徵者</th><th scope="col">分數（1 到 5 分）</th></tr></thead>
                     <tbody>
                       {rows.map(({ c, met }) => (
                         <tr key={c.id}>
                           <th scope="row">{c.name}</th>
-                          <td>{met.map((m) => <div key={m.id}>{met[1] && <p>{when(m.started_at)} 的面試</p>}<Scores met={m} skill={k.id} /></div>)}</td>
+                          <td>{met.map((m) => <div key={m.id}>{met[1] && <p>{when(m.started_at)} 的面試</p>}<Scores of={`${c.name}，能力 ${i + 1}：${k.name}`} met={m} skill={k.id} /></div>)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -93,9 +89,19 @@ export default async function Compare({ params, searchParams }: { params: Promis
           })}
           <section className="card" aria-labelledby="decided">
             <h2 id="decided">決定</h2>
-            <ul className={`people ${css.list}`}>{x.candidates.map((c) => <Decided key={c.id} job={x.job.id} c={c} />)}</ul>
+            <ul className={`people ${css.list}`}>
+              {x.candidates.map((c) => <Person key={c.id} job={x.job.id} c={c} link="決定與紀錄"><span>{now(c)}</span>{!c.interviews[0] && <span>還沒有開始過的面試</span>}</Person>)}
+            </ul>
           </section>
         </>
+      )}
+      {!many && x.stopped[0] && (
+        <section className="card" aria-labelledby="stopped">
+          <h2 id="stopped">不再進行的應徵者</h2>
+          <ul className={`people ${css.list}`}>
+            {x.stopped.map((c) => <Person key={c.id} job={x.job.id} c={c} link="看紀錄"><span>{STATUS[c.status]}</span>{c.locked && <span>{FIRST}</span>}</Person>)}
+          </ul>
+        </section>
       )}
     </Shell>
   );

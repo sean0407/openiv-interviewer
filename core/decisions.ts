@@ -9,17 +9,20 @@ import type { AiScore, Item, Other, Staff } from "./scores.ts";
 export type Choice = "hire" | "again" | "no";
 /** by 是做決定的人的姓名。previous_id 是改之前的那一筆，第一筆是 null。 */
 export type Decision = { id: string; decision: Choice; reason: string; at: Date; by: string | null; previous_id: string | null };
-/** 一場開始過的面試。waiting：我被指派但還沒交分，這時 people 與 ai 一定是空的，不管別人打了沒。
+/** 一場開始過的面試。waiting：我對這位應徵者還有任何一場沒交分，這時 people 與 ai 一定是空的，不管別人打了沒。
  * people：被指派的人與交過分的人；還沒交的 submitted_at 是 null、scores 是空的。 */
 export type Met = { id: string; standard_id: string; mode: Mode; started_at: Date; waiting: boolean; people: Other[]; ai: AiScore[] };
 /** locked：我還有開始過的面試沒交分，這時 latest 一定是 null，不管有沒有決定。 */
 export type Compared = { id: string; name: string; status: "active" | "closed" | "disabled"; interviews: Met[]; locked: boolean; latest: Decision | null };
-/** standards 是這些面試用到的版本，照版本排；超過一個就是標準不同。all 是可以選的人。都照加入的先後，不是排名。 */
+/** 結案或停用的人：有決定紀錄才列；locked（我還欠分）的一律列，才看不出有沒有決定。 */
+export type Stopped = { id: string; name: string; status: "closed" | "disabled"; locked: boolean };
+/** standards 是這些面試用到的版本，照版本排；超過一個就是標準不同。all 是進行中、可以選的人。都照加入的先後，不是排名。 */
 export type Comparison = {
   job: { id: string; title: string };
   standards: { id: string; version: number; skills: { id: string; name: string }[] }[];
   candidates: Compared[];
   all: { id: string; name: string }[];
+  stopped: Stopped[];
 };
 /** 一位應徵者的決定紀錄，新的在前。 */
 export type History = { id: string; name: string; status: Compared["status"]; job: { id: string; title: string }; locked: boolean; decisions: Decision[] };
@@ -48,9 +51,10 @@ export async function history(q: Query, candidate: unknown): Promise<History> {
   return { id: r.id, name: r.name, status: r.status, job: { id: r.job_id, title: r.title }, locked: r.locked, decisions: (await decisionsOf(q, [id])).get(id)! };
 }
 
-/** 選到的人開始過的面試。我還沒交分的那幾場只回 waiting，連有誰、有沒有 AI 分數都不查。 */
+/** 選到的人開始過的面試。我還欠他分數的，每一場都只回 waiting，連有誰、有沒有 AI 分數都不查。 */
 async function metBy(q: Query, candidates: string[]): Promise<(Met & { candidate_id: string })[]> {
-  const rows = await q(`select id, candidate_id, standard_id, mode, started_at, iv.blind(id) as waiting from iv.interviews
+  if (!candidates[0]) return [];
+  const rows = await q(`select id, candidate_id, standard_id, mode, started_at, iv.owes_scores(candidate_id) as waiting from iv.interviews
     where candidate_id = any($1::uuid[]) and started_at is not null order by started_at, id`, [candidates]);
   const open = rows.filter((r) => !r.waiting).map((r) => r.id);
   // 負責人讀得到草稿，所以這裡只接交過的分數；沒交的人留下一列空的
@@ -80,11 +84,14 @@ async function metBy(q: Query, candidates: string[]): Promise<(Met & { candidate
 export async function compare(q: Query, job: unknown, ids?: unknown): Promise<Comparison> {
   const [j] = await q("select id, title from iv.jobs where id = $1 and iv.leads(id)", [uuid(job)]);
   if (!j || (ids !== undefined && !Array.isArray(ids))) throw new UserError("not_found");
-  const all = await q("select id, name, status from iv.candidates where job_id = $1 and status <> 'disabled' order by created_at, id", [j.id]);
+  const all = await q("select id, name, status from iv.candidates where job_id = $1 and status = 'active' order by created_at, id", [j.id]);
   const want = new Set(ids ? ids.map((x) => uuid(x).toLowerCase()) : all.slice(0, MOST).map((c) => c.id as string));
   if (want.size > MOST) throw new UserError("too_many_compared");
   const chosen = all.filter((c) => want.has(c.id));
   if (chosen.length !== want.size) throw new UserError("not_found");
+  // 我還欠分的，資料庫不給看決定，所以要另外算進來
+  const stopped = await q(`select * from (select id, name, status, created_at, iv.owes_scores(id) as locked from iv.candidates where job_id = $1 and status <> 'active') c
+    where locked or exists (select 1 from iv.decisions d where d.candidate_id = c.id) order by created_at, id`, [j.id]);
   const list = chosen.map((c) => c.id as string), met = await metBy(q, list), decided = await decisionsOf(q, list);
   const skills = await q(`select s.id, s.version, k.id as skill_id, k.name from iv.standards s join iv.skills k on k.standard_id = s.id
     where s.id = any($1::uuid[]) order by s.version, k.position, k.id`, [[...new Set(met.map((m) => m.standard_id))]]);
@@ -99,7 +106,8 @@ export async function compare(q: Query, job: unknown, ids?: unknown): Promise<Co
       const interviews = met.filter((m) => m.candidate_id === c.id).map(({ candidate_id: _, ...m }) => m);
       return { id: c.id, name: c.name, status: c.status, interviews, locked: interviews.some((m) => m.waiting), latest: decided.get(c.id)![0] ?? null };
     }),
-    all: all.map((c) => ({ id: c.id, name: c.name }))
+    all: all.map((c) => ({ id: c.id, name: c.name })),
+    stopped: stopped.map((c) => ({ id: c.id, name: c.name, status: c.status, locked: c.locked }))
   };
 }
 
@@ -118,8 +126,8 @@ export async function decide(q: Query, who: Staff, x: Input): Promise<Decision> 
   if (x.decision !== "hire" && x.decision !== "again" && x.decision !== "no") throw new UserError("bad_decision");
   const reason = typeof x.reason === "string" ? clean(x.reason) : "";
   if (words(reason) < 5 || [...reason].length > 4000) throw new UserError("bad_reason");
-  // 沒收到回覆又重送
-  if (last?.decision === x.decision && last.reason === reason && (await q("select 1 from iv.decisions where id = $1 and decided_by = iv.me()", [last.id]))[0]) return last;
+  // 沒收到回覆又重送：看到的是最後一筆的前一筆。看過最後一筆再送同樣的內容，是新的一筆
+  if (last?.decision === x.decision && last.reason === reason && last.previous_id === x.seen && (await q("select 1 from iv.decisions where id = $1 and decided_by = iv.me()", [last.id]))[0]) return last;
   if (status !== "active") throw new UserError("candidate_closed");
   if (x.seen !== (last?.id ?? null)) throw new UserError("changed");
   await q("insert into iv.decisions (tenant_id, candidate_id, decided_by, decision, reason, previous_id) values ($1, $2, $3, $4, $5, $6)", [who.tenant, id, who.me, x.decision, reason, x.seen]);
