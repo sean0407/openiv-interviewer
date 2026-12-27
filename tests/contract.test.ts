@@ -212,6 +212,58 @@ function aiContract(name: string, make: Make) {
       await settles(c.tenant, 5);
     });
 
+    /** 記帳那一句一定寫不進的資料庫，其他照常 */
+    const noLedger = (): Db => ({
+      tx: (run) => app.tx((q) => run((sql, params) => (sql.includes("add_ai_usage") ? Promise.reject(new Error("ledger down")) : q(sql, params)))),
+      end: async () => {}
+    });
+    const quiet = async (f: () => Promise<void>) => {
+      const log = console.error;
+      console.error = () => {};
+      try { await f(); } finally { console.error = log; }
+    };
+
+    test("記帳寫入失敗：合格的回覆照樣回傳，只打一次", () => quiet(async () => {
+      const c = await company();
+      let sends = 0;
+      const send: Send = async (_, spend) => { sends += 1; spend(3); return { score: 1 }; };
+      assert.deepEqual(await ask(aiWith(send, noLedger()), c.who), { score: 1 });
+      assert.equal(sends, 1);
+    }));
+
+    test("記帳寫入失敗時取消：仍是取消的錯誤", { timeout: 5000 }, () => quiet(async () => {
+      const c = await company();
+      const stop = new AbortController();
+      const send: Send = async (_, spend) => {
+        spend(3);
+        setTimeout(() => stop.abort(), 30);
+        await sleep(150);
+        return { score: 1 };
+      };
+      await assert.rejects(ask(aiWith(send, noLedger()), c.who, { signal: stop.signal }), { name: "AbortError" });
+      await sleep(180); // 讓晚回來的那次跑完
+    }));
+
+    const stops = [
+      ["停用", (c: { tenant: string; who: Who }) => on.tx((q) => q("update iv.memberships set active = false where tenant_id = $1 and account_id = $2", [c.tenant, c.who.me]))],
+      ["停權", (c: { tenant: string; who: Who }) => on.tx((q) => q("update iv.tenants set status = 'suspended' where id = $1", [c.tenant]))]
+    ] as const;
+    for (const [how, stop] of stops) test(`${how}後不能再發起呼叫：不送出、不記用量；途中${how}就不重試`, async () => {
+      const before = await company();
+      await stop(before);
+      const s = calls(() => ({ score: 1 }));
+      for (const purpose of ["standard", "resume", "follow_up", "score"] as const)
+        await assert.rejects(ask(make(s.script, { db: app, cost: 9 }), before.who, { purpose }), Error, purpose);
+      assert.deepEqual([s.seen.length, await spent(before.tenant)], [0, 0]);
+
+      const midway = await company();
+      let sends = 0;
+      const send: Send = async (_, spend) => { sends += 1; spend(5); await stop(midway); return "不合格"; };
+      await assert.rejects(ask(aiWith(send, app), midway.who));
+      await settles(midway.tenant, 5);
+      assert.equal(sends, 1);
+    });
+
     test("用到滿就停；上限是整家公司的、不分用途，也不影響別家", async () => {
       const c = await company(100), d = await company(100);
       const s = calls(() => ({ score: 1 }));

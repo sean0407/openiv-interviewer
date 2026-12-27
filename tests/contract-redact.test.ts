@@ -173,6 +173,22 @@ describe("內部介面 core/redact.ts", () => {
     for (const k of ["成功導入庫存系統", "上線後很成功"]) assert.equal(redact(k, who), k);
   });
 
+  test("公司名、產品名、數字不能當成 Email、帳號或電話", () => {
+    const keep = [
+      "PM at Booking.com", "Data Scientist at Character.ai", "Consultant at Monday.com", "Software Engineer II at Booking.com",
+      "I learned React at Codecademy.com", "LINE iOS15 版本", "Plan B 200 300 400"
+    ];
+    for (const who of [zh, en]) for (const k of keep) assert.equal(redact(k, who), k);
+    check(zh, "Address: 12 Baker Street, London. I led a team of five.", [], ["I led a team of five."]);
+  });
+
+  test("唸的 Email 與沒講縣市的地址要遮", () => {
+    each([
+      ["ming at gmail.com", ["ming", "gmail"]], ["我的信箱是 ming at mycompany.com", ["ming", "mycompany"]],
+      ["地址是大安區和平東路二段", ["和平東路"]], ["住址是和平東路二段", ["和平東路"]]
+    ]);
+  });
+
   test("一份混在一起的履歷，處理兩次結果一樣", () => {
     const text = "姓名：王小明\nEmail：ming.wang@example.com\n手機：0912-345-678\n生日：1990年3月5日\n地址：台北市信義區松仁路100號5樓\n身分證：A123456789\n2019 年起任店長，年營收 12,500,000 元，熟 Excel VBA。";
     check(zh, text, ["王小明", "ming.wang", "345-678", "1990年", "松仁路", "A123456789"], ["2019 年起任店長", "12,500,000 元", "Excel VBA"]);

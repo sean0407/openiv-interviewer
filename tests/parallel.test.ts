@@ -504,9 +504,9 @@ describe("應徵者連結：排隊中的同意與要求，拿到鎖後要重查�
   type Company = Awaited<ReturnType<typeof company>>;
   type Link = { c: string; token: string };
   /**
-   * 占住應徵者那一列，讓 op 排隊；期間做 meanwhile，再放行。
+   * 占住應徵者那一列，讓 op 排隊；期間做 meanwhile，再放行。不靠時間判斷，慢的機器結果一樣。
    * committed：meanwhile 在 op 還排隊時就提交了（這時 op 一定要看得到）。
-   * 寫法若先鎖住公司等列，meanwhile 會排在 op 後面，那樣 op 先生效也算對。
+   * false：meanwhile 自己也卡在鎖上（寫法先鎖住公司時的停權），排在 op 後面。
    */
   async function whileQueued(x: Link, op: Step, meanwhile: () => Promise<unknown>) {
     let release!: () => void, ready!: () => void;
@@ -524,7 +524,11 @@ describe("應徵者連結：排隊中的同意與要求，拿到鎖後要重查�
       }
       let done = false;
       b = meanwhile().then(() => { done = true; });
-      await Promise.race([b, sleep(500)]);
+      b.catch(() => {}); // 失敗留到下面的 await b
+      for (let i = 0; !done && (await waiting()) < 2; i++) {
+        assert.ok(i < 500, "meanwhile 沒跑完也沒卡在鎖上");
+        await sleep(10);
+      }
       committed = done;
     } finally {
       release();
@@ -555,10 +559,37 @@ describe("應徵者連結：排隊中的同意與要求，拿到鎖後要重查�
     for (const [name, op] of [["同意", grant], ["撤回", takeBack], ["要求", ask]] as const) {
       const x = await s.planned();
       const got = await whileQueued(x, op(x), () => cut(s, x));
-      if (!got.committed) continue;
+      assert.ok(got.committed, `${name}：${how}要能在排隊期間提交`);
       assert.equal(got.ok, false, name);
       assert.deepEqual(await written(x), [2, 0], name);
     }
+  });
+
+  test("停權先鎖住公司，之後排隊的同意被拒", async () => {
+    const s = await company(0);
+    const x = await s.planned();
+    let release!: () => void, ready!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const held = new Promise<void>((r) => { ready = r; });
+    const holder = owner.tx(async (q) => { await q("update iv.tenants set status = 'suspended' where id = $1", [s.tenant]); ready(); await gate; });
+    let a: Promise<Outcome> | undefined, finished = false;
+    try {
+      await held;
+      a = run(NOBODY, grant(x));
+      void a.then(() => { finished = true; });
+      for (let i = 0; !(await waiting()); i++) {
+        if (finished) assert.fail(`同意沒有等停權：${JSON.stringify(await a)}`);
+        assert.ok(i < 500, "等不到同意卡在鎖上");
+        await sleep(10);
+      }
+    } finally {
+      release();
+    }
+    await holder;
+    const got = await a!;
+    noDeadlock([got]);
+    assert.equal(got.ok, false);
+    assert.deepEqual(await written(x), [2, 0]);
   });
 
   test("排隊時公司停權：新增同意被拒；撤回與要求照收", async () => {
