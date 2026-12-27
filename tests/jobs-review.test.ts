@@ -12,18 +12,28 @@ before(async () => { on = await localDb(); A = await k.company(); });
 after(() => on?.end());
 
 // 提醒會卡住整台伺服器，所以每一欄都填滿也要很快。各種寫法的速度在 fair.test.ts，這裡只看整份標準一起算的時候。
-test("整份標準每一欄都填滿時，提醒的時間還是和字數成正比", () => {
+test("整份標準每一欄都填滿時，提醒的時間還是和字數成正比", async () => {
   const fill = (word: string, size: number) => word.repeat(Math.ceil(size / word.length)).slice(0, size);
   const full = (word: string, part: number): Skill[] => Array.from({ length: 6 }, () => ({
     name: fill(word, 120 * part), description: fill(word, 4000 * part), questions: Array.from({ length: 5 }, () => fill(word, 1000 * part)), levels: Array.from({ length: 5 }, () => fill(word, 1000 * part))
   }));
   for (const word of ["年齡", "顧客的年齡、星座、宗教、口音、", "你"]) {
-    // 比四分之一滿和全滿的時間，不看絕對值：機器忙的時候兩邊一起慢。線性大約是 4 倍，平方是 16 倍。交錯著量、各取最快的一次。
-    const lists = [full(word, 0.25), full(word, 1)], best = [Infinity, Infinity];
-    for (let n = 0; n < 5; n++) for (const [i, list] of lists.entries()) { const start = performance.now(); concerns(list); best[i] = Math.min(best[i]!, performance.now() - start); }
-    const [a, b] = best as [number, number];
-    assert.ok(b / a < 8, `「${word}」：四分之一滿 ${a.toFixed(2)} 毫秒，全滿 ${b.toFixed(2)} 毫秒，${(b / a).toFixed(1)} 倍`);
-    assert.ok(b < 5_000, `「${word}」花了 ${Math.round(b)} 毫秒，像是卡死了`);
+    // 比四分之一滿和全滿的時間，不看絕對值：線性大約是 4 倍，平方是 16 倍。短的連跑四次再平均，兩邊被別的程式插隊的機會才一樣。
+    // 超標就等一下再量，前面最快的一次留著，三輪都超標才算失敗（和 fair.test.ts 同樣的量法）。
+    const lists = [full(word, 0.25), full(word, 1)], best = [Infinity, Infinity], tried: string[] = [];
+    for (let round = 0; round < 3; round++) {
+      if (round) await new Promise((done) => setTimeout(done, 200));
+      for (let n = 0; n < 3; n++) for (const [i, list] of lists.entries()) {
+        const again = i ? 1 : 4, start = performance.now();
+        for (let k = 0; k < again; k++) concerns(list);
+        best[i] = Math.min(best[i]!, (performance.now() - start) / again);
+      }
+      const [a, b] = best as [number, number];
+      assert.ok(b < 5_000, `「${word}」花了 ${Math.round(b)} 毫秒，像是卡死了`);
+      if (b / a < 8) break;
+      tried.push(`${a.toFixed(2)} → ${b.toFixed(2)} 毫秒，${(b / a).toFixed(1)} 倍`);
+    }
+    assert.ok(tried.length < 3, `「${word}」三輪都超標：${tried.join("；")}`);
   }
 });
 
