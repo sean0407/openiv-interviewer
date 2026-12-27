@@ -427,6 +427,13 @@ const ASK = lines(`
 
 /** 詞的前一字或後一字接上去，剛好拼成私事的詞：目[前科]內、大[家累]積、量[產假]設。「｜」前面是被拼出來的詞。 */
 const STUCK_ASK = lines(`
+  女性能｜你怎麼比較兩台機器性能？
+  外表｜你碰過外殼的外表面刮傷嗎？
+  八字｜你跑過場地的八字型彎道嗎？
+  教會｜你能在短時間教會新人嗎？
+  教會｜你有在線上教會別人過嗎？
+  月經｜你去年月經手的案子有幾件？
+  月經｜你上班的月經常是旺季嗎？
   性別｜這個性別扭的同事，你怎麼跟他溝通？
   老｜你還老是遇到同樣的錯誤嗎？
   年輕｜你怎麼看這麼年輕的讀者？
@@ -779,6 +786,38 @@ const PROBE_ASK = lines(`
   能依要求子母車載運。`);
 /** 同一批詞真的在問私事時，還是要認得，不能為了放行黏字把它們一起放掉 */
 const KEEP_ASK = lines(`
+  性別｜你覺得自己身為女性能勝任這份工作嗎？
+  性別｜你身為男性能接受女主管嗎？
+  性別｜你是女生意見會不會比較多？
+  婚姻與家庭｜你另一半的工作是什麼？
+  婚姻與家庭｜你先生長期出差嗎？
+  婚姻與家庭｜你先生出差多嗎？
+  婚姻與家庭｜你先生態度怎麼樣？
+  婚姻與家庭｜你有了家庭會影響加班嗎？
+  婚姻與家庭｜你脫單一年了嗎？
+  生育與小孩｜你產假日數想請多少？
+  生育與小孩｜你月經常不規律嗎？
+  生育與小孩｜妳生理期中會請假嗎？
+  生育與小孩｜你有孩子們要顧嗎？
+  生育與小孩｜妳兩年內不生會後悔嗎？
+  性別｜你的性向上司知道嗎？
+  籍貫與族群｜你老家電話是多少？
+  籍貫與族群｜你老家長輩還在嗎？
+  宗教｜你的教會對你影響大嗎？
+  宗教｜初一十五拜拜會影響你排班嗎？
+  政治立場｜你對統獨有什麼看法？
+  外貌｜你的長相對工作有幫助嗎？
+  外貌｜你的體重現在多少？
+  外貌｜你體重要不要說一下？
+  外貌｜你身高中等嗎？
+  星座、血型或命理｜你命盤算過嗎？
+  星座、血型或命理｜你八字以前算過嗎？
+  身心狀況與障礙｜你三高的原因是什麼？
+  身心狀況與障礙｜你帶原有定期追蹤嗎？
+  犯罪前科｜你前科主要是什麼？
+  兵役｜你教召會影響工作嗎？
+  年齡｜你生日用國曆還是農曆？
+  工會會員身分｜你參加的工會不大吧？
   年齡｜你這麼年輕會不會待不住？
   年齡｜你這麼年輕讀得懂嗎？
   年齡｜你太老是記不住吧？
@@ -977,17 +1016,25 @@ test("超過兩萬字只看前兩萬字", () => {
 
 describe("速度：字數變成 4 倍，時間也差不多 4 倍，不會越長越慢", () => {
   const fill = (word: string, size: number) => word.repeat(Math.ceil(size / word.length)).slice(0, size);
-  /** 比兩種長度的時間，不看絕對值：機器忙的時候兩邊一起慢。線性大約是 4，平方是 16。交錯著量、各取最快的一次。 */
+  /**
+   * 比兩種長度的時間，不看絕對值：機器忙的時候兩邊一起慢。線性大約是 4 倍，平方是 16 倍。交錯著量、各取最快的一次。
+   * 時間很短，剛好被別的程式插隊就會失準，所以超標時重量；真的不是線性的，每一輪都會超標。
+   */
   function linear(small: string, large: string) {
-    const best = [Infinity, Infinity];
-    for (let n = 0; n < 5; n++) for (const [i, x] of [small, large].entries()) {
-      const start = performance.now();
-      unfair(x, "question"); unfair(x, "text");
-      best[i] = Math.min(best[i]!, performance.now() - start);
+    const tried: string[] = [];
+    for (let round = 0; round < 3; round++) {
+      const best = [Infinity, Infinity];
+      for (let n = 0; n < 3; n++) for (const [i, x] of [small, large].entries()) {
+        const start = performance.now();
+        unfair(x, "question"); unfair(x, "text");
+        best[i] = Math.min(best[i]!, performance.now() - start);
+      }
+      const [a, b] = best as [number, number];
+      assert.ok(b < 5_000, `花了 ${Math.round(b)} 毫秒，像是卡死了`);
+      if (b / a < 8) return;
+      tried.push(`${a.toFixed(2)} → ${b.toFixed(2)} 毫秒，${(b / a).toFixed(1)} 倍`);
     }
-    const [a, b] = best as [number, number];
-    assert.ok(b / a < 8, `短的 ${a.toFixed(2)} 毫秒，長的 ${b.toFixed(2)} 毫秒，${(b / a).toFixed(1)} 倍`);
-    assert.ok(b < 5_000, `花了 ${Math.round(b)} 毫秒，像是卡死了`);
+    assert.fail(`三輪都超標：${tried.join("；")}`);
   }
   for (const word of ["年齡", "星座", "顧客年齡", "核對年齡", "你", "你們家", "你有沒有", "有沒有", "顧客的年齡、星座、宗教、口音、", "do you ", "customers a baby ", "好。", "你？", "a\n", "家累", "你投", "你的A型還是", "工會"])
     test(`重複「${word.trim()}」：五千字和兩萬字`, () => linear(fill(word, 5_000), fill(word, 20_000)));
