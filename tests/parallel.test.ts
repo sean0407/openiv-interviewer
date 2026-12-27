@@ -830,7 +830,7 @@ describe("0003 升級既有資料", () => {
     assert.equal((await q("select id from iv.invites")).length, before.length + 1);
   });
 
-  test("0004：已有 v1 同意、只有一個連結，升級後照舊有效；沒指派順序的舊連結照發出時間排", async () => {
+  test("0004：升級前的 v1 同意，只發過 v1 的照舊有效；發過 v2 的一律不算，不管先後、作廢、同時間；同意與稽核原封不動", async () => {
     const d = await oldDb("iv_up_consent");
     let conn: postgres.Sql | undefined;
     try {
@@ -842,27 +842,52 @@ describe("0003 升級既有資料", () => {
         return n;
       };
       const [v1, v2] = [await make(1), await make(2)];
-      const token = { [candidate]: "one-" + randomUUID(), [bare]: "two-" + randomUUID() };
-      const link = (c: string, n: string, t: string, ago: string) =>
-        d.run("insert into iv.invites (tenant_id, candidate_id, notice_id, token_hash, created_at, expires_at) values ($1, $2, $3, $4, now() - $5::interval, now() + interval '29 days')", [shop, c, n, createHash("sha256").update(t).digest("hex"), ago]);
-      await link(candidate, v1, token[candidate]!, "1 hour");
-      // 先放新的再放舊的：順序看發出時間，不看存的先後
-      await link(bare, v2, "newer-" + randomUUID(), "1 hour");
-      await link(bare, v1, token[bare]!, "2 hours");
-      for (const c of [candidate, bare]) await d.run("insert into iv.consents (tenant_id, candidate_id, item, granted, notice_id) values ($1, $2, 'transcript', true, $3)", [shop, c, v1]);
-      const was = await d.run("select t::text as r from iv.consents t order by 1");
+      const base = Date.now() - 86400_000, at = (hours: number) => new Date(base + hours * 3600_000);
+      // [告知版本, 幾點發的, 有沒有作廢]；id 由小到大，所以同時間時 v1 排在後面
+      const cases: [string, [string, number, boolean][], boolean][] = [
+        ["只有一條 v1", [[v1, 1, false]], true],
+        ["v1 發兩次", [[v1, 1, true], [v1, 2, false]], true],
+        ["先 v1 後 v2", [[v1, 1, false], [v2, 2, false]], false],
+        ["先 v2 後 v1", [[v2, 1, false], [v1, 2, false]], false],
+        ["v2 作廢後改發 v1", [[v2, 1, true], [v1, 2, false]], false],
+        ["先 v1，後來的 v2 已作廢", [[v1, 1, false], [v2, 2, true]], false],
+        ["同時間", [[v2, 1, false], [v1, 1, false]], false]
+      ];
+      const people: { name: string; c: string; token: string; want: boolean }[] = [];
+      let k = 0;
+      for (const [name, links, want] of cases) {
+        const c = await id("insert into iv.candidates (tenant_id, job_id, name, email) values ($1, $2, '虛構人', 'x@example.com')", [shop, job]);
+        let token = "";
+        for (const [notice_id, hour, revoked] of links) {
+          const t = `upgrade-${++k}-${randomUUID()}`;
+          await d.run("insert into iv.invites (id, tenant_id, candidate_id, notice_id, token_hash, created_at, expires_at, revoked_at) values ($1, $2, $3, $4, $5, $6, $6::timestamptz + interval '720 hours', $7)",
+            [`00000000-0000-4000-8000-${String(k).padStart(12, "0")}`, shop, c, notice_id, createHash("sha256").update(t).digest("hex"), at(hour), revoked ? at(hour) : null]);
+          if (!revoked) token = t;
+        }
+        await d.run("insert into iv.consents (tenant_id, candidate_id, item, granted, notice_id) values ($1, $2, 'transcript', true, $3)", [shop, c, v1]);
+        people.push({ name, c, token, want });
+      }
+      const kept = async () => [await d.run("select t::text as r from iv.consents t order by 1"), await d.run("select t::text as r from iv.audit t order by 1")];
+      const was = await kept();
 
       await apply(d.conn, files().filter((f) => f >= "0004"));
-      assert.deepEqual(await d.run("select t::text as r from iv.consents t order by 1"), was, "同意紀錄原封不動");
+      assert.deepEqual(await kept(), was, "同意紀錄與稽核都原封不動");
       conn = connect("iv_login", "iv_up_consent", 2);
       const site = asDb(conn);
       const ok = async (c: string) => (await as(lead, (q) => q("select iv.consented($1, 'transcript') as ok", [c]), site))[0]!.ok;
-      assert.deepEqual([await ok(candidate), await ok(bare)], [true, false]);
-      const see = async (c: string) => (await as(NOBODY, (q) => q("select * from iv.invite_consents($1) where item = 'transcript'", [token[c]]), site))[0]!;
-      assert.deepEqual([(await see(candidate)).current, (await see(bare)).current], [true, false]);
-      // 升級後接著發的連結排在最後
-      await as(lead, (q) => q("insert into iv.invites (tenant_id, candidate_id, notice_id, token_hash) values ($1, $2, $3, $4)", [shop, candidate, v2, "c".repeat(64)]), site);
-      assert.equal(await ok(candidate), false);
+      const got = [];
+      for (const x of people) {
+        const [see] = await as(NOBODY, (q) => q("select current from iv.invite_consents($1) where item = 'transcript'", [x.token]), site);
+        got.push([x.name, await ok(x.c), see!.current]);
+      }
+      assert.deepEqual(got, people.map((x) => [x.name, x.want, x.want]));
+      // 升級後：發過 v2 的不能再發 v1；只有 v1 的發了 v2 就失效
+      const send = (c: string, notice_id: string) => as(lead, (q) => q("insert into iv.invites (tenant_id, candidate_id, notice_id, token_hash) values ($1, $2, $3, $4)", [shop, c, notice_id, createHash("sha256").update(randomUUID()).digest("hex")]), site);
+      for (const x of people) {
+        if (!x.want) await assert.rejects(send(x.c, v1), { code: "P0001", message: "old_notice" }, x.name);
+        await send(x.c, v2);
+        assert.equal(await ok(x.c), false, x.name);
+      }
     } finally {
       await conn?.end({ timeout: 2 });
       await d.conn.end({ timeout: 2 });
@@ -1063,6 +1088,19 @@ describe("同意、撤回、發連結同時送", () => {
     }
   });
 
+  test("很多分頁帶同一個 id 同時同意：剛好成功一次，其他都是 changed", async () => {
+    const s = await company(0);
+    for (let round = 0; round < 5; round++) {
+      const x = await s.planned();
+      const got = await together(Array.from({ length: 10 }, () => [NOBODY, consent(x.token, "keep", true, null)] as [Who, Step]));
+      assert.equal(got.filter((r) => r.ok).length, 1);
+      for (const r of got) if (!r.ok) assert.equal(r.message, "changed");
+      assert.equal(await consented(x.c, "keep"), true);
+      assert.equal(await n("select count(*)::int as n from iv.consents where candidate_id = $1 and item = 'keep'", [x.c]), 1);
+    }
+  });
+
+  // 撤回可能排在所有同意前面，那時一個同意都不會成功，所以這裡是最多一次
   test("很多分頁帶同一個 id 同時同意與撤回：同意最多成功一次，撤回全部寫入，不死鎖", async () => {
     const s = await company(0);
     for (let round = 0; round < 5; round++) {
@@ -1122,7 +1160,7 @@ describe("同意、撤回、發連結同時送", () => {
     assert.equal(got.message, "forbidden");
   });
 
-  test("同一位應徵者同時發很多連結：順序不重複，也不會和同意、逐字稿、撤回、刪除互相等死", async () => {
+  test("同一位應徵者同時發很多連結：不會和同意、逐字稿、撤回、刪除互相等死", async () => {
     const s = await company(3), v2 = await publish(s, 2);
     const x = await s.live();
     const jobs = (): [Who, Step][] => [
@@ -1136,9 +1174,7 @@ describe("同意、撤回、發連結同時送", () => {
     // 新版的一定發得出去；舊版的要看有沒有排在新版前面
     const links = got.slice(0, 6), sent = links.filter((r) => r.ok).length;
     links.forEach((r, i) => { if (!r.ok) assert.deepEqual([i % 2, r.message], [0, "old_notice"]); });
-    const stored = await sys("select v.seq, n.version from iv.invites v join iv.notices n on n.id = v.notice_id where v.candidate_id = $1 order by v.seq", [x.c]);
-    assert.deepEqual(stored.map((r) => Number(r.seq)), Array.from({ length: sent + 1 }, (_, i) => i + 1));
-    assert.deepEqual(stored.map((r) => r.version), stored.map((r) => r.version).sort(), "版本只會往新的走");
+    assert.equal(await n("select count(*)::int as n from iv.invites where candidate_id = $1", [x.c]), sent + 1);
     noDeadlock(await together([...jobs(), [s.lead, s.erase(x.c)]]));
     assert.equal(await n("select count(*)::int as n from iv.candidates where id = $1", [x.c]), 0);
   });

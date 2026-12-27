@@ -2,20 +2,19 @@
 -- 上鎖順序照舊：公司 → 應徵者。產生連結也鎖應徵者，所以和同意、撤回、寫逐字稿都分得出先後。
 set local role iv_owner;
 
--- 這位應徵者的第幾條連結，由 check_invite 在鎖住應徵者之後給。不看 created_at：同時或同一個交易裡發的時間會一樣或顛倒。
--- 每位應徵者各自從 1 開始：共用流水號的缺號會透露別家公司發了多少連結
-alter table iv.invites add column seq integer;
-update iv.invites v set seq = x.n from (select id, row_number() over (partition by candidate_id order by created_at, id) as n from iv.invites) x where x.id = v.id;
-alter table iv.invites alter column seq set not null, add unique (candidate_id, seq);
-
--- 這個告知版本是不是最後一次發給這位應徵者的（作廢、過期也算）。面試官看不到連結，但要問得出同意，所以開放給網站；
--- 只回答是或否，不回傳版本
+-- 發給這位應徵者的最新告知版本；作廢、過期的連結也算，從來沒有連結是 null。看版本而不是看哪一條最後發：
+-- check_invite 之後只會越發越新，兩者一樣；升級前可能發過 v2 又發 v1，那時 v1 的同意不能算數
+create function iv.last_notice(p_candidate uuid) returns uuid language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select n.id from iv.invites v join iv.notices n on n.id = v.notice_id where v.candidate_id = p_candidate order by n.version desc limit 1 $$;
+-- consented 以網站身分執行，面試官卻看不到連結，所以這個要開放給網站。不查身分沒關係：
+-- 只回是或否，而且要先知道應徵者和告知版本的 uuid 才問得到；last_notice 會給出 id，不開放
 create function iv.on_last_notice(p_candidate uuid, p_notice uuid) returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
-  select coalesce((select v.notice_id = p_notice from iv.invites v where v.candidate_id = p_candidate order by v.seq desc limit 1), false) $$;
--- 照舊不用 security definer：網站呼叫時受 RLS 限制。結案或停用也是 false：送 AI 之前只問這裡
+  select coalesce(p_notice = iv.last_notice(p_candidate), false) $$;
+-- 照舊不用 security definer：網站呼叫時受 RLS 限制。結案或停用後 transcript、ai_score 也是 false：送 AI 之前只問這裡。
+-- keep 不看狀態：留用同意正是結案後才用得到
 create or replace function iv.consented(p_candidate uuid, p_item text) returns boolean language sql stable set search_path = pg_catalog, pg_temp as $$
   select coalesce((select c.granted and iv.on_last_notice(p_candidate, c.notice_id) from iv.consents c where c.candidate_id = p_candidate and c.item = p_item order by c.seq desc limit 1), false)
-    and exists (select 1 from iv.candidates where id = p_candidate and status = 'active') $$;
+    and (p_item = 'keep' or exists (select 1 from iv.candidates where id = p_candidate and status = 'active')) $$;
 
 create or replace function iv.check_invite() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare v_contact text; v_version integer; v_status text;
@@ -27,13 +26,12 @@ begin
   select status into v_status from iv.candidates where id = new.candidate_id and tenant_id = new.tenant_id for no key update;
   if iv.from_site() and not iv.leads_candidate(new.candidate_id) then raise exception 'forbidden'; end if;
   if v_status <> 'active' then raise exception 'candidate_closed'; end if;
-  -- 不能退回較舊的版本，不然那一版的舊同意會又算數。每次都查，所以最後一次發的就是最新的
-  if v_version < (select n.version from iv.invites v join iv.notices n on n.id = v.notice_id where v.candidate_id = new.candidate_id order by v.seq desc limit 1) then raise exception 'old_notice'; end if;
-  new.seq := (select coalesce(max(seq), 0) + 1 from iv.invites where candidate_id = new.candidate_id);
+  -- 不能退回較舊的版本，不然那一版的舊同意會又算數。鎖住之後才比
+  if v_version < (select version from iv.notices where id = iv.last_notice(new.candidate_id)) then raise exception 'old_notice'; end if;
   return new;
 end $$;
 
--- 新增同意時多查兩件：應徵者還在進行中、連結是最後一次發的告知版本。都要在鎖住之後查
+-- 新增同意時多查兩件：應徵者還在進行中、連結是發給他的最新告知版本。都要在鎖住之後查
 create or replace function iv.hold_invite(p_token text, p_granting boolean) returns iv.invites language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare v iv.invites; v_status text;
 begin
@@ -76,10 +74,10 @@ begin
   perform 1 from iv.candidates where id = p_candidate for no key update;
   if not iv.leads_candidate(p_candidate) then raise exception 'forbidden'; end if;
   insert into iv.consents (tenant_id, candidate_id, item, granted, notice_id)
-    select tenant_id, candidate_id, p_item, false, notice_id from iv.invites where candidate_id = p_candidate order by seq desc limit 1;
+    select c.tenant_id, c.id, p_item, false, n.id from iv.candidates c join iv.notices n on n.id = iv.last_notice(c.id) where c.id = p_candidate;
   if not found then raise exception 'not_found'; end if;
 end $$;
 
-revoke all on function iv.on_last_notice(uuid, uuid), iv.invite_consents(text), iv.invite_consent(text, text, boolean, uuid) from public;
+revoke all on function iv.last_notice(uuid), iv.on_last_notice(uuid, uuid), iv.invite_consents(text), iv.invite_consent(text, text, boolean, uuid) from public;
 grant execute on function iv.on_last_notice(uuid, uuid), iv.invite_consents(text), iv.invite_consent(text, text, boolean, uuid) to iv_app;
 reset role;
