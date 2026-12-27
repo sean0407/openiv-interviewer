@@ -111,7 +111,7 @@ export function concerns(skills: Skill[]): Problem[] {
 }
 
 // ---- 讀與寫 ----
-export async function board(q: Query, jobId: unknown): Promise<Board> {
+async function current(q: Query, jobId: unknown): Promise<Omit<Board, "warnings">> {
   const { id: key } = await job(q, jobId);
   const versions = (await q(
     `select s.id, s.version, s.status, coalesce(jsonb_agg(jsonb_build_object('name', k.name, 'description', k.description, 'questions', k.questions, 'levels', k.levels)
@@ -122,26 +122,34 @@ export async function board(q: Query, jobId: unknown): Promise<Board> {
     skills: (v.skills as Skill[]).map(({ name, description, questions, levels }) => ({ name, description, questions, levels }))
   }));
   const rev = createHash("sha256").update(JSON.stringify([key, versions.map((v) => [v.id, v.version, v.status, v.skills.map((s) => [s.name, s.description, s.questions, s.levels])])])).digest("base64url");
-  return { rev, versions, warnings: versions[0] ? concerns(versions[0].skills) : [] };
+  return { rev, versions };
+}
+export async function board(q: Query, jobId: unknown): Promise<Board> {
+  const now = await current(q, jobId);
+  return { ...now, warnings: now.versions[0] ? concerns(now.versions[0].skills) : [] };
 }
 
-/** 鎖住職缺，再查一次權限，並確認看到的還是現在這一份。同一個職缺的寫入都先過這裡，所以一次只有一個人在寫。 */
-async function lock(q: Query, jobId: unknown, rev: unknown) {
+/**
+ * 鎖住職缺，再查一次權限，並確認看到的還是現在這一份。同一個職缺的寫入都先過這裡，所以一次只有一個人在寫。
+ * same：rev 舊了，但最新的草稿就是要存的那一份（上次存好了，只是沒收到回應），也算對得上。
+ */
+async function lock(q: Query, jobId: unknown, rev: unknown, same?: (last: Standard) => boolean) {
   await q("select id from iv.jobs where id = $1 for no key update", [id(jobId)]);
   if (!(await job(q, jobId)).lead) throw new UserError("forbidden");
-  const now = await board(q, jobId);
-  if (rev !== now.rev) throw new UserError("changed");
-  return now.versions[0];
+  const now = await current(q, jobId), last = now.versions[0];
+  if (rev !== now.rev && !(last?.status === "draft" && same?.(last))) throw new UserError("changed");
+  return last;
 }
 
 /** 整份換成 skills（順序就是陣列順序）；還沒有標準就建第 1 版。草稿可以還沒填完，但資料庫放不下的（沒有名稱、過長、題數不對）不存。 */
 export async function save(q: Query, who: Staff, jobId: unknown, rev: unknown, skills: unknown): Promise<Saved> {
-  const last = await lock(q, jobId, rev);
+  const list = read(skills), same = (s: Standard) => JSON.stringify(s.skills) === JSON.stringify(list);
+  const last = await lock(q, jobId, rev, same);
   if (last?.status === "final") throw new UserError("standard_final");
-  const list = read(skills);
   if (!list) return refuse("沒有儲存：", []);
   const problems = unfit(list);
   if (problems.length) return refuse("沒有儲存：", problems);
+  if (last && same(last)) return { ok: true, board: await board(q, jobId) };
   const to = last?.id ?? (await q("insert into iv.standards (tenant_id, job_id, version) values ($1, $2, 1) returning id", [who.tenant, jobId]))[0]!.id;
   await q("delete from iv.skills where standard_id = $1", [to]);
   // 先當文字送再轉：各家連線對 jsonb 參數的處理不一樣
@@ -160,7 +168,7 @@ export async function finalize(q: Query, who: Staff, jobId: unknown, rev: unknow
   if (last?.status === "final") throw new UserError("standard_final");
   const problems = unfinished(last?.skills ?? []);
   if (!last || problems.length) return refuse("還不能定案：", problems);
-  await q("update iv.standards set status = 'final' where id = $1", [last.id]);
+  if (!(await q("update iv.standards set status = 'final' where id = $1 returning id", [last.id])).length) throw new UserError("forbidden");
   return { ok: true, board: await board(q, jobId) };
 }
 
