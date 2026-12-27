@@ -16,6 +16,7 @@ export async function Shell({ children }: { children: ReactNode }) {
           <nav aria-label="主選單">
             <Link href="/">職缺</Link>
             {(!here.is_admin || on!.meets) && <Link href="/candidates">應徵者</Link>}
+            {(!here.is_admin || on!.meets) && <Link href="/interviews">面試</Link>}
             {here.is_admin && <Link href="/members">成員</Link>}
             {(here.is_admin || on!.lead) && <Link href="/candidates/notice">告知頁</Link>}
           </nav>

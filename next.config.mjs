@@ -1,5 +1,6 @@
 const dev = process.env.NODE_ENV === "development";
-const csp = ["default-src 'self'", `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ""}`, "style-src 'self' 'unsafe-inline'", "img-src 'self' data:", "connect-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'"].join("; ");
+// ipc: 是桌面 App 的網頁叫外殼用的，一般瀏覽器用不到
+const csp = ["default-src 'self'", `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ""}`, "style-src 'self' 'unsafe-inline'", "img-src 'self' data:", "connect-src 'self' ipc: http://ipc.localhost", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'"].join("; ");
 /** @type {import('next').NextConfig} */
 export default {
   poweredByHeader: false,
