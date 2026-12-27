@@ -117,9 +117,9 @@ function fromTaipei(v: unknown): Date {
   if (Number.isNaN(at.getTime())) throw new Unclear("bad_time");
   return at;
 }
-/** 信用卡明細的時間：文件 2894 寫 yyyy/MM/dd HH:mm:ss，範例卻是「2016/5/12 下午 07:09:17」，兩種都認。其他的不猜。 */
+/** 信用卡明細的時間：文件 2894 寫 yyyy/MM/dd HH:mm:ss，範例卻是「2016/5/12 下午 07:09:17」，兩種都認，小時一位或兩位數都收。其他的不猜。 */
 function cardTime(v: unknown): number {
-  const m = /^(\d{4})\/(\d\d?)\/(\d\d?) (?:(上午|下午) )?(\d\d)(:\d\d:\d\d)$/.exec(String(v)), h = Number(m?.[5]);
+  const m = /^(\d{4})\/(\d\d?)\/(\d\d?) (?:(上午|下午) )?(\d\d?)(:\d\d:\d\d)$/.exec(String(v)), h = Number(m?.[5]);
   if (!m || (m[4] && (h < 1 || h > 12))) throw new Unclear("auth_time_unreadable");
   const two = (n: unknown) => String(n).padStart(2, "0"), hour = m[4] ? (h % 12) + (m[4] === "下午" ? 12 : 0) : h;
   const text = `${m[1]}/${two(m[2])}/${two(m[3])} ${two(hour)}${m[6]}`, at = Date.parse(`${text.slice(0, 10).replaceAll("/", "-")}T${text.slice(11)}+08:00`);
@@ -323,17 +323,17 @@ async function act(d: Open, o: Row, Action: Step): Promise<boolean> {
   if (f.MerchantTradeNo !== o.trade_no || f.TradeNo !== o.ecpay_no || !/^\d+$/.test(f.RtnCode ?? "")) throw new Unclear("refund_unreadable");
   return f.RtnCode === "1";
 }
-/** 沒做過任何動作、被明確拒絕、再看一次狀態也沒變，才算 false。其他不確定的都丟錯，留在處理中。 */
-async function giveBack(d: Open, o: Row, first: boolean): Promise<boolean> {
+/** sent：這次送出並收到成功。seen：明細顯示已經退了。refused：沒做過任何動作、被明確拒絕、再看一次狀態也沒變。其他不確定的都丟錯，留在處理中。 */
+async function giveBack(d: Open, o: Row, first: boolean): Promise<"sent" | "seen" | "refused"> {
   for (let n = 0; n < 2; n++) {
     const step = await nextStep(d, o);
-    if (step === "done") return true;
+    if (step === "done") return "seen";
     if (!(await act(d, o, step))) {
-      if (first && n === 0 && (await nextStep(d, o)) === step) return false;
+      if (first && n === 0 && (await nextStep(d, o)) === step) return "refused";
       throw new Unclear("refund_refused");
     }
     // E 只是取消關帳，錢還沒退，要再看一次、接著 N
-    if (step !== "E") return true;
+    if (step !== "E") return "sent";
   }
   throw new Unclear("refund_unfinished");
 }
@@ -347,8 +347,15 @@ async function settleRefund(d: Open, o: Row, first: boolean): Promise<"refunded"
     await d.sys.tx((q) => q("select iv.pay_paid($1, $2, $3, $4, $5)", [o.trade_no, o.amount, o.ecpay_no, found, o.paid_at]));
     o = { ...o, auth_no: found };
   }
-  if (await giveBack(d, o, first)) {
-    await d.sys.tx((q) => q("select iv.pay_refunded($1, $2)", [o.id, new Date(d.now())]));
+  const how = await giveBack(d, o, first), now = new Date(d.now());
+  if (how === "sent") {
+    await d.sys.tx((q) => q("select iv.pay_refunded($1, $2)", [o.id, now]));
+    return "refunded";
+  }
+  if (how === "seen") {
+    // 人工補的單號可能是同一天、同金額的別筆，資料庫不會當成退完，要等人確認
+    const [seen] = await d.sys.tx((q) => q("select iv.pay_refund_seen($1, $2, $3) as yes", [o.id, o.tries, now]));
+    if (!seen!.yes) throw new Unclear("auth_by_hand");
     return "refunded";
   }
   const [row] = await d.sys.tx((q) => q("select iv.pay_refund_failed($1, $2) as yes", [o.id, o.tries]));
