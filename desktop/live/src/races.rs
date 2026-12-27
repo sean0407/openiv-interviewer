@@ -106,6 +106,49 @@ fn a_correction_refused_once_is_sent_again() {
 }
 
 #[test]
+fn closed_but_still_open_says_so_until_someone_starts_again() {
+    let mut w = talking(12);
+    w.server().once.push_back(Refused::Code("candidate_closed".into()));
+    w.until(10.0, "停止", |w| !w.mic().on);
+    let opens = w.mic().opens.len();
+    w.until(3.0, "問到還能記錄", |w| w.problem() != Some("candidate_closed"));
+    w.run(60.0);
+    assert_eq!((w.problem(), w.page.phase, w.mic().opens.len(), w.page.dropped, w.desk.unsent()), (Some("still_open"), Phase::Idle, opens, 0, 0));
+    w.desk.start(ROOM, None, Lang::ZhTw);
+    w.run(5.0);
+    assert_eq!((w.problem(), w.mic().on), (None, true));
+}
+
+#[test]
+fn still_open_does_not_hide_something_worse() {
+    for worse in ["revoked", "no_consent"] {
+        let mut w = talking(12);
+        w.server().once.push_back(Refused::Code("candidate_closed".into()));
+        w.until(10.0, "停止", |w| !w.mic().on);
+        { let mut s = w.server(); if worse == "revoked" { s.revoked = true; } else { s.room(ROOM).close(); } }
+        w.run(20.0);
+        assert_eq!((w.problem(), w.mic().on), (Some(worse), false));
+    }
+    // 被登出的先到，結案的晚到
+    let mut w = talking(12);
+    { let mut s = w.server(); s.slow = 8.0; s.once.push_back(Refused::Code("candidate_closed".into())); }
+    w.until(10.0, "問了", |w| w.server().once.is_empty());
+    { let mut s = w.server(); s.slow = 0.0; s.revoked = true; }
+    w.until(6.0, "先知道被登出", |w| w.problem() == Some("revoked"));
+    w.run(20.0);
+    assert_eq!((w.problem(), w.page.dropped), (Some("revoked"), 0));
+    // 還能記錄的回覆在路上時按了開始：不能蓋到新的這一次
+    let mut w = talking(12);
+    w.server().once.push_back(Refused::Code("candidate_closed".into()));
+    w.server().slow = 2.0;
+    w.until(20.0, "停好", |w| w.page.phase == Phase::Idle);
+    assert_eq!(w.problem(), Some("candidate_closed"), "要在問到之前按");
+    w.desk.start(ROOM, None, Lang::ZhTw);
+    w.run(20.0);
+    assert_eq!((w.problem(), w.mic().on), (None, true));
+}
+
+#[test]
 fn starting_with_the_new_credential_is_not_stopped_by_the_old_one() {
     for revoked in [true, false] {
         let mut w = World::new();

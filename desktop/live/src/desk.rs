@@ -553,7 +553,11 @@ impl Desk {
             self.doubt.push((interview.into(), false));
             self.checks.clear(interview);
         }
-        if here { self.problem = Some("candidate_closed".into()); self.close(); }
+        if here {
+            // 已經知道被登出了，晚到的這個不蓋掉
+            if !self.revoked { self.problem = Some("candidate_closed".into()); }
+            self.close();
+        }
     }
     fn doubted(&self, interview: &str) -> bool { self.doubt.iter().any(|d| d.0 == interview) }
     /// 撤回同意或結案：馬上停，沒存的都刪掉。要結束的還是會結束
@@ -722,8 +726,14 @@ impl Desk {
             Err(Refused::Code(c)) if !elsewhere(&c) => self.refused(interview, &c),
             Ok(Reply::Look(Look { transcript: false, .. })) => self.withdrawn(interview),
             Ok(Reply::Look(Look { status, .. })) if status == "ended" => self.refused(interview, "interview_ended"),
-            // 還在：等一下再送
-            _ => { self.dead.remove(interview); self.sends.later(interview, self.now, false); }
+            // 還在：等一下再送。畫面不能再說已經結案；更嚴重的、重新開始之後的都不蓋掉，也不自己再收音
+            r => {
+                self.dead.remove(interview);
+                self.sends.later(interview, self.now, false);
+                if self.interview.as_deref() == Some(interview) && self.problem.as_deref() == Some("candidate_closed") {
+                    self.problem = Some(if let Err(Refused::Code(c)) = r { c } else { "still_open".into() });
+                }
+            }
         }
     }
 
