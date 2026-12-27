@@ -17,6 +17,8 @@ export async function Shell({ children }: { children: ReactNode }) {
             <Link href="/">職缺</Link>
             {(!here.is_admin || on!.meets) && <Link href="/candidates">應徵者</Link>}
             {here.is_admin && <Link href="/members">成員</Link>}
+            {/* 不能用 <Link>：付款頁的安全規則要整頁載入才會換 */}
+            {here.is_admin && <a href="/pay">購買場次</a>}
             {(here.is_admin || on!.lead) && <Link href="/candidates/notice">告知頁</Link>}
           </nav>
           <details key={here.tenant_id}>

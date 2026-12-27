@@ -1,0 +1,40 @@
+"use client";
+import { useState } from "react";
+import { Form } from "../../components/form.tsx";
+import { buy, type Checkout } from "./actions.ts";
+import css from "./pay.module.css";
+
+/** 綠界只收瀏覽器用表單送過去的。內容是伺服器給的，已經簽好，這裡不能改。 */
+function leave({ action, fields }: Checkout) {
+  const form = document.createElement("form");
+  Object.assign(form, { method: "post", action });
+  for (const [name, value] of Object.entries(fields)) form.append(Object.assign(document.createElement("input"), { type: "hidden", name, value }));
+  document.body.append(form);
+  form.submit();
+}
+
+export function Buy({ plans, taxId }: { plans: { id: string; credits: number; price: string }[]; taxId: string | null }) {
+  const [mobile, setMobile] = useState(false);
+  return (
+    <Form className="stack" label="購買場次" action={async (f) => {
+      const r = await buy(f);
+      if (r.data) leave(r.data);
+      return r;
+    }}>
+      <fieldset className={css.group}>
+        <legend>方案</legend>
+        {plans.map((p) => (
+          <label key={p.id} className={css.choice}><input type="radio" name="plan" value={p.id} required /><strong>{p.credits} 場</strong><span className={css.price}>{p.price}</span></label>
+        ))}
+      </fieldset>
+      <fieldset className={css.group}>
+        <legend>電子發票存到哪裡</legend>
+        <label className={css.choice}><input type="radio" name="carrier" value="ecpay" defaultChecked onChange={() => setMobile(false)} /><span>綠界載具，發票通知寄到你的 Email</span></label>
+        <label className={css.choice}><input type="radio" name="carrier" value="mobile" onChange={() => setMobile(true)} /><span>手機條碼</span></label>
+      </fieldset>
+      {mobile && <label>手機條碼（「/」開頭，共 8 碼，英文要大寫）<input name="barcode" required autoComplete="off" autoCapitalize="characters" spellCheck={false} /></label>}
+      {taxId ? <p>發票會開給統一編號 {taxId}。</p> : <label>發票的統一編號（8 位數字）<input name="tax" required inputMode="numeric" autoComplete="off" /></label>}
+      <button className="main">前往付款</button>
+    </Form>
+  );
+}
