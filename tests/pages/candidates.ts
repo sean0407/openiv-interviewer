@@ -11,7 +11,7 @@
 //     連結                 按「產生…連結」後出現一次完整網址；每個有效的連結有「作廢…」
 //     同意                 每一項是一個 group，名稱含「逐字稿」「AI」「留用」，裡面看得到狀態；有同意的才有「登記撤回」
 //     要求                 每一筆有欄位「處理結果…」與「回覆…」按鈕
-//   /candidates/notice     只有管理員：欄位「告知內容」「備份保留天數」，按「發布…」
+//   /candidates/notice     只有管理員：欄位「告知內容」「備份保留天數」「聯絡 Email…」，按「發布…」
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { Page } from "playwright";
@@ -67,12 +67,13 @@ export default async function candidates(t: Pages) {
   await admin.goto(`${t.base}/candidates/notice`);
   await admin.getByLabel("告知內容").fill(`告知 ${tag}`);
   await admin.getByLabel("備份保留天數").fill("23");
+  await admin.getByLabel(/聯絡 ?Email/).fill("hr@example.com");
   await admin.getByRole("button", { name: /^發布/ }).dblclick();
   await said(admin);
   await admin.reload();
   await admin.getByText(`告知 ${tag}`).first().waitFor();
-  const published = await t.db("select backup_days from iv.notices where tenant_id = $1 and body = $2 and published_at is not null", [boss.tenant_id, `告知 ${tag}`]);
-  assert.deepEqual(published.map((r) => r.backup_days), [23], "連點只發布一次");
+  const published = await t.db("select backup_days, contact_email from iv.notices where tenant_id = $1 and body = $2 and published_at is not null", [boss.tenant_id, `告知 ${tag}`]);
+  assert.deepEqual(published.map((r) => [r.backup_days, r.contact_email]), [[23, "hr@example.com"]], "連點只發布一次");
   await t.look(admin, "candidates-notice");
 
   // ---- 負責人新增、貼履歷 ----
@@ -173,6 +174,19 @@ export default async function candidates(t: Pages) {
   await lead.getByRole("button", { name: /^回覆/ }).click();
   await said(lead);
   assert.deepEqual((await t.db("select result, handled_by from iv.requests where candidate_id = $1", [id]))[0], { result: "已由人覆核", handled_by: boss.account_id });
+
+  // ---- 應徵者要求刪除：看得到、寫得了結果；資料不會因此自己不見 ----
+  await f.add("requests", { tenant_id: boss.tenant_id, candidate_id: id, kind: "delete", body: "" });
+  await lead.reload();
+  await lead.getByText(/(?:要求|請求|申請)[^\n]{0,10}刪除|刪除[^\n]{0,10}(?:要求|請求|申請)/).first().waitFor();
+  await lead.getByRole("button", { name: /^回覆/ }).first().waitFor();
+  const open = lead.getByRole("textbox", { name: /^處理結果/ });
+  // 已經回覆過的那一筆可能也有欄位，找還空著的
+  for (const box of await open.all()) if (!(await box.inputValue())) await box.fill("將在 7 天內刪除");
+  await lead.getByRole("button", { name: /^回覆/ }).nth((await Promise.all((await open.all()).map((b) => b.inputValue()))).indexOf("將在 7 天內刪除")).click();
+  await said(lead);
+  assert.equal((await t.db("select result from iv.requests where candidate_id = $1 and kind = 'delete'", [id]))[0]!.result, "將在 7 天內刪除");
+  assert.equal((await t.db("select 1 from iv.candidates where id = $1", [id])).length, 1);
 
   // ---- 指派：面試官看得到內容，沒有任何可以改的 ----
   await lead.reload(); // 上一個動作的「已儲存」不能算在這一次

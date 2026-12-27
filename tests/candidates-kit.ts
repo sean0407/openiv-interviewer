@@ -32,9 +32,9 @@ export function fixtures(q: Query) {
     candidate: async (tenant: string, job: string, name = "林測試", email = "lin.test@example.com") =>
       (await add("candidates", { tenant_id: tenant, job_id: job, name, email })).id as string,
     resume: (tenant: string, id: string, body: string) => add("resumes", { tenant_id: tenant, candidate_id: id, body }),
-    notice: async (tenant: string, body = "我們會用你的資料安排面試。", backup_days = 23) => {
+    notice: async (tenant: string, body = "我們會用你的資料安排面試。", backup_days = 23, contact_email = "hr@example.com") => {
       const version = (await q("select coalesce(max(version), 0)::int + 1 as n from iv.notices where tenant_id = $1", [tenant]))[0]!.n;
-      const id = (await add("notices", { tenant_id: tenant, version, body, backup_days })).id as string;
+      const id = (await add("notices", { tenant_id: tenant, version, body, backup_days, contact_email })).id as string;
       await q("update iv.notices set published_at = now() where id = $1", [id]);
       return id;
     },

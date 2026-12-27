@@ -15,7 +15,7 @@ export type Choice = boolean | null;
 export type Status = "active" | "closed" | "disabled";
 /** job_title：面試官可能沒有加入這個職缺，看不到職缺名稱，這時是 null。lead：我是不是這個職缺的負責人。 */
 export type Listed = { id: string; name: string; email: string; status: Status; job_id: string; job_title: string | null; lead: boolean };
-/** ask 是人看得懂的追問。quote 是履歷現在真的有的一段原句；沒有引用，或履歷改過而對不上時是 null。 */
+/** ask 是人看得懂的追問，最多 500 字。quote 是履歷現在真的有的一段原句，最多 500 字；沒有引用，或履歷改過而對不上時是 null。資料庫存的就是這個樣子。 */
 export type FollowUp = { ask: string; quote: string | null };
 /** mark：履歷與追問點目前內容的記號，內容一變就不同。存檔時帶著看到的那一個，對不上就是 changed。還沒有履歷時也有值。 */
 export type Resume = { body: string; follow_ups: FollowUp[]; mark: string };
@@ -40,7 +40,7 @@ export const addCandidate = async (_q: Query, _who: Staff, _jobId: unknown, _nam
 /** 第一次貼上與之後修改都走這裡；最多 40,000 字。 */
 export const saveResume = async (_q: Query, _who: Staff, _id: unknown, _mark: unknown, _body: unknown): Promise<void> => todo();
 /**
- * 存追問點，整份取代；還沒貼履歷也能存。沒有 AI 也走這裡。
+ * 存追問點，整份取代，最多 30 筆；還沒貼履歷也能存。沒有 AI 也走這裡。
  * fromAi：這份草稿是不是從 AI 的結果改來的。是的話，要鎖住應徵者之後確認 ai_score 還是同意，已撤回就丟 no_consent、不存。
  */
 export const saveFollowUps = async (_q: Query, _who: Staff, _id: unknown, _mark: unknown, _items: FollowUp[], _fromAi: boolean): Promise<void> => todo();
@@ -56,19 +56,19 @@ export const previewResume = async (_q: Query, _id: unknown): Promise<{ text: st
 /**
  * 只回傳草稿，不存。confirmed 是人看過、確認過的那個 mark；履歷已經不同就丟 changed，不送出。
  * 不在交易裡等 AI。等回來後再確認一次同意，已撤回就丟 AiOff('no_consent')，結果丟掉。
- * 原句對不上履歷的、涉及年齡、婚育、性別、宗教等的，都不回傳。
+ * 原句對不上履歷的、太長存不進去的、涉及年齡、婚育、性別、宗教等的，都不回傳；最多 30 筆，回傳的一定存得起來。
  */
 export const suggestFollowUps = async (_c: { who: Staff; ai: Ai; on?: Db }, _id: unknown, _confirmed: unknown): Promise<FollowUp[]> => todo();
 
 // ---- 告知頁（公司管理員發布，發布後不可改） ----
-export type Notice = { version: number; body: string; backup_days: number; published_at: Date };
+export type Notice = { version: number; body: string; backup_days: number; contact_email: string; published_at: Date };
 /** 已發布的版本，新的在前。管理員與負責人可以看。 */
 export const notices = async (_q: Query): Promise<Notice[]> => todo();
-/** 直接發布成新的版本，回傳版本號。和目前最新一版內容相同就回傳那一版，不另開（連點、重送）。 */
-export const publishNotice = async (_q: Query, _who: Staff, _body: unknown, _backupDays: unknown): Promise<number> => todo();
+/** 直接發布成新的版本，回傳版本號。contact 是公司的聯絡 Email，必填，應徵者看得到。和目前最新一版完全相同就回傳那一版，不另開（連點、重送）。 */
+export const publishNotice = async (_q: Query, _who: Staff, _body: unknown, _backupDays: unknown, _contact: unknown): Promise<number> => todo();
 
 // ---- 應徵者連結與要求（負責人） ----
-/** 用最新的已發布告知產生連結。token 只在這裡回傳這一次。沒發布過就丟 notice_not_published。 */
+/** 用最新的已發布告知產生連結。token 只在這裡回傳這一次。沒發布過就丟 no_notice；最新一版沒有真的聯絡 Email 就丟 old_notice。 */
 export const createInvite = async (_q: Query, _who: Staff, _id: unknown): Promise<{ id: string; token: string }> => todo();
 export const revokeInvite = async (_q: Query, _inviteId: unknown): Promise<void> => todo();
 /** 代為登記撤回；沒有代為同意的路。 */
@@ -77,10 +77,15 @@ export const withdrawFor = async (_q: Query, _id: unknown, _item: unknown): Prom
 export const handleRequest = async (_q: Query, _who: Staff, _requestId: unknown, _seen: string | null, _result: unknown): Promise<void> => todo();
 
 // ---- 應徵者自己（不登入，q 的身分是空的） ----
-export type Kind = "correct" | "review";
+/** delete 只是要求：由負責人處理，不會自動刪。 */
+export type Kind = "correct" | "review" | "delete";
 export type Visit = {
   name: string;
-  notice: { version: number; body: string; backup_days: number };
+  /** 是誰、為了哪個職缺在蒐集資料，要找誰，連結用到什麼時候。 */
+  company: string;
+  job_title: string;
+  expires_at: Date;
+  notice: { version: number; body: string; backup_days: number; contact_email: string };
   choices: Record<Item, Choice>;
   requests: { kind: Kind; body: string; result: string | null }[];
 };
@@ -93,5 +98,5 @@ export type Answer = { item: Item; granted: boolean; seen: Choice };
  * 舊分頁或晚到的重送才不會把撤回的又變回同意。連結無效一律 bad_invite。
  */
 export const answer = async (_q: Query, _token: unknown, _answers: Answer[]): Promise<void> => todo();
-/** 同樣的要求還沒處理時再送一次，不多一筆也不算錯。 */
-export const submitRequest = async (_q: Query, _token: unknown, _kind: unknown, _body: unknown): Promise<void> => todo();
+/** 回傳要求的 id。同樣的要求還沒處理時再送一次，資料庫會回傳原本那一筆。delete 可以不寫內容，也不受 20 筆上限。 */
+export const submitRequest = async (_q: Query, _token: unknown, _kind: unknown, _body: unknown): Promise<string> => todo();

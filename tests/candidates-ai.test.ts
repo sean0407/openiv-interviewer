@@ -181,6 +181,16 @@ describe("AI 的回覆", () => {
     assert.deepEqual(got, []);
   });
 
+  test("回得太多、太長：回傳的草稿一定存得起來，正常的不受連累", LIMIT, async () => {
+    const wide = "負責門市營運排班與庫存".repeat(60);
+    const s = await ready(`${BODY}\n${wide}`);
+    const got = await suggest(s, says(GOOD, { ask: "字".repeat(501), quote: GOOD.quote }, { ask: "這段怎麼做的？", quote: wide }, ...Array.from({ length: 40 }, (_, i) => ({ ask: `第 ${i} 個追問，怎麼排巡店？`, quote: ALSO.quote }))));
+    assert.deepEqual(got[0], GOOD);
+    assert.ok(got.length > 1);
+    await save(s, got, true);
+    assert.deepEqual((await resume(s)).follow_ups, got);
+  });
+
   test("格式不對、出錯、到上限：各是不同的原因；同一欄照樣能手動寫", LIMIT, async () => {
     const s = await ready();
     for (const reply of [{}, { follow_ups: "很多" }, { follow_ups: [{ ask: "沒有原句" }] }, { follow_ups: [{ ask: 1, quote: 2 }] }, null, "文字"]) await assert.rejects(suggest(s, bot(() => reply)), off("failed"), JSON.stringify(reply));
@@ -238,6 +248,7 @@ describe("人修改後存檔", () => {
     const mine = [{ ask: "盤點誤差怎麼降的？\n請舉一個月的例子", quote: first!.quote }, { ask: '自己加的："{引號}", [括號]', quote: null }];
     await save(s, mine, true);
     assert.deepEqual((await resume(s)).follow_ups, mine);
+    assert.deepEqual((await sys("select follow_ups from iv.resumes where candidate_id = $1", [s.id]))[0]!.follow_ups, mine, "照約定的樣子存，別的地方也讀得到");
     assert.deepEqual((await run(s.iv, (q) => c.candidate(q, s.id))).resume.follow_ups, mine);
     await save(s, [], false);
     assert.deepEqual((await resume(s)).follow_ups, []);
@@ -276,10 +287,12 @@ describe("人修改後存檔", () => {
     for (const x of (await resume(s)).follow_ups) assert.equal(x.quote, null);
   });
 
-  test("太長：說得出原因，原來的還在", LIMIT, async () => {
+  test("太長、太多、沒有內容：說得出原因，原來的還在", LIMIT, async () => {
     const s = await ready();
     await save(s, [OWN], false);
-    await assert.rejects(save(s, [{ ask: "字".repeat(20_001), quote: null }], false), explained);
+    for (const bad of [[{ ask: "字".repeat(501), quote: null }], Array.from({ length: 31 }, () => OWN), [{ ask: "　 ", quote: null }], [{ quote: null }], "文字", null] as unknown as c.FollowUp[][]) await assert.rejects(save(s, bad, false), explained, JSON.stringify(bad)?.slice(0, 40));
+    await save(s, Array.from({ length: 30 }, () => ({ ask: "字".repeat(500), quote: null })), false);
+    await save(s, [OWN], false);
     assert.deepEqual((await resume(s)).follow_ups, [OWN]);
   });
 });

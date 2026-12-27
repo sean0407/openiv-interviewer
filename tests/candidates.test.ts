@@ -193,14 +193,14 @@ describe("履歷", () => {
 });
 
 describe("告知頁", () => {
-  const publish = (who: c.Staff, body: unknown, days: unknown) => run(who, (q) => c.publishNotice(q, who, body, days));
+  const publish = (who: c.Staff, body: unknown, days: unknown, contact: unknown = "hr@example.com") => run(who, (q) => c.publishNotice(q, who, body, days, contact));
 
   test("管理員發布，之後再發布是新的版本，舊版內容不變；負責人看得到", async () => {
     const s = await shop(on);
     const one = await publish(s.admin, "第一版內容", "7");
-    const two = await publish(s.admin, "第二版內容", 30);
+    const two = await publish(s.admin, "第二版內容", 30, "people@example.com");
     assert.ok(two > one);
-    for (const who of [s.admin, s.lead]) assert.deepEqual((await run(who, (q) => c.notices(q))).map((n) => [n.version, n.body, n.backup_days]), [[two, "第二版內容", 30], [one, "第一版內容", 7]]);
+    for (const who of [s.admin, s.lead]) assert.deepEqual((await run(who, (q) => c.notices(q))).map((n) => [n.version, n.body, n.backup_days, n.contact_email]), [[two, "第二版內容", 30, "people@example.com"], [one, "第一版內容", 7, "hr@example.com"]]);
   });
 
   test("連點或重送同一份內容，不會多出版本", async () => {
@@ -210,12 +210,16 @@ describe("告知頁", () => {
     assert.equal((await run(s.admin, (q) => c.notices(q))).length, 1);
     await publish(s.admin, "同一份", 8);
     assert.equal((await run(s.admin, (q) => c.notices(q))).length, 2, "只改保留天數也是新的版本");
+    await publish(s.admin, "同一份", 8, "people@example.com");
+    assert.equal((await run(s.admin, (q) => c.notices(q))).length, 3, "只改聯絡 Email 也是");
   });
 
   test("內容空白、太長、天數不對（包括沒填）：說得出原因，不會變成 0 天", async () => {
     const s = await shop(on);
     for (const [body, days] of [["", 7], [" \n　", 7], ["字".repeat(40001), 7], ["內容", ""], ["內容", null], ["內容", "七"], ["內容", -1], ["內容", 1.5], ["內容", 3651]])
       await assert.rejects(publish(s.admin, body, days), explained, `${String(body).slice(0, 5)}|${days}`);
+    // 沒寫的不能默默用管理員自己的信箱頂替
+    for (const contact of ["", null, "  ", "不是信箱", "hr@example", "a b@example.com", "no-contact@example.invalid", "HR@EXAMPLE.INVALID", `${"a".repeat(250)}@example.com`]) await assert.rejects(publish(s.admin, "內容", 7, contact), explained, `聯絡 Email：${contact}`);
     assert.deepEqual(await run(s.admin, (q) => c.notices(q)), []);
   });
 
@@ -232,10 +236,37 @@ describe("應徵者連結", () => {
   test("沒有發布過告知（完全沒有，或只有草稿）：不能產生，原因是告知還沒發布", async () => {
     const s = await shop(on);
     const id = await f.candidate(s.tenant, s.job);
-    await assert.rejects(invite(s, id), refused("notice_not_published"));
-    await f.add("notices", { tenant_id: s.tenant, version: 1, body: "草稿", backup_days: 7 });
-    await assert.rejects(invite(s, id), refused("notice_not_published"));
+    await assert.rejects(invite(s, id), refused("no_notice", "notice_not_published"));
+    await f.add("notices", { tenant_id: s.tenant, version: 1, body: "草稿", backup_days: 7, contact_email: "hr@example.com" });
+    await assert.rejects(invite(s, id), refused("no_notice", "notice_not_published"));
     assert.equal(await count("invites", id), 0);
+  });
+
+  test("最新一版沒有真的聯絡 Email（升級前留下的）：不能產生，請管理員發新版；發了就可以", async () => {
+    const s = await shop(on);
+    const id = await f.candidate(s.tenant, s.job);
+    // 只有升級前的資料會這樣，現在的規則寫不進去，所以暫時拿掉那條規則再放回來
+    await on.tx(async (q) => {
+      const [rule] = await q("select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'notices_real_contact'");
+      await q("alter table iv.notices drop constraint notices_real_contact");
+      await q("insert into iv.notices (tenant_id, version, body, backup_days, contact_email, published_at) values ($1, 1, '舊的告知', 7, 'no-contact@example.invalid', now())", [s.tenant]);
+      await q(`alter table iv.notices add constraint notices_real_contact ${rule!.def}`);
+    });
+    await assert.rejects(invite(s, id), refused("old_notice"));
+    assert.equal(await count("invites", id), 0);
+    await run(s.admin, (q) => c.publishNotice(q, s.admin, "新的告知", 7, "hr@example.com"));
+    const { token } = await invite(s, id);
+    assert.equal((await anon((q) => c.visit(q, token)))!.notice.contact_email, "hr@example.com");
+  });
+
+  test("應徵者看得到是哪家公司、哪個職缺、找誰、連結到什麼時候；看不到內部的東西", async () => {
+    const s = await ready();
+    await sys("update iv.resumes set follow_ups = '[{\"ask\": \"內部的追問\", \"quote\": null}]' where candidate_id = $1", [s.id]);
+    const v = (await anon((q) => c.visit(q, s.token)))!;
+    const [company] = await sys("select name from iv.tenants where id = $1", [s.tenant]);
+    assert.deepEqual([v.name, v.company, v.job_title, v.notice.contact_email, v.notice.backup_days], ["林測試", company!.name, "門市主管", "hr@example.com", 23]);
+    assert.ok(Math.abs(new Date(v.expires_at).getTime() - Date.now() - 30 * 86400_000) < 5 * 60_000);
+    assert.ok(!/內部的追問|負責人|面試官/.test(JSON.stringify(v)));
   });
 
   test("連結 30 天有效、猜不到；token 只在產生時出現，資料庫與之後的畫面都沒有", async () => {
@@ -261,7 +292,7 @@ describe("應徵者連結", () => {
     await f.notice(s.tenant, "第一版", 7);
     const old = await invite(s, id);
     await f.notice(s.tenant, "第二版", 30);
-    await f.add("notices", { tenant_id: s.tenant, version: 3, body: "草稿", backup_days: 7 });
+    await f.add("notices", { tenant_id: s.tenant, version: 3, body: "草稿", backup_days: 7, contact_email: "hr@example.com" });
     const now = await invite(s, id);
     const seen = async (t: string) => { const v = await anon((q) => c.visit(q, t)); return [v!.notice.body, v!.notice.backup_days]; };
     assert.deepEqual([await seen(old.token), await seen(now.token)], [["第一版", 7], ["第二版", 30]]);
@@ -410,8 +441,9 @@ describe("更正與人工覆核", () => {
 
   test("連點與重送同一份要求只算一筆；處理完後可以再提", async () => {
     const s = await ready();
-    await Promise.all([ask(s, "review", "請人工覆核"), ask(s, "review", "請人工覆核")]);
-    await ask(s, "review", "請人工覆核");
+    const ids = [...await Promise.all([ask(s, "review", "請人工覆核"), ask(s, "review", "請人工覆核")]), await ask(s, "review", " 請人工覆核\n")];
+    assert.equal(new Set(ids).size, 1);
+    assert.equal((await see(s.lead, s.id)).requests[0]!.id, ids[0]);
     assert.equal((await mine(s)).length, 1);
     await ask(s, "correct", "請人工覆核");
     assert.equal((await mine(s)).length, 2, "種類不同是另一件事");
@@ -422,12 +454,26 @@ describe("更正與人工覆核", () => {
 
   test("空白、太長、種類不對：說得出原因；20 筆未處理時也是", async () => {
     const s = await ready();
-    for (const [kind, body] of [["review", ""], ["review", "　\n "], ["review", "字".repeat(4001)], ["delete", "刪掉"], [null, "內容"]]) await assert.rejects(ask(s, kind, body), explained, `${kind}`);
+    for (const [kind, body] of [["review", ""], ["review", "　\n "], ["review", "字".repeat(4001)], ["erase", "刪掉"], ["delete", "字".repeat(4001)], [null, "內容"]]) await assert.rejects(ask(s, kind, body), explained, `${kind}`);
     assert.equal(await count("requests", s.id), 0);
     for (let i = 0; i < 20; i++) await f.add("requests", { tenant_id: s.tenant, candidate_id: s.id, kind: "correct", body: `第 ${i} 項` });
     await assert.rejects(ask(s, "correct", "第 20 項"), refused("too_many_requests"));
     await ask(s, "correct", "第 3 項"); // 重送已經收到的，不算錯
     assert.equal(await count("requests", s.id), 20);
+  });
+
+  test("要求刪除：可以不寫內容，重送只有一筆，20 筆滿了也送得出去；只是要求，資料還在，負責人處理後看得到結果", async () => {
+    const s = await ready();
+    for (let i = 0; i < 20; i++) await f.add("requests", { tenant_id: s.tenant, candidate_id: s.id, kind: "correct", body: `第 ${i} 項` });
+    const id = await ask(s, "delete", "");
+    for (const body of ["", undefined, null, " \n", "請刪除我的資料"]) assert.equal(await ask(s, "delete", body), id);
+    const seen = (await see(s.lead, s.id)).requests.filter((r) => r.kind === "delete");
+    assert.deepEqual(seen.map((r) => [r.id, r.result]), [[id, null]]);
+    assert.match((await see(s.lead, s.id)).resume.body, /星河超商/, "不會自動刪");
+    await assert.rejects(reply(s.lead, id, null, ""), explained);
+    await reply(s.lead, id, null, "將在 7 天內刪除");
+    assert.deepEqual((await mine(s)).filter((r) => r.kind === "delete").map((r) => r.result), ["將在 7 天內刪除"]);
+    assert.notEqual(await ask(s, "delete", ""), id, "處理過之後可以再提");
   });
 
   test("處理結果不能空白；兩位負責人同時處理，後寫的不蓋掉先寫的；看過之後可以修正", async () => {
