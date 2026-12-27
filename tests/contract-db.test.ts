@@ -439,7 +439,8 @@ describe("誰看得到什麼：逐表、逐動作、逐身分", () => {
       assert.equal(open, false, `${t} 網站身分有權限：要先改約定與這份測試`);
     }
     const logged = new Set((await sys("select distinct action from iv.audit")).map((r) => r.action));
-    for (const t of [...NEW, ...internal]) {
+    // 註冊申請還沒有公司，沒有 tenant_id，也不寫稽核（會留下個資）；只有這兩張可以例外
+    for (const t of [...NEW, ...internal].filter((t) => !["signups", "signup_sends"].includes(t))) {
       assert.ok((await sys("select 1 from information_schema.columns where table_schema = 'iv' and table_name = $1 and column_name = 'tenant_id' and is_nullable = 'NO'", [t]))[0], `${t}.tenant_id not null`);
       assert.ok(logged.has(`${t}.insert`), `${t} 有稽核觸發器`);
     }
@@ -1606,7 +1607,8 @@ describe("資料表：quota_ledger、ai_usage", () => {
   });
 
   test("帳的種類只有四種；上限是公司的欄位，網站的身分改不了", async () => {
-    assert.equal(await raw(...ins("quota_ledger", { tenant_id: A.tenant, kind: "trial", amount: 1 })), true);
+    assert.equal(await raw(...ins("quota_ledger", { tenant_id: A.tenant, kind: "purchase", amount: 1 })), true);
+    await assert.rejects(sys("insert into iv.quota_ledger (tenant_id, kind, amount) values ($1, 'trial', 1)", [A.tenant]), /quota_ledger_one_trial/, "試用已經有一筆，不能再送");
     assert.equal(await raw(...ins("quota_ledger", { tenant_id: A.tenant, kind: "gift", amount: 1 })), false);
     assert.equal(Number((await sys("select ai_limit_micro_usd as n from iv.tenants where id = $1", [A.tenant]))[0]!.n), 20_000_000, "預設 20 美元");
     for (const n of ["admin", "lead"] as const)

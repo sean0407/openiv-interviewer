@@ -62,7 +62,19 @@ export const MESSAGES: Record<string, string> = {
   not_allowed: "這個帳號還沒有被任何公司加入。",
   state: "登入逾時，請再試一次。",
   google: "Google 登入沒有完成，請再試一次。",
-  unavailable: "暫時無法使用，請稍後再試。"
+  unavailable: "暫時無法使用，請稍後再試。",
+  bad_company: "請填公司名稱，最多 80 字。",
+  bad_tax_id: "統一編號不正確，請再確認 8 位數字。",
+  bad_signup_email: "請填公司 Email，不要加「+」標籤。中文網域請改用英文寫法。",
+  free_email: "請用公司 Email，不能用 Gmail、Yahoo 這類個人信箱。",
+  signup_wait: "驗證碼寄得太頻繁，請一小時後再試。",
+  signup_wait_day: "這個 Email 今天寄太多次驗證碼了，請明天再試。",
+  signup_busy: "現在申請的人太多，請明天再試，或直接聯絡我們。",
+  signup_expired: "驗證碼已失效，請重新寄一次。",
+  signup_tries: "輸入錯誤太多次，這組驗證碼已失效，請重新寄一次。",
+  bad_code: "驗證碼不正確，請看信裡的 6 位數字。",
+  signup_same_step: "這次沒有完成，請再按一次。",
+  tax_id_taken: "這個統編已經註冊，請聯絡你們的管理員。"
 };
 
 export class UserError extends Error {
