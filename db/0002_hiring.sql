@@ -131,6 +131,7 @@ create table iv.interviews (
   created_at timestamptz not null default now(),
   -- 「開始了沒」只看 started_at：沒開始就取消的也是 ended
   check (status <> 'live' or started_at is not null),
+  check (ended_at >= started_at),
   unique (tenant_id, id),
   unique (tenant_id, id, standard_id),
   foreign key (tenant_id, candidate_id) references iv.candidates (tenant_id, id) on delete cascade,
@@ -222,7 +223,7 @@ create table iv.closings (
   foreign key (tenant_id, job_id, candidate_id) references iv.candidates (tenant_id, job_id, id) on delete set null (candidate_id)
 );
 create index on iv.closings (tenant_id, job_id);
--- interview_id 不設外鍵：應徵者刪除後帳要原樣留著。寫入時由 check_ledger 檢查
+-- interview_id 不設外鍵：應徵者刪除後帳要原樣留著。寫入時由 check_ledger 檢查。只有 use 能帶，所以帳上有這個 id 就是扣過
 create table iv.quota_ledger (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references iv.tenants,
@@ -230,7 +231,8 @@ create table iv.quota_ledger (
   amount integer not null,
   interview_id uuid unique,
   at timestamptz not null default now(),
-  check (case kind when 'use' then amount = -1 and interview_id is not null when 'refund' then amount <> 0 else amount > 0 end)
+  check ((kind = 'use') = (interview_id is not null)),
+  check (case kind when 'use' then amount = -1 when 'refund' then amount <> 0 else amount > 0 end)
 );
 create index on iv.quota_ledger (tenant_id);
 create table iv.devices (
@@ -257,6 +259,8 @@ create index on iv.ai_usage (tenant_id, day);
 -- 所有函式一律 search_path = pg_catalog, pg_temp。pg_temp 要寫在最後：沒寫（包括空字串）時 Postgres 會最先找暫存的型別。
 
 -- 我和這一筆的關係。只回答自己的權限，所以可以開放給網站
+create function iv.leads_any() returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select iv.can_hire() and exists (select 1 from iv.job_members j where j.tenant_id = iv.tenant() and j.account_id = iv.me() and j.lead) $$;
 create function iv.leads_candidate(p_candidate uuid) returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select exists (select 1 from iv.candidates c where c.id = p_candidate and c.tenant_id = iv.tenant() and iv.leads(c.job_id)) $$;
 create function iv.assigned(p_candidate uuid) returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
@@ -366,7 +370,8 @@ begin
   if new.status = 'ended' and iv.from_site() then
     -- 這一列已經鎖住，用新的查詢再看一次權限
     if not (iv.leads_candidate(new.candidate_id) or iv.assigned(new.candidate_id)) then raise exception 'forbidden'; end if;
-    new.ended_at := now();
+    -- 不用 now()：那是交易開始的時間，等到別人開場之後才輪到自己時會比開始還早
+    new.ended_at := greatest(clock_timestamp(), new.started_at);
   end if;
   return new;
 end $$;
@@ -390,15 +395,16 @@ begin
 end $$;
 create trigger check_assignment before insert on iv.assignments for each row execute function iv.check_assignment();
 
--- 逐字稿：檢查同意與狀態，第一句順便扣場
+-- 逐字稿：存之前上鎖、檢查同意與狀態；真的存進去之後才扣場（charge_line），被略過的句子才不會扣
 create function iv.check_line() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
-declare i iv.interviews; charged boolean; v_status text;
+declare i iv.interviews; v_status text;
 begin
   if iv.from_site() and not iv.assigned_interview(new.interview_id) then raise exception 'forbidden'; end if;
   select * into i from iv.interviews where id = new.interview_id and tenant_id = new.tenant_id;
   if not found then raise exception 'not_found'; end if;
-  charged := exists (select 1 from iv.quota_ledger where interview_id = i.id and tenant_id = i.tenant_id);
-  if not charged then perform 1 from iv.tenants where id = i.tenant_id for no key update; end if;
+  if not exists (select 1 from iv.quota_ledger where interview_id = i.id and tenant_id = i.tenant_id) then
+    perform 1 from iv.tenants where id = i.tenant_id for no key update;
+  end if;
   select status into v_status from iv.candidates where id = i.candidate_id for share;
   -- 同一場一次只讓一個人寫：重送的同一批不會互相等死
   select * into i from iv.interviews where id = i.id for no key update;
@@ -409,24 +415,44 @@ begin
   if v_status <> 'active' then raise exception 'candidate_closed'; end if;
   if i.mode = 'manual' or (i.status <> 'live' and iv.from_site()) then raise exception 'not_live'; end if;
   if not iv.consented(i.candidate_id, 'transcript') then raise exception 'no_consent'; end if;
-  if not charged and not exists (select 1 from iv.quota_ledger where interview_id = i.id and tenant_id = i.tenant_id) then
-    insert into iv.quota_ledger (tenant_id, kind, amount, interview_id) values (i.tenant_id, 'use', -1, i.id);
-  end if;
   return new;
 end $$;
 create trigger check_line before insert on iv.lines for each row execute function iv.check_line();
-create function iv.check_speaker() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+-- 公司與面試在 check_line 已經鎖住，同時來的第一句只有一個會走到 insert
+create function iv.charge_line() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 begin
-  if iv.from_site() and not iv.assigned_interview(new.interview_id) then raise exception 'forbidden'; end if;
-  return new;
+  if not exists (select 1 from iv.quota_ledger where interview_id = new.interview_id and tenant_id = new.tenant_id) then
+    insert into iv.quota_ledger (tenant_id, kind, amount, interview_id) values (new.tenant_id, 'use', -1, new.interview_id);
+  end if;
+  return null;
 end $$;
-create trigger check_speaker before update on iv.lines for each row execute function iv.check_speaker();
+create trigger charge_line after insert on iv.lines for each row execute function iv.charge_line();
+-- 改說話者只走這裡：直接 update 會先鎖到句子才輪到鎖應徵者，順序反了會和刪除應徵者互相等死
+create function iv.set_speaker(p_interview uuid, p_client uuid, p_speaker text) returns void language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_candidate uuid; v_status text;
+begin
+  if not iv.assigned_interview(p_interview) then raise exception 'forbidden'; end if;
+  if p_speaker is null or p_speaker not in ('candidate', 'interviewer', 'unknown') then raise exception 'bad_speaker'; end if;
+  select candidate_id into v_candidate from iv.interviews where id = p_interview;
+  -- 不用 share：同一個交易改好幾句時，兩個人順序不同就會互相等死
+  select status into v_status from iv.candidates where id = v_candidate for no key update;
+  perform 1 from iv.lines where interview_id = p_interview and client_id = p_client for no key update;
+  if not iv.assigned_interview(p_interview) then raise exception 'forbidden'; end if;
+  if v_status <> 'active' then raise exception 'candidate_closed'; end if;
+  if not iv.consented(v_candidate, 'transcript') then raise exception 'no_consent'; end if;
+  update iv.lines set speaker = p_speaker, edited_by = iv.me() where interview_id = p_interview and client_id = p_client;
+  if not found then raise exception 'not_found'; end if;
+end $$;
 
 create function iv.check_score() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare v_started timestamptz; v_status text;
 begin
-  -- 修改時這一列已經鎖住，不能再回頭鎖應徵者：會和刪除應徵者互相等死
   if iv.from_site() and not (new.account_id is not distinct from iv.me() and iv.assigned_interview(new.interview_id)) then raise exception 'forbidden'; end if;
+  -- 修改時這一列已經鎖住，不能再回頭鎖應徵者：會和刪除應徵者互相等死
+  if tg_op = 'INSERT' then
+    perform 1 from iv.candidates where id = (select candidate_id from iv.interviews where id = new.interview_id and tenant_id = new.tenant_id) for share;
+    if iv.from_site() and not iv.assigned_interview(new.interview_id) then raise exception 'forbidden'; end if;
+  end if;
   if tg_op = 'UPDATE' and old.submitted_at is not null then raise exception 'already_submitted'; end if;
   select i.started_at, c.status into v_started, v_status from iv.interviews i join iv.skills s on s.standard_id = i.standard_id join iv.candidates c on c.id = i.candidate_id
     where i.id = new.interview_id and i.tenant_id = new.tenant_id and s.id = new.skill_id;
@@ -439,12 +465,14 @@ end $$;
 create trigger check_score before insert or update on iv.scores for each row execute function iv.check_score();
 
 create function iv.check_ai_score() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
-declare v_candidate uuid; v_started timestamptz; v_status text;
+declare v_candidate uuid; v_mode text; v_started timestamptz; v_status text;
 begin
   if iv.from_site() and (iv.blind(new.interview_id) or not (iv.leads_interview(new.interview_id) or iv.assigned_interview(new.interview_id))) then raise exception 'forbidden'; end if;
-  select candidate_id, started_at into v_candidate, v_started from iv.interviews where id = new.interview_id and tenant_id = new.tenant_id;
+  select candidate_id, mode, started_at into v_candidate, v_mode, v_started from iv.interviews where id = new.interview_id and tenant_id = new.tenant_id;
   if not found then raise exception 'not_found'; end if;
+  -- 開始之後方式就不會再變，不用鎖住再查
   if v_started is null then raise exception 'not_started'; end if;
+  if v_mode = 'manual' then raise exception 'manual_no_ai'; end if;
   select status into v_status from iv.candidates where id = v_candidate for share;
   if iv.from_site() and (iv.blind(new.interview_id) or not (iv.leads_interview(new.interview_id) or iv.assigned_interview(new.interview_id))) then raise exception 'forbidden'; end if;
   if v_status <> 'active' then raise exception 'candidate_closed'; end if;
@@ -512,7 +540,7 @@ create function iv.company_overview() returns table (interviews_left bigint, int
 language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select iv.balance(t.id), iv.pending(t.id), iv.ai_used(t.id, false), t.ai_limit_micro_usd, (select count(*) from iv.jobs j where j.tenant_id = t.id),
     (select count(*) from iv.candidates c where c.tenant_id = t.id), (select count(*) from iv.interviews i where i.tenant_id = t.id)
-    from iv.tenants t where t.id = iv.tenant() and (iv.is_admin() or iv.can_hire()) $$;
+    from iv.tenants t where t.id = iv.tenant() and (iv.is_admin() or iv.leads_any()) $$;
 
 create function iv.start_interview(p_id uuid, p_mode text) returns timestamptz language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare i iv.interviews; v_status text;
@@ -544,7 +572,8 @@ create function iv.ai_on() returns boolean language sql stable security definer 
   select t.ai_limit_micro_usd > iv.ai_used(t.id, true) from iv.tenants t where t.id = iv.tenant() and iv.member() $$;
 create function iv.add_ai_usage(p_purpose text, p_micros bigint) returns void language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 begin
-  if not iv.member() then raise exception 'forbidden'; end if;
+  -- 不看 active：送出之後才被停用或停權，那一次的費用還是要記；從來不是這家公司的人不行
+  if not exists (select 1 from iv.memberships where tenant_id = iv.tenant() and account_id = iv.me()) then raise exception 'forbidden'; end if;
   insert into iv.ai_usage (tenant_id, purpose, micro_usd) values (iv.tenant(), p_purpose, p_micros);
 end $$;
 
@@ -555,7 +584,21 @@ create function iv.device(p_token text) returns table (account_id uuid, tenant_i
     join iv.memberships m on m.tenant_id = d.tenant_id and m.account_id = d.account_id join iv.tenants t on t.id = d.tenant_id
     where d.token_hash = iv.hash(p_token) and d.revoked_at is null and d.expires_at > now() and m.active and t.status = 'active' $$;
 create function iv.invite(p_token text) returns setof iv.invites language sql stable security definer set search_path = pg_catalog, pg_temp as $$
-  select * from iv.invites where token_hash = iv.hash(p_token) and revoked_at is null and expires_at > now() $$;
+  select * from iv.invites where token_hash = iv.hash(p_token) and revoked_at is null and expires_at > clock_timestamp() $$;
+-- 寫入前先鎖（公司 → 應徵者），鎖完再查一次：排隊的時候連結可能作廢、到期，公司可能停權。
+-- 停權後仍可撤回與提出要求，所以只有新增同意才看公司
+create function iv.hold_invite(p_token text, p_granting boolean) returns iv.invites language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v iv.invites;
+begin
+  select * into v from iv.invite(p_token);
+  if not found then raise exception 'bad_invite'; end if;
+  if p_granting then perform 1 from iv.tenants where id = v.tenant_id for share; end if;
+  perform 1 from iv.candidates where id = v.candidate_id for no key update;
+  select * into v from iv.invite(p_token);
+  if not found then raise exception 'bad_invite'; end if;
+  if p_granting and not exists (select 1 from iv.tenants where id = v.tenant_id and status = 'active') then raise exception 'company_suspended'; end if;
+  return v;
+end $$;
 create function iv.invite_view(p_token text) returns table (candidate_name text, candidate_email text, notice_version integer, notice_body text, backup_days integer)
 language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select c.name, c.email, n.version, n.body, n.backup_days from iv.invite(p_token) v
@@ -563,15 +606,11 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
 create function iv.invite_consents(p_token text) returns table (item text, granted boolean) language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select distinct on (c.item) c.item, c.granted from iv.invite(p_token) v join iv.consents c on c.candidate_id = v.candidate_id order by c.item, c.seq desc $$;
 create function iv.invite_consent(p_token text, p_item text, p_granted boolean) returns void language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
-declare v iv.invites;
+declare v iv.invites := iv.hold_invite(p_token, p_granted);
 begin
-  select * into v from iv.invite(p_token);
-  if not found then raise exception 'bad_invite'; end if;
-  -- 公司停權後仍可撤回，但不能新增同意
-  if p_granted and not exists (select 1 from iv.tenants where id = v.tenant_id and status = 'active') then raise exception 'company_suspended'; end if;
   insert into iv.consents (tenant_id, candidate_id, item, granted, notice_id) values (v.tenant_id, v.candidate_id, p_item, p_granted, v.notice_id);
 end $$;
--- 連結不能用之後，招募負責人代為登記撤回；只能撤回，稽核會記下是誰。本來就沒同意的不用再記，重送也不算錯
+-- 招募負責人代為登記撤回，連結還有效時也可以；只能撤回，稽核會記下是誰。本來就沒同意的不用再記，重送也不算錯
 create function iv.withdraw_for(p_candidate uuid, p_item text) returns void language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 begin
   if not iv.leads_candidate(p_candidate) then raise exception 'forbidden'; end if;
@@ -585,12 +624,9 @@ end $$;
 create function iv.invite_requests(p_token text) returns table (kind text, body text, result text) language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select r.kind, r.body, r.result from iv.invite(p_token) v join iv.requests r on r.candidate_id = v.candidate_id order by r.created_at, r.id $$;
 create function iv.invite_request(p_token text, p_kind text, p_body text) returns void language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
-declare v iv.invites;
+declare v iv.invites := iv.hold_invite(p_token, false);
 begin
-  select * into v from iv.invite(p_token);
-  if not found then raise exception 'bad_invite'; end if;
-  -- 先鎖再數，同時送也不會超過
-  perform 1 from iv.candidates where id = v.candidate_id for no key update;
+  -- 應徵者鎖住了才數，同時送也不會超過
   if (select count(*) from iv.requests where candidate_id = v.candidate_id and handled_by is null) >= 20 then raise exception 'too_many_requests'; end if;
   insert into iv.requests (tenant_id, candidate_id, kind, body) values (v.tenant_id, v.candidate_id, p_kind, p_body);
 end $$;
@@ -666,7 +702,7 @@ end $$;
 
 -- 權限：逐欄給；沒列的都不行
 revoke all on all functions in schema iv from public;
-grant execute on function iv.leads_candidate(uuid), iv.assigned(uuid), iv.assigned_on_job(uuid), iv.leads_standard(uuid), iv.sees_standard(uuid),
+grant execute on function iv.leads_any(), iv.set_speaker(uuid, uuid, text), iv.leads_candidate(uuid), iv.assigned(uuid), iv.assigned_on_job(uuid), iv.leads_standard(uuid), iv.sees_standard(uuid),
   iv.leads_interview(uuid), iv.assigned_interview(uuid), iv.blind(uuid), iv.consented(uuid, text), iv.ai_on(), iv.company_overview(),
   iv.start_interview(uuid, text), iv.add_ai_usage(text, bigint), iv.device(text), iv.invite_view(text), iv.invite_consents(text),
   iv.invite_consent(text, text, boolean), iv.withdraw_for(uuid, text), iv.invite_requests(text), iv.invite_request(text, text, text) to iv_app;
@@ -679,7 +715,7 @@ grant insert (id, tenant_id, candidate_id, notice_id, token_hash), update (revok
 grant update (handled_by, result) on iv.requests to iv_app;
 grant insert (id, tenant_id, candidate_id, standard_id, mode), update (status, ended_at) on iv.interviews to iv_app;
 grant insert (tenant_id, candidate_id, account_id), delete on iv.assignments to iv_app;
-grant insert (id, tenant_id, interview_id, client_id, speaker, text, start_ms, end_ms), update (speaker, edited_by) on iv.lines to iv_app;
+grant insert (id, tenant_id, interview_id, client_id, speaker, text, start_ms, end_ms) on iv.lines to iv_app;
 grant insert (id, tenant_id, interview_id, account_id, skill_id, score, reason, submitted_at), update (score, reason, submitted_at) on iv.scores to iv_app;
 grant insert (id, tenant_id, interview_id, skill_id, standard_id, score, reason, line_ids, model) on iv.ai_scores to iv_app;
 grant insert (id, tenant_id, candidate_id, decided_by, decision, reason) on iv.decisions to iv_app;
@@ -707,7 +743,7 @@ create policy see on iv.assignments for select to iv_app
 create policy make on iv.assignments for insert to iv_app with check (tenant_id = iv.tenant() and iv.leads_candidate(candidate_id));
 create policy remove on iv.assignments for delete to iv_app using (tenant_id = iv.tenant() and iv.leads_candidate(candidate_id));
 
-create policy see on iv.notices for select to iv_app using (tenant_id = iv.tenant() and (iv.is_admin() or iv.can_hire()));
+create policy see on iv.notices for select to iv_app using (tenant_id = iv.tenant() and (iv.is_admin() or iv.leads_any()));
 create policy make on iv.notices for insert to iv_app with check (tenant_id = iv.tenant() and iv.is_admin());
 create policy change on iv.notices for update to iv_app using (tenant_id = iv.tenant() and iv.is_admin());
 create policy see on iv.invites for select to iv_app using (tenant_id = iv.tenant() and iv.leads_candidate(candidate_id));
@@ -726,8 +762,6 @@ create policy change on iv.interviews for update to iv_app
   with check (tenant_id = iv.tenant() and status = 'ended');
 create policy see on iv.lines for select to iv_app using (tenant_id = iv.tenant() and (iv.leads_interview(interview_id) or iv.assigned_interview(interview_id)));
 create policy make on iv.lines for insert to iv_app with check (tenant_id = iv.tenant() and iv.assigned_interview(interview_id));
-create policy change on iv.lines for update to iv_app
-  using (tenant_id = iv.tenant() and iv.assigned_interview(interview_id)) with check (tenant_id = iv.tenant() and edited_by = iv.me());
 
 create policy see on iv.scores for select to iv_app using (tenant_id = iv.tenant() and (
   (account_id = iv.me() and iv.assigned_interview(interview_id))

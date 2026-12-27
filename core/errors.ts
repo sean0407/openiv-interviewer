@@ -39,6 +39,9 @@ export const MESSAGES: Record<string, string> = {
   interview_used: "這場面試的編號已經用過，不能再用。請重新安排一場面試。",
   bad_item: "同意項目不正確，沒有撤回。請重新整理後再試。",
   temp_not_revoked: "資料庫更新沒有完成：請改用資料庫擁有者的身分重新執行。",
+  bad_speaker: "請選擇說話者：應徵者、面試官或不確定。",
+  manual_no_ai: "手動面試沒有逐字稿，不能用 AI 評分。請自己評分。",
+  "40P01": "剛好有人同時在改，這次沒有儲存。請再試一次。",
   append_only: "這類紀錄存了就不能修改或刪除。",
   audit_is_append_only: "操作紀錄、同意、決定與場次紀錄只能新增，不能修改或刪除。",
   rebind: "這個 Email 已綁定另一個 Google 帳號，請聯絡系統管理者。",
@@ -61,6 +64,7 @@ export function codeOf(error: unknown): string {
   if (error instanceof UserError) return error.code;
   if (typeof e?.message === "string" && Object.hasOwn(MESSAGES, e.message)) return e.message;
   if (e?.code === "42501") return "forbidden";
+  if (e?.code === "40P01") return "40P01"; // 兩個交易互相等待，資料庫取消了其中一個
   // 只記代碼：資料庫的錯誤內容可能帶到應徵者資料
   console.error("[db]", e?.code ?? (error as Error)?.name);
   return "unavailable";
