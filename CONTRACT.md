@@ -152,12 +152,13 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 
 `desk_open`（用裝置憑證進網站）、`desk_sign_out` 只給 App 自己的本機頁。網頁要登出就放連結 `tauri://localhost/sign-out`：App 攔下來，不換頁，直接走登出流程，網頁沒辦法跳過「還有字沒送出」那一問。Tauri 自帶的只開「聽事件」，不開送事件、檔案、shell、http。要加指令先改這張表與 `desktop/app/tests/shell.rs`。
 
-事件 `live` 和 `live_state` 同一個形狀：`{seq, interview, phase, problem, dropped, sending, waiting, downloading, speaking, lang, partial, lines, gone, others, others_ending, expiring, expired, unkept}`。
+事件 `live` 和 `live_state` 同一個形狀：`{seq, interview, phase, problem, dropped, sending, waiting, downloading, speaking, lang, partial, lines, gone, others, others_ending, expiring, expired, unkept, revoked}`。
 - 事件的 `lines` 只有新增或改過的句子，`gone` 是作廢的 `client_id`（換語言會重聽最後幾秒）。`seq` 每次加 1，跳號就重新叫 `live_state`。先聽事件再要狀態。
 - `lines` 是 `{client_id, speaker, text, start_ms, end_ms, saved}`；`phase` 是 `idle／starting／listening／stopping／ended`；`sending` 是 `ok／offline／signed_out`；`waiting` 是還沒存的句數。
 - `problem`：`no_permission`、`no_device`、`no_model`、`hearing_failed`、`missed`（停止時漏了一點）、`slept`、`lang_failed`、`no_consent`（`dropped` 是刪掉幾句）、`offline`（開始不了）、`signed_out`、`revoked`（這台被登出了）、`still_open`（停下來再查，發現還能記錄）、`no_interviews_left`，或伺服器代碼原樣（`other_device` 是另一台電腦正在收這一場；`taken_over` 是中途有另一台接手過，現在沒有人在收）。每一種都要說發生什麼、接下來怎麼做，已有的字留在畫面上。
 
-- 最後五個欄位是整台電腦的，不分哪一場，也不帶任何內容：`others` 是別的帳號或公司還沒送出的句數、`others_ending` 是別的帳號或公司還沒送出的「結束面試」場數；`expiring` 是 24 小時內會因為滿 7 天被刪的句數、`expired` 是已經因此刪掉的句數（下次開始收音或登出後歸零），這兩個每個帳號的都算；`unkept` 是 `true` 時，這台電腦存不了未送出的字。
+- `revoked` 是這台電腦被登出了，重新登入後才變回 `false`；按「結束面試」、看別場、`problem` 換成別的都不影響它。畫面用它分辨「被登出」和「登入過期」；舊版 App 沒有這個欄位，就照 `problem` 看。
+- 它前面的五個欄位是整台電腦的，不分哪一場，也不帶任何內容：`others` 是別的帳號或公司還沒送出的句數、`others_ending` 是別的帳號或公司還沒送出的「結束面試」場數；`expiring` 是 24 小時內會因為滿 7 天被刪的句數、`expired` 是已經因此刪掉的句數（下次開始收音或登出後歸零），這兩個每個帳號的都算；`unkept` 是 `true` 時，這台電腦存不了未送出的字。
 - `/interviews` 與面試頁在 App 裡用 region「這台電腦」說這些事，每一件各一句，都沒有就不顯示：
   - `others`、`others_ending`：「有另一個帳號或公司還沒送出的 N 句」「有另一個帳號或公司還沒送出的結束面試 N 場」（同一個人換公司、舊格式的檔案也算在這裡，所以不能只說「另一個帳號」），按鈕「請原本的人登入」（`desk_sign_in`）與「捨棄」（直接叫 `desk_discard`，網頁不再自己問一次）。不說是誰、哪一場、什麼內容。
   - `unkept`：「這台電腦目前存不了未送出的字，請保持連線」。

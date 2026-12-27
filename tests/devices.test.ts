@@ -303,7 +303,9 @@ test("套用 0013 之前就停用、停權的人，舊憑證也不能在恢復�
     await lite.tx((q) => script(q, join(root, "db/rollback/0013_devices.sql")));
     for (const [i, h] of [[0, "a"], [1, "b"]] as const) await sys("insert into iv.devices (tenant_id, account_id, token_hash, created_at, expires_at) values ($1, $2, $3, now() - interval '3 days', now() + interval '20 days')", [tenant, ids[i], h.repeat(64)]);
     await sys("update iv.memberships set active = false where account_id = $1", [ids[1]]);
+    const noted = async () => (await sys("select count(*)::int as n from iv.audit where action = 'devices.update'"))[0]!.n as number, before = await noted();
     await lite.tx((q) => script(q, join(root, "db/0013_devices.sql")));
+    assert.equal(await noted() - before, 1, "稽核只記作廢的那一張，補上最後使用時間不記");
     assert.deepEqual(await sys("select account_id, revoked_at is not null as revoked, system, seen_at = created_at as same from iv.devices order by token_hash"),
       [{ account_id: ids[0], revoked: false, system: "unknown", same: true }, { account_id: ids[1], revoked: true, system: "unknown", same: true }]);
   } finally { await lite.end(); }

@@ -5,6 +5,8 @@
 --   0011 有 memberships.ops_was_active：恢復時 active 變回 true，但這裡只作廢、不復原，要重新登入。
 set local role iv_owner;
 
+-- 稽核只記登入與作廢，不記每一次使用。先拿掉舊的，下面補時間才不會每張憑證多記一筆
+drop trigger log_change on iv.devices;
 -- 系統種類與最後使用時間；不存 IP、電腦名稱或版本。以前登入的不知道是哪一種，最後使用時間從登入時間算起
 alter table iv.devices add column system text not null default 'unknown' check (system in ('mac', 'windows', 'unknown')),
   add column seen_at timestamptz;
@@ -12,8 +14,6 @@ update iv.devices set seen_at = created_at;
 alter table iv.devices alter column seen_at set default now(), alter column seen_at set not null;
 grant insert (system) on iv.devices to iv_app;
 
--- 稽核只記登入與作廢，不記每一次使用
-drop trigger log_change on iv.devices;
 create trigger log_change after insert or delete on iv.devices for each row execute function iv.log_change();
 create trigger log_revoked after update on iv.devices for each row when (old.revoked_at is distinct from new.revoked_at) execute function iv.log_change();
 
