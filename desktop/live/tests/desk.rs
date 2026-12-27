@@ -2,7 +2,7 @@
 //! 這裡通過不代表真的麥克風、真的辨識沒問題；那些在 desktop/REAL-DEVICE.md。
 mod kit;
 use kit::{Dice, OTHER, ROOM, World, span};
-use opensaid_live::{Access, Ask, Event, Lang, Phase, Sending, Speaker, Why};
+use opensaid_live::{Access, Ask, Event, Lang, Phase, Refused, Sending, Speaker, Why};
 
 const ROOM_SPEAKER: interview_audio::Speaker = interview_audio::Speaker::Room;
 fn texts(n: usize) -> Vec<String> { (0..n).map(|i| format!("第 {i} 句")).collect() }
@@ -599,7 +599,7 @@ fn ending_an_interview_where_nobody_spoke() {
 
 #[test]
 fn when_the_server_will_not_take_any_more_it_stops_and_the_words_stay_on_screen() {
-    for code in ["not_live", "candidate_closed", "not_found", "interview_ended"] {
+    for code in ["not_live", "candidate_closed", "interview_ended"] {
         let mut w = World::live();
         for t in texts(8) { w.say(&t, 2.0); }
         w.server().refuse = Some(code.into());
@@ -611,6 +611,191 @@ fn when_the_server_will_not_take_any_more_it_stops_and_the_words_stay_on_screen(
         w.run(60.0);
         assert!(w.server().asks.len() - asks <= 2, "{code}：已經被拒絕還一直送");
     }
+}
+
+// ───── 伺服器說沒有這一場（404）：應徵者刪除了，或不再指派給我。再問一次才刪
+
+fn code(c: &str) -> Refused { Refused::Code(c.into()) }
+
+#[test]
+fn words_of_an_interview_that_is_gone_are_deleted_after_asking_twice() {
+    let mut w = World::live();
+    for t in texts(12) { w.say(&t, 2.0); }
+    let kept = w.stored().len();
+    assert!(kept > 0 && kept < 12, "要有存過的，也要有還沒送的");
+    // 收尾時才給的最後一句也算
+    w.mic().last_words = vec![interview_audio::Event::Final { speaker: interview_audio::Speaker::Room, text: "最後一句".into(), span: kit::span(24.0, 25.0) }];
+    let from = w.server().asks.len();
+    w.server().rooms.remove(ROOM);
+    w.until(20.0, "刪掉", |w| w.page.lines.is_empty());
+    assert_eq!((w.page.phase, w.problem(), w.page.dropped), (Phase::Idle, Some("not_found"), 13 - kept));
+    assert!(!w.mic().on);
+    let asked: Vec<Ask> = w.server().asks[from..].iter().map(|a| a.1.clone()).collect();
+    assert!(asked.len() >= 2 && matches!(asked.last(), Some(Ask::Look { .. })), "沒有再問一次就刪了：{asked:?}");
+    assert!(w.disk().bytes.is_none(), "電腦裡不能留");
+    assert_eq!((w.page.waiting, w.page.partial.as_str()), (0, ""));
+    let asks = w.server().asks.len();
+    w.run(120.0);
+    assert!(w.page.lines.is_empty() && w.server().asks.len() == asks, "已經沒有的還一直問");
+    w.page_is_true();
+    w.crash();
+    assert!(w.page.lines.is_empty());
+}
+
+#[test]
+fn one_404_alone_deletes_nothing() {
+    let mut w = World::live();
+    for t in texts(12) { w.say(&t, 2.0); }
+    w.server().once.push_back(code("not_found"));
+    w.run(60.0);
+    assert_eq!((w.shown(), w.page.dropped), (texts(12), 0));
+    w.all_once(&texts(12));
+}
+
+#[test]
+fn any_other_answer_to_the_second_question_keeps_the_words() {
+    // 第一次 404，之後一直是別的回答
+    let after: [(&str, fn(&mut kit::Server)); 4] = [
+        ("401", |s| s.signed_out = true), ("斷線或 5xx", |s| s.offline = true),
+        ("409 candidate_closed", |s| s.refuse = Some("candidate_closed".into())), ("409 not_live", |s| s.refuse = Some("not_live".into())),
+    ];
+    for (name, set) in after {
+        let mut w = World::live();
+        for t in texts(12) { w.say(&t, 2.0); }
+        let left = 12 - w.stored().len();
+        // 斷線時假伺服器不會用到 once，所以先等第一次 404 回來
+        let from = w.server().asks.len();
+        w.server().once.push_back(code("not_found"));
+        w.until(10.0, "第一次 404", |w| w.server().once.is_empty());
+        set(&mut w.server());
+        w.run(90.0);
+        assert!(w.server().asks.len() > from + 1, "{name}：沒有再問");
+        assert_eq!((w.shown(), w.page.dropped), (texts(12), 0), "{name}：字不見了");
+        assert!(w.page.waiting > 0 && w.page.waiting <= left && w.disk().bytes.is_some(), "{name}：還沒送的要留在電腦裡");
+        if name.starts_with("409") { continue; }
+        { let mut s = w.server(); s.signed_out = false; s.offline = false; }
+        w.desk.signed_in();
+        w.run(60.0);
+        w.all_once(&texts(12));
+    }
+}
+
+#[test]
+fn the_second_question_may_find_it_withdrawn_or_ended() {
+    for withdrawn in [true, false] {
+        let mut w = World::live();
+        for t in texts(12) { w.say(&t, 2.0); }
+        w.server().once.push_back(code("not_found"));
+        w.until(10.0, "第一次 404", |w| w.server().once.is_empty());
+        // 問第二次之前，公司那邊撤回了，或別人結束了
+        { let mut s = w.server(); let r = s.room(ROOM); r.no_consent = withdrawn; if !withdrawn { r.status = "ended".into(); } }
+        let kept = w.stored_texts();
+        assert!(!kept.is_empty() && kept.len() < 12);
+        let saves = w.count(|a| matches!(a, Ask::Save { .. }));
+        w.run(60.0);
+        assert!(!w.mic().on);
+        assert_eq!((w.count(|a| matches!(a, Ask::Save { .. })), w.stored_texts()), (saves, kept.clone()), "之後不能再送");
+        if withdrawn {
+            // 和收音中撤回一樣：沒存的刪掉並說幾句，存過的還看得到
+            assert_eq!((w.problem(), w.page.dropped, w.shown()), (Some("no_consent"), 12 - kept.len(), kept));
+            assert!(w.disk().bytes.is_none(), "撤回後電腦裡不能留");
+        } else {
+            // 結束不是刪除的理由：字都留著，標還沒存
+            assert_eq!((w.problem(), w.page.dropped, w.shown(), w.page.waiting), (Some("interview_ended"), 0, texts(12), 12 - kept.len()));
+            assert!(w.disk().bytes.is_some());
+        }
+        let asks = w.server().asks.len();
+        w.run(60.0);
+        assert_eq!(w.server().asks.len(), asks, "已經知道了還一直問");
+        w.page_is_true();
+    }
+}
+
+#[test]
+fn no_error_but_404_ever_deletes() {
+    // 從頭到尾都沒有 404：401、409、斷線輪流來
+    let mut w = World::live();
+    for t in texts(12) { w.say(&t, 2.0); }
+    for r in [Refused::SignedOut, Refused::Offline, code("not_live"), Refused::Offline, code("candidate_closed"), Refused::SignedOut] { w.server().once.push_back(r); }
+    for _ in 0..6 { w.desk.signed_in(); w.run(20.0); assert_eq!((w.shown(), w.page.dropped), (texts(12), 0)); }
+}
+
+#[test]
+fn another_interviews_words_are_not_touched() {
+    // 這一場有三句公司暫時不收，留在電腦裡
+    let mut w = World::live();
+    w.server().bad_text = Some("句".into());
+    for t in texts(3) { w.say(&t, 2.0); }
+    w.desk.stop();
+    w.run(30.0);
+    assert_eq!(w.desk.unsent(), 3);
+    // 另一場說到一半不在了
+    w.desk.start(OTHER, None, Lang::ZhTw);
+    w.run(2.0);
+    w.say("另一場的話", 2.0);
+    w.server().rooms.remove(OTHER);
+    w.until(30.0, "刪掉", |w| w.page.dropped > 0);
+    assert_eq!((w.problem(), w.page.dropped, w.page.lines.len(), w.desk.unsent()), (Some("not_found"), 1, 0, 3));
+    w.server().bad_text = None;
+    w.crash();
+    w.run(30.0);
+    w.all_once(&texts(3));
+}
+
+#[test]
+fn asked_again_from_the_beginning_after_a_crash() {
+    let mut w = World::live();
+    w.server().offline = true;
+    for t in texts(4) { w.say(&t, 2.0); }
+    w.run(2.0);
+    w.crash();
+    assert_eq!(w.shown(), texts(4));
+    { let mut s = w.server(); s.offline = false; s.rooms.remove(ROOM); }
+    let from = w.server().asks.len();
+    w.until(60.0, "刪掉", |w| w.page.lines.is_empty());
+    assert!(w.server().asks.len() - from >= 2);
+    assert_eq!((w.problem(), w.page.dropped, w.disk().bytes.is_none()), (Some("not_found"), 4, true));
+}
+
+// ───── 登出這台電腦
+
+#[test]
+fn forgetting_leaves_nothing_behind_for_the_next_person() {
+    let mut w = World::live();
+    w.server().offline = true;
+    for t in texts(3) { w.say(&t, 2.0); }
+    w.run(2.0);
+    assert_eq!(w.desk.unsent(), 3);
+    w.mic().last_words = vec![interview_audio::Event::Final { speaker: interview_audio::Speaker::Room, text: "登出後才收尾的一句".into(), span: kit::span(7.0, 8.0) }];
+    w.desk.forget();
+    w.run(5.0);
+    w.server().offline = false;
+    let asks = w.server().asks.len();
+    w.run(60.0);
+    assert!(!w.mic().on);
+    assert_eq!((w.desk.unsent(), w.page.interview.clone(), w.page.phase, w.problem(), w.disk().bytes.is_none()), (0, None, Phase::Idle, None, true));
+    assert!(w.page.lines.is_empty() && w.page.partial.is_empty());
+    let after = w.server().asks.len();
+    let stored = w.stored().len();
+    assert_eq!((after, stored), (asks, 0), "登出之後還在送");
+    w.page_is_true();
+    // 下一個人登入照樣能用
+    w.desk.signed_in();
+    w.desk.start(OTHER, None, Lang::ZhTw);
+    w.run(2.0);
+    assert_eq!((w.page.phase, w.page.lines.len()), (Phase::Listening, 0));
+}
+
+#[test]
+fn unsent_counts_every_interview() {
+    let mut w = World::live();
+    w.server().offline = true;
+    for t in texts(2) { w.say(&t, 1.0); }
+    w.desk.stop();
+    w.run(2.0);
+    w.server().offline = false;
+    assert_eq!(w.desk.unsent(), 2);
+    w.until(60.0, "都存好", |w| w.desk.unsent() == 0);
 }
 
 // ───── 30 分鐘

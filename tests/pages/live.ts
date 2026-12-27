@@ -17,7 +17,7 @@ import { fixtures } from "../candidates-kit.ts";
 import { openJob } from "./candidates.ts";
 
 /** 假的 App：記下每個指令，測試用 push 送通知。 */
-const BRIDGE = `(() => {
+export const BRIDGE = `(() => {
   const heard = [], calls = [];
   const app = window.app = {
     calls, access: "granted", mics: [{ id: "built-in", name: "MacBook 麥克風", is_default: true }, { id: "usb", name: "會議室的一支名字非常非常長的 USB 桌上型全指向麥克風 Conference 3000", is_default: false }],
@@ -242,6 +242,17 @@ export default async function live(t: Pages) {
     await push(page, { sending: "signed_out" });
     await button(page, /登入/).first().waitFor();
     await button(page, "停止收音").waitFor();
+    await page.close();
+  });
+
+  await step("7b 這一場已經不在了：說清楚刪了幾句，刪掉的字從畫面拿掉", async () => {
+    const { id } = await meet("不在了測試"), page = await open(id), lines = [say("留不住的第一句", 0), say("留不住的第二句", 1000)];
+    await push(page, { interview: id, phase: "listening", lines });
+    await log(page).getByText("留不住的第二句").waitFor();
+    await push(page, { phase: "idle", problem: "not_found", dropped: 12, gone: lines.map((l) => l.client_id) });
+    await page.getByRole("alert").getByText("這一場的資料已經不在了，這台電腦上沒送出的 12 句也刪了").waitFor();
+    assert.equal(await log(page).getByText("留不住的").count(), 0);
+    await t.look(page, "interview-gone");
     await page.close();
   });
 

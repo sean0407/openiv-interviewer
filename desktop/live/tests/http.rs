@@ -153,6 +153,25 @@ fn without_a_token_nothing_is_sent_and_odd_ids_neither() {
 }
 
 #[test]
+fn revoking_says_whether_the_server_really_did() {
+    let empty = |s: &str| format!("HTTP/1.1 {s}\r\nConnection: close\r\n\r\n");
+    let code = |c: &str| format!(r#"{{"error":{{"code":"{c}","message":"x"}}}}"#);
+    for (reply, done) in [
+        (empty("204 No Content"), true), (json("401 Unauthorized", &code("signed_out")), true),
+        // 以下都不算作廢，App 要說「最晚 30 天到期」
+        (json("503 Service Unavailable", &code("unavailable")), false), (json("500 Internal Server Error", "<html>"), false),
+        (json("401 Unauthorized", "<html>公司的代理伺服器</html>"), false), (json("200 OK", "<html>旅館的登入頁</html>"), false), (json("404 Not Found", "<html>"), false),
+    ] {
+        let (base, log) = site(reply.clone(), Duration::ZERO);
+        assert_eq!(Http::new(&base, Some(TOKEN.into())).revoke().is_ok(), done, "{reply}");
+        let got = log.lock().unwrap().clone();
+        assert_eq!((got.len(), got[0].first.as_str(), got[0].header("authorization"), got[0].header("cookie")), (1, "DELETE /api/desk/session HTTP/1.1", Some(format!("Bearer {TOKEN}").as_str()), None));
+    }
+    let gone = { let l = TcpListener::bind("127.0.0.1:0").unwrap(); format!("http://{}", l.local_addr().unwrap()) };
+    assert!(Http::new(&gone, Some(TOKEN.into())).revoke().is_err());
+}
+
+#[test]
 fn signing_in_and_the_page_session() {
     let (base, log) = site(json("200 OK", r#"{"token":"secret-new-token","expires_at":"2027-01-01T00:00:00.000Z"}"#), Duration::ZERO);
     let net = Http::new(&base, None);

@@ -26,7 +26,9 @@ async function call(method: string, path: string, { token, body, raw, headers }:
   const request = new Request(`https://opensaid.example.com/api/desk${path}`, { method, ...(text !== undefined && { body: text }), headers: { ...(text !== undefined && { "content-type": "application/json" }), ...(token && { authorization: `Bearer ${token}` }), ...headers } });
   const res = await handler(request, { params: Promise.resolve({ id: m[1], line: folder.endsWith("[line]") ? m[2] : undefined }) });
   assert.match(res.headers.get("cache-control") ?? "", /no-store/, `${method} ${path} 不能被快取`);
-  return { status: res.status, json: await res.json(), headers: res.headers };
+  // 204 沒有內容
+  const said = await res.text();
+  return { status: res.status, json: said ? JSON.parse(said) : null, headers: res.headers };
 }
 async function no(p: ReturnType<typeof call>, status: number, code: string) {
   const r = await p;
@@ -265,6 +267,44 @@ test("網頁登入：憑證換成 12 小時內的 cookie，身分與公司相同
   try { assert.match((await call("POST", "/session", { token, body: {} })).headers.get("set-cookie")!, /;\s*secure/i); } finally { for (const k of ["NODE_ENV", "DATABASE_URL"]) delete (process.env as Record<string, string | undefined>)[k]; }
 });
 
+test("登出這台電腦：只作廢帶來的這一張，之後什麼都叫不動；再叫一次是 401", async () => {
+  const { token, id } = await started(), mine = await device(c.iv), theirs = await device(other.iv);
+  const revoked = async (t: string) => (await c.sys("select revoked_at from iv.devices where token_hash = $1", [sha(t)]))[0]!.revoked_at as Date | null;
+  const out = (t: string | null, headers?: Record<string, string>) => call("DELETE", "/session", { token: t, headers });
+  const web = (await call("POST", "/session", { token, body: {} })).headers.get("set-cookie")!.split(";")[0]!;
+  // 沒帶憑證、只帶 cookie（別的網站借得到）都不行，也不會作廢誰的
+  for (const p of [out(null), out(null, { cookie: web }), out("not-a-token"), out(null, { authorization: `Basic ${token}` })]) await no(p, 401, "signed_out");
+  assert.equal(await revoked(token), null);
+  const r = await out(token);
+  assert.deepEqual([r.status, r.json, r.headers.get("set-cookie")], [204, null, null]);
+  const when = await revoked(token);
+  assert.ok(when);
+  const l = line("登出之後的一句");
+  for (const p of [call("POST", "/session", { token, body: {} }), call("GET", "/interviews", { token }), call("GET", at(id), { token }), call("POST", at(id, "/lines"), { token, body: { lines: [l] } }), out(token)]) await no(p, 401, "signed_out");
+  assert.equal((await c.sys("select 1 from iv.lines where client_id = $1", [l.client_id])).length, 0);
+  assert.deepEqual(await revoked(token), when, "作廢的時間不能被改掉");
+  // 同一個人的另一台電腦、別人的都不受影響
+  assert.deepEqual([await revoked(mine), await revoked(theirs)], [null, null]);
+  await yes(call("GET", "/interviews", { token: mine }));
+  await yes(call("GET", "/interviews", { token: theirs }));
+  // 換一台登入接著送：同一句還是收得進去
+  await yes(call("POST", at(id, "/lines"), { token: mine, body: { lines: [l] } }));
+});
+
+test("登出這台電腦：同時叫兩次只有一次 204；過期的、停用的人都是 401", async () => {
+  for (let i = 0; i < 5; i++) {
+    const token = await device(c.iv), both = await Promise.all([1, 2].map(() => call("DELETE", "/session", { token })));
+    assert.deepEqual(both.map((r) => r.status).sort(), [204, 401]);
+    assert.equal(both.find((r) => r.status === 401)!.json.error.code, "signed_out");
+  }
+  const old = await device(c.iv);
+  await c.sys("update iv.devices set created_at = now() - interval '31 days', expires_at = now() - interval '1 day' where token_hash = $1", [sha(old)]);
+  await no(call("DELETE", "/session", { token: old }), 401, "signed_out");
+  const y = await company(on, 1), gone = await device(y.iv);
+  await y.sys("update iv.memberships set active = false where account_id = $1", [y.iv.me]);
+  await no(call("DELETE", "/session", { token: gone }), 401, "signed_out");
+});
+
 test("資料庫暫時不行是 503，App 才會留著再送；紀錄裡沒有內容與憑證", async () => {
   const { token, id } = await started(), was = kept.ivDb, log = console.error, said: string[] = [];
   console.error = (...a: unknown[]) => { said.push(a.map((x) => (x instanceof Error ? `${x.stack}` : typeof x === "string" ? x : JSON.stringify(x))).join(" ")); };
@@ -272,6 +312,8 @@ test("資料庫暫時不行是 503，App 才會留著再送；紀錄裡沒有內
     for (const [e, code] of [[Object.assign(new Error("deadlock 祕密的一句"), { code: "40P01" }), "40P01"], [Object.assign(new Error("connection 祕密的一句"), { code: "08006" }), "unavailable"]] as const) {
       kept.ivDb = Promise.resolve({ tx: async () => { throw e; }, end: async () => {} });
       await no(call("POST", at(id, "/lines"), { token, body: { lines: [line("祕密的一句")] } }), 503, code);
+      // 登出時也一樣：說成 401 的話，App 會以為已經作廢
+      await no(call("DELETE", "/session", { token }), 503, code);
     }
   } finally {
     kept.ivDb = was;

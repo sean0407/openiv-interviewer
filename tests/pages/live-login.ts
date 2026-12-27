@@ -190,5 +190,53 @@ export default async function liveLogin(t: Pages) {
     }
     await page.context().close();
   });
+
+  await step("App 的本機頁：收音時每一種樣子都看得到「正在收音」與「停止收音」；登出前先問、登出後說清楚", async () => {
+    const page = await visitor(), ui = join(import.meta.dirname, "../../desktop/app/ui"), home = "https://app.example.com/index.html";
+    await page.route("https://app.example.com/**", (r) => {
+      const name = new URL(r.request().url()).pathname.slice(1);
+      return r.fulfill({ contentType: name.endsWith(".js") ? "text/javascript" : name.endsWith(".css") ? "text/css" : "text/html; charset=utf-8", body: readFileSync(join(ui, name), "utf8") });
+    });
+    await page.addInitScript(`window.asked = []; window.__TAURI__ = { core: { invoke: async (name, args) => { asked.push([name, args]); if (name === "desk_open") throw location.hash === "#off" ? "offline" : "signed_out"; return null; } } };`);
+    const stop = page.getByText("停止收音", { exact: true }), on = page.getByText("正在收音", { exact: true });
+    const states = { wait: `?wait=${CODE.replace(" ", "")}`, failed: "?failed", "signed-out": "", offline: "#off", leaving: "?leaving", unsent: "?unsent=12" };
+    for (const [name, at] of Object.entries(states)) {
+      await page.goto("about:blank");
+      await page.goto(home + at);
+      assert.equal(await stop.isVisible(), false, `${name}：沒有收音`);
+      // App 在每一頁載好後、收音開始與停止時都會叫 listening
+      await page.evaluate("listening(true)");
+      for (const [width, height] of [[320, 560], [375, 667]] as const) {
+        await page.setViewportSize({ width, height });
+        for (const e of [on, stop]) {
+          const box = (await e.boundingBox())!;
+          assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= height, `${name} ${width}：不在畫面裡`);
+        }
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${name} ${width}：可以橫向捲動`);
+        await page.screenshot({ path: `shots/app-${name}-${width}.png` });
+      }
+      // App 攔下這個網址就停止（src/lib.rs 的 STOP）
+      assert.equal(await stop.evaluate((e) => (e.closest("a") as HTMLAnchorElement).href), "https://app.example.com/stop");
+      await page.evaluate("listening(false)");
+      assert.equal(await stop.isVisible() || await on.isVisible(), false);
+    }
+    const asked = () => page.evaluate(() => (window as unknown as { asked: unknown[] }).asked);
+    await page.goto(`${home}?unsent=12`);
+    assert.match(await words(page), /12 句/);
+    assert.deepEqual(await asked(), [], "還沒回答");
+    await page.getByRole("button", { name: "還是要登出" }).click();
+    assert.deepEqual(await asked(), [["desk_sign_out", { anyway: true }]]);
+    await page.goto(`${home}?unsent=12`);
+    await page.getByRole("button", { name: "取消" }).click();
+    assert.doesNotMatch(JSON.stringify(await asked()), /sign_out/);
+    for (const [at, has] of [["?out", null], ["?out=token", /30 天/], ["?out=cookie", /12 小時/], ["?out=both", /30 天.*12 小時/s]] as const) {
+      await page.goto(home + at);
+      const s = await words(page);
+      assert.match(s, /已經登出/);
+      if (has) assert.match(s, has); else assert.doesNotMatch(s, /天|小時/);
+      assert.doesNotMatch(JSON.stringify(await asked()), /desk_open/, "剛登出就又想進網站");
+    }
+    await page.context().close();
+  });
   assert.deepEqual(failed, []);
 }

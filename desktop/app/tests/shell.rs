@@ -1,4 +1,5 @@
 //! 桌面外殼的安全：用 Tauri 自己的權限檢查（假的視窗，不會跳出來），看網頁叫得動哪些指令、哪些網址算自己人。
+mod kit;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -9,6 +10,8 @@ use serde_json::{Value, json};
 use tauri::test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder};
 use tauri::webview::InvokeRequest;
 use tauri::{Listener, Manager, Url};
+
+use kit::{busy, site_that};
 
 const HOME: &str = "https://opensaid.example.com";
 /// 沒有麥克風權限、沒有網路、什麼都不存的電腦
@@ -99,6 +102,49 @@ fn the_page_gets_the_state_and_hears_what_changes() {
     for (cmd, args) in [("live_speaking", json!({ "speaker": "candidate" })), ("live_lang", json!({ "lang": "en-US" })), ("live_fix", json!({ "clientId": id, "speaker": "unknown" })), ("live_stop", json!({}))] { call(&app, cmd, &home, args).unwrap_or_else(|e| panic!("{cmd}：{e}")); }
     // 亂填的參數要拒絕，不能當掉
     for (cmd, args) in [("live_start", json!({ "interview": "../x", "mic": null, "lang": "zh-TW" })), ("live_start", json!({ "interview": id, "mic": null, "lang": "fr" })), ("live_speaking", json!({ "speaker": "boss" }))] { assert!(call(&app, cmd, &home, args.clone()).is_err(), "{cmd} {args}"); }
+}
+
+// ───── 登出這台電腦
+
+fn shown(app: &tauri::App<MockRuntime>) -> String { app.get_webview_window("main").unwrap().url().unwrap().query().unwrap_or("").into() }
+const DELETE: &str = "DELETE /api/desk/session HTTP/1.1 Bearer old-token";
+
+#[test]
+fn signing_out_asks_before_deleting_words_that_were_not_sent() {
+    let (base, log) = site_that(Some("204 No Content"));
+    let (app, b) = busy(&base, false);
+    call(&app, "desk_sign_out", "tauri://localhost/", json!({})).unwrap();
+    assert_eq!(shown(&app), "unsent=1", "要先問");
+    assert!(b.key.lock().unwrap().is_some() && b.disk.lock().unwrap().is_some(), "還沒回答就刪了");
+    assert!(log.lock().unwrap().is_empty(), "還沒回答就作廢了");
+    call(&app, "desk_sign_out", "tauri://localhost/", json!({ "anyway": true })).unwrap();
+    assert_eq!((shown(&app).as_str(), log.lock().unwrap().clone()), ("out", vec![DELETE.to_string()]));
+    assert!(b.key.lock().unwrap().is_none() && b.disk.lock().unwrap().is_none());
+    let s = call(&app, "live_state", &format!("{HOME}/interviews"), json!({})).unwrap();
+    assert_eq!((&s["interview"], &s["phase"], &s["lines"]), (&json!(null), &json!("idle"), &json!([])));
+    // 忘了憑證：再登出一次不會再拿舊的去叫
+    call(&app, "desk_sign_out", "tauri://localhost/", json!({})).unwrap();
+    assert_eq!(log.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn signing_out_sends_the_last_words_first_and_then_needs_no_question() {
+    let (base, log) = site_that(Some("204 No Content"));
+    let (app, b) = busy(&base, true);
+    call(&app, "desk_sign_out", "tauri://localhost/", json!({})).unwrap();
+    assert_eq!((shown(&app).as_str(), log.lock().unwrap().len()), ("out", 1));
+    assert!(b.key.lock().unwrap().is_none() && b.disk.lock().unwrap().is_none());
+}
+
+#[test]
+fn signing_out_clears_this_computer_whatever_the_server_says() {
+    for (status, says) in [(None, "out=token"), (Some("503 Service Unavailable"), "out=token"), (Some("401 Unauthorized"), "out")] {
+        let (base, _) = site_that(status);
+        let (app, b) = busy(&base, true);
+        call(&app, "desk_sign_out", "tauri://localhost/", json!({})).unwrap();
+        assert_eq!(shown(&app), says, "{status:?}");
+        assert!(b.key.lock().unwrap().is_none() && b.disk.lock().unwrap().is_none(), "{status:?}：這台電腦還留著");
+    }
 }
 
 #[test]

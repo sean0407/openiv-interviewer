@@ -59,6 +59,8 @@ pub struct Server {
     /// 回覆要等幾秒
     pub slow: f64,
     pub no_interviews_left: bool,
+    /// 接下來幾次先照這裡回，用完才照規則
+    pub once: VecDeque<Refused>,
     /// 任何動作都回這個代碼
     pub refuse: Option<String>,
     /// 這幾個字的句子內容不合規定
@@ -130,6 +132,7 @@ impl Server {
     pub fn room(&mut self, id: &str) -> &mut Room { self.rooms.get_mut(id).expect("這一場不存在") }
     fn answer(&mut self, ask: &Ask, now: SystemTime) -> Result<Reply, Refused> {
         let no = |c: &str| Err(Refused::Code(c.into()));
+        if let Some(r) = self.once.pop_front() { return Err(r); }
         if self.signed_out { return Err(Refused::SignedOut); }
         if let Some(c) = &self.refuse { return no(c); }
         let (bad, terms, none_left) = (self.bad_text.clone(), self.terms.clone(), self.no_interviews_left);

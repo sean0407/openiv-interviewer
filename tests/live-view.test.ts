@@ -64,5 +64,7 @@ test("每一種狀況都說發生什麼、接下來怎麼做；不露出代碼",
   // 刪掉了幾句要老實說
   assert.match(say("no_consent", 3).what, /3 句/);
   assert.doesNotMatch(say("no_consent", 0).what, /0 句/);
+  assert.match(say("not_found", 4).what, /這一場的資料已經不在了，這台電腦上沒送出的 4 句也刪了/);
+  assert.doesNotMatch(say("not_found", 0).what, /0 句|刪了/);
   assert.notEqual(say("signed_out").what, MESSAGES.signed_out, "句子都還在 App 裡，不能叫人先複製");
 });
