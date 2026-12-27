@@ -48,13 +48,14 @@ function checked(v: unknown): Line {
   if (typeof client_id !== "string" || !UUID.test(client_id) || !SPEAKERS.includes(speaker) || typeof text !== "string") throw new UserError("refused");
   if (!Number.isInteger(start_ms) || !Number.isInteger(end_ms) || start_ms! < 0 || end_ms! < start_ms! || end_ms! >= 2 ** 31) throw new UserError("refused");
   const words = text.replaceAll("\0", "").replace(/\p{Surrogate}/gu, "\ufffd");
-  if ([...words].length > 10_000) throw new UserError("refused");
+  // 一個字最多兩個單位：明顯過長的先擋，不展開；\0 已經去掉，不會誤擋
+  if (words.length > 20_000 || [...words].length > 10_000) throw new UserError("refused");
   return { client_id, speaker: speaker!, text: words, start_ms: start_ms!, end_ms: end_ms! };
 }
 
 /**
  * 寫逐字稿，一次最多 MAX_LINES 句，全部成功或全部不寫。第一句存進去時資料庫扣 1 場。
- * 回傳不用再送的 client_id，順序和送來的一樣、不重複：這次存的、以前存過的（內容不會被改），以及只有空白的句子（不存，也不會因此扣場）。
+ * 回傳不用再送的 client_id，順序和送來的一樣、不重複：這次存的、以前存過的（內容不會被改），以及只有空白或看不見的字元的句子（不存，也不會因此扣場）。
  * 文字裡資料庫存不了的 \0 去掉再存。內容不合規定丟 refused；沒有權限丟 forbidden；另外會丟 not_live、no_consent、candidate_closed。
  */
 export async function saveLines(q: Query, who: Staff, interviewId: unknown, lines: Line[]): Promise<string[]> {
@@ -65,7 +66,8 @@ export async function saveLines(q: Query, who: Staff, interviewId: unknown, line
   for (const l of Array.from(lines, checked)) {
     const key = l.client_id.toLowerCase();
     if (!ids.has(key)) ids.set(key, l.client_id);
-    if (l.text.trim() && !fresh.has(key)) fresh.set(key, l);
+    // 只有空白或看不見的字元（例如零寬空格）就不存；句子裡夾著的照原樣留
+    if (/[^\s\p{C}]/u.test(l.text) && !fresh.has(key)) fresh.set(key, l);
   }
   if (fresh.size) {
     // 存過的由資料庫略過（check_line），其他不能存的一律出錯，所以沒丟錯就是全部都不用再送
