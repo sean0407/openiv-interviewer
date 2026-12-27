@@ -216,7 +216,7 @@ test("an interviewer sees only the jobs they are on, and changes nothing", async
   await fails("forbidden", run(a("iv"), (q) => h.unassign(q, jobA, A.lead)));
   await fails("forbidden", run(a("iv"), (q) => edit(q, A.iv, true, true, true)));
   assert.deepEqual((await run(a("iv"), h.people)).map((p) => p.name), ["面試官"]);
-  assert.deepEqual(await run(a("iv"), (q) => q("select * from iv.audit")), []);
+  assert.deepEqual(await run(a("iv"), (q) => q("select actor, action, target, detail, at from iv.audit")), []);
 });
 
 test("one lead doesn't see or change another's job", async () => {
