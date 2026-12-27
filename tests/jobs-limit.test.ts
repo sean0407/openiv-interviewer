@@ -4,7 +4,7 @@ import { after, before, test } from "node:test";
 import { fakeAi, type Ai } from "../core/ai.ts";
 import { localDb, type Db } from "../core/db.ts";
 import { generate, type Staff } from "../core/standards.ts";
-import { good, kit, refuses, reply, skills } from "./jobs-kit.ts";
+import { drafted, kit, refuses, reply, skills } from "./jobs-kit.ts";
 
 let on: Db;
 const k = kit(() => on);
@@ -23,7 +23,7 @@ const model = (answer: () => unknown, cost: number) => {
   const m: { sent: number; ai: Ai } = { sent: 0, ai: fakeAi(() => { m.sent += 1; return answer(); }, { db: on, cost }) };
   return m;
 };
-const ask = async (who: Staff, jobId: string, ai: Ai) => generate({ who, jobId, rev: (await k.board(who, jobId)).rev, ai, on });
+const ask = (who: Staff, jobId: string, ai: Ai) => generate({ who, jobId, ai, on });
 
 test("到達上限：沒有送出、不記費用、說明原因；接著同一個職缺可以手動做完並定案", async () => {
   for (const [limit, used] of [[100, 100], [100, 250], [0, 0]] as const) {
@@ -36,7 +36,7 @@ test("到達上限：沒有送出、不記費用、說明原因；接著同一�
     }
     assert.equal(m.sent, 0, "到達上限還是送出了");
     assert.deepEqual(await spent(c.tenant), []);
-    assert.deepEqual((await k.stored(job)).flatMap((s) => s.skills), []);
+    assert.deepEqual(await k.stored(job), []);
 
     await k.put(c.lead, job, skills(4, "手動"));
     await k.settle(c.lead, job);
@@ -55,12 +55,12 @@ test("到達上限：已經手動輸入的草稿不會不見", async () => {
 test("還沒到上限可以用，費用記到這家公司；用到上限後，同公司別的職缺也停，別家不受影響", async () => {
   const c = await company(100, 60), other = await company(100, 0);
   const first = await k.job(c.lead), second = await k.job(c.lead2), theirs = await k.job(other.lead), m = model(() => reply(), 40);
-  good(await ask(c.lead, first, m.ai));
+  drafted(await ask(c.lead, first, m.ai));
   assert.deepEqual(await spent(c.tenant), [40]);
   const r = await ask(c.lead2, second, m.ai);
   assert.ok(!r.ok && r.why === "limit");
   assert.equal(m.sent, 1);
-  good(await ask(other.lead, theirs, m.ai));
+  drafted(await ask(other.lead, theirs, m.ai));
   assert.equal(m.sent, 2);
 });
 
@@ -77,8 +77,8 @@ test("第一次回覆不合格又剛好用完：不再送第二次，草稿不�
 test("沒有權限的人看不出公司到上限了沒", async () => {
   const full = await company(100, 100), free = await company(100, 0);
   for (const c of [full, free]) {
-    const job = await k.job(c.lead), { rev } = await k.board(c.lead, job), m = model(() => reply(), 1);
-    await refuses(generate({ who: c.lead2, jobId: job, rev, ai: m.ai, on }), ["forbidden", "not_found"]);
+    const job = await k.job(c.lead), m = model(() => reply(), 1);
+    await refuses(ask(c.lead2, job, m.ai), ["forbidden", "not_found"]);
     assert.equal(m.sent, 0);
   }
 });

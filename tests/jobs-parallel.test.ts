@@ -13,7 +13,7 @@ import { fakeAi } from "../core/ai.ts";
 import { as, type Db, type Query, type Row } from "../core/db.ts";
 import { codeOf } from "../core/errors.ts";
 import * as s from "../core/standards.ts";
-import { kit, reply, skills } from "./jobs-kit.ts";
+import { drafted, kit, reply, skills } from "./jobs-kit.ts";
 
 let dir: string, port: number, server: EmbeddedPostgres;
 let root: postgres.Sql, ownerSql: postgres.Sql, appSql: postgres.Sql, owner: Db, app: Db;
@@ -108,12 +108,14 @@ test("同時開新版本：只多一版", T, async () => {
   assert.deepEqual(await k.stored(job), [{ version: 1, status: "final", skills: skills() }, { version: 2, status: "draft", skills: skills() }]);
 });
 
-test("同時按好幾次產生：只有一份完整的草稿", T, async () => {
+test("好幾個人各自拿到 AI 草稿、同時存：只有一份完整的草稿", T, async () => {
   const c = await k.company(), job = await k.job(c.lead), { rev } = await k.board(c.lead, job);
   let i = 0;
-  const ai = fakeAi(async () => { const mine = ++i; await sleep(60); return reply(4, `第${mine}次`); }, { db: app });
-  const got = await Promise.allSettled([1, 2, 3, 4].map(() => s.generate({ who: c.lead, jobId: job, rev, ai, on: app })));
-  assert.ok(got.some((r) => r.status === "fulfilled" && r.value.ok));
+  const ai = fakeAi(async () => { const mine = ++i; await sleep(30); return reply(4, `第${mine}次`); }, { db: app });
+  const made = await Promise.all([1, 2, 3, 4].map(() => s.generate({ who: c.lead, jobId: job, ai, on: app })));
+  assert.deepEqual(await k.stored(job), []);
+  const got = await Promise.allSettled(made.map((m) => k.save(c.lead, job, rev, drafted(m))));
+  assert.equal(got.filter((r) => r.status === "fulfilled" && r.value.ok).length, 1);
   for (const r of got) if (r.status === "rejected") assert.equal(codeOf(r.reason), "changed");
   const all = await k.stored(job);
   assert.equal(all.length, 1);

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { as, type Db, type Row } from "../core/db.ts";
 import { codeOf } from "../core/errors.ts";
 import * as h from "../core/hiring.ts";
-import type { Board, Reply, Skill, Staff } from "../core/standards.ts";
+import type { Board, Made, Reply, Skill, Staff } from "../core/standards.ts";
 import * as s from "../core/standards.ts";
 import { openCompany } from "../core/tenants.ts";
 
@@ -56,12 +56,20 @@ export function kit(on: () => Db, app = on) {
          order by k.position, k.id) filter (where k.id is not null), '[]') as skills
          from iv.standards s left join iv.skills k on k.standard_id = s.id where s.job_id = $1 group by s.id order by s.version`, [jobId]
     )) as { version: number; status: string; skills: Skill[] }[];
-  return { sys, run, company, job, board, save, finalize, openVersion, put, settle, stored };
+  /** 標準、能力、職缺與稽核現在的樣子；用來確認什麼都沒寫。AI 用量由 core/ai.ts 記，不算在內 */
+  const snapshot = async () => (await sys(`select md5(concat_ws('#',
+    (select string_agg(t::text, '|' order by t.id) from iv.standards t), (select string_agg(t::text, '|' order by t.id) from iv.skills t),
+    (select string_agg(t::text, '|' order by t.id) from iv.jobs t), (select string_agg(t::text, '|' order by t.id) from iv.audit t where t.action not like 'ai_usage%'))) as d`))[0]!.d as string;
+  return { snapshot, sys, run, company, job, board, save, finalize, openVersion, put, settle, stored };
 }
 
 export function good(r: { ok: boolean; board?: Board; message?: string }): Board {
   assert.ok(r.ok && r.board, `應該成功：${r.message}`);
   return r.board;
+}
+export function drafted(r: Made): Skill[] {
+  assert.ok(r.ok, `應該有草稿：${r.ok || `${r.why} ${r.message}`}`);
+  return r.skills;
 }
 /** 要用這幾種代碼之一拒絕；unavailable（沒預料到的錯誤）與「還沒寫」都不算。 */
 export async function refuses(p: Promise<unknown>, codes: string[], what = "") {

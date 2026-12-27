@@ -1,14 +1,15 @@
 // 真瀏覽器：在職缺頁（/jobs/<id>）產生、修改、定案評分標準。由 npm run test:pages 執行。寫功能的人不能改這個檔。
 // 畫面要有的名稱寫在 tests/jobs-pages-kit.ts 開頭。
 import assert from "node:assert/strict";
-import { button, confirm, count, field, group, LONG, NAMES, newJob, press, reply, said, save, skill, versions, type Pages } from "../jobs-pages-kit.ts";
+import type { Pages } from "../../scripts/pages-kit.ts";
+import { button, confirm, count, field, group, LONG, NAMES, newJob, press, reply, said, save, skill, versions } from "../jobs-pages-kit.ts";
 
 export default async function (t: Pages) {
   const page = await t.as("lead@a.test");
   page.on("dialog", (d) => void d.accept());
 
   // ---- AI 失敗：同一頁手動輸入，已經打的字還在 ----
-  await t.answer("standard", undefined);
+  t.answer("standard", undefined);
   const manual = await newJob(t, page, "手動建立標準的職缺");
   await button(page, "新增能力").click();
   await field(group(page, 1), "能力名稱").fill("還沒存的能力");
@@ -77,20 +78,22 @@ export default async function (t: Pages) {
   const made = await newJob(t, page, "用 AI 產生標準的職缺");
   const bad = reply();
   bad.skills[1]!.questions[1] = "你未來三年有生小孩的計畫嗎？";
-  await t.answer("standard", bad);
+  t.answer("standard", bad);
   await press(page, button(page, "用 AI 產生"));
   await page.getByRole("alert").filter({ hasText: "生小孩" }).waitFor();
   assert.equal((await versions(t, made)).reduce((n, v) => n + v.n, 0), 0);
 
-  // ---- 最長的情況：6 項能力各 5 題，長文字；連按兩下只有一份 ----
+  // ---- 最長的情況：6 項能力各 5 題，長文字；連按兩下也一樣；填進欄位，存了才進資料庫 ----
   const longest = reply(6, 5, LONG).skills;
-  await t.answer("standard", { skills: longest });
+  t.answer("standard", { skills: longest });
   await button(page, "用 AI 產生").dblclick();
   await confirm(page);
   await count(page, 6);
-  assert.deepEqual((await versions(t, made)).map((v) => [v.version, v.status, v.n]), [[1, "draft", 6]]);
+  assert.equal((await versions(t, made)).reduce((n, v) => n + v.n, 0), 0, "還沒按儲存就寫進資料庫");
   assert.equal(await field(group(page, 6), "題目 5").inputValue(), longest[5]!.questions[4]);
   await t.look(page, "jobs-standard-draft");
+  await save(t, page, made, longest[0]!.name);
+  assert.deepEqual((await versions(t, made)).map((v) => [v.version, v.status, v.n]), [[1, "draft", 6]]);
   // 手機上：欄位沒有被擠扁，最後的按鈕按得到
   await page.setViewportSize({ width: 320, height: 700 });
   for (const name of ["儲存草稿", "定案"]) await button(page, name).click({ trial: true });

@@ -1,19 +1,15 @@
 // 驗收 IV2：用真的模型替 5 種行業的虛構職缺產生標準。會花錢，不在 npm test 裡；由總控執行 node tests/jobs-live.ts（環境要有 ANTHROPIC_API_KEY）。
 // 用記憶體裡的資料庫，不碰 .data 與正式資料庫。全部通過才印 VERIFY 那一行，否則結束碼是 1。
-import type { Ai } from "../core/ai.ts";
+import { ai as pick } from "../core/ai.ts";
 import { localDb } from "../core/db.ts";
 import { concerns, generate, type Skill } from "../core/standards.ts";
 import { kit } from "./jobs-kit.ts";
 
 if (!process.env.ANTHROPIC_API_KEY) throw new Error("沒有 ANTHROPIC_API_KEY，不能驗收真的 AI");
 delete process.env.IV_FAKE_AI; // 不能拿替身充數
-delete process.env.DATABASE_URL;
 const on = await localDb();
-// ai() 沒有參數，用量記到 db() 那一個；先放好，記帳與上限才會走這個記憶體資料庫
-(globalThis as { ivDb?: unknown }).ivDb = Promise.resolve(on);
-// ai() 由總控加進 core/ai.ts，還沒合進來時型別上不存在
-const ai = ((await import("../core/ai.ts")) as { ai?: () => Ai | null }).ai?.();
-if (!ai) throw new Error("core/ai.ts 的 ai() 沒有給出真的 AI");
+const ai = pick(on); // 用量與上限記在這個記憶體資料庫
+if (!ai) throw new Error("沒有拿到真的 AI");
 
 /** terms：這一行的題目至少要碰到的事。一半以上的能力提到其中一個才算具體。 */
 const CASES: { title: string; description: string; terms: RegExp; never?: RegExp }[] = [
@@ -95,9 +91,9 @@ let done = 0;
 for (const x of CASES) {
   try {
     const job = await k.job(c.lead, x.description, x.title);
-    const r = await generate({ who: c.lead, jobId: job, rev: (await k.board(c.lead, job)).rev, ai, on });
+    const r = await generate({ who: c.lead, jobId: job, ai, on });
     if (!r.ok) { problems.push(`${x.title}：沒有產生（${r.why}）${r.message} ${r.problems.map((p) => p.text).join(" / ")}`); continue; }
-    const skills = r.board.versions[0]!.skills;
+    const { skills } = r;
     console.log(`\n# ${x.title}\n${skills.map((s) => `\n## ${s.name}\n${s.description}\n${s.questions.map((q, i) => `  Q${i + 1} ${q}`).join("\n")}\n${s.levels.map((l, i) => `  ${i + 1} 分 ${l}`).join("\n")}`).join("\n")}`);
     check(x.title, skills, x.terms, x.never);
     await judge(x.title, skills);

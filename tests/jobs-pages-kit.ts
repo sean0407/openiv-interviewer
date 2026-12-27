@@ -7,23 +7,14 @@
 //     按鈕「增加題目」「刪除題目 1」…「上移」「下移」「刪除能力」
 //   結果訊息用 role=status（成功）與 role=alert（失敗），和其他表單一樣。提醒用 role=note。
 //   換掉內容、刪除或定案前要再確認時，用瀏覽器的 confirm 或 <dialog>，確認鈕名稱以「確定」開頭。
-//   等 AI 時出現按鈕「取消」與 role=status 的說明（components/ask.tsx 的 AskNote 就是）。等待時照常能改、能存。
-//   草稿是照舊的職缺內容寫的時候，用 role=note 或 role=status 提示，句子裡有「職缺內容」。
+//   等 AI 時用 components/ask.tsx 的 useAsk 與 AskNote：「取消」「改用 AI 的版本」「保留我的」。AI 的草稿只填進欄位，按「儲存草稿」才存。
+//   草稿是照舊的職缺內容寫的時候（outdated），用 role=note 或 role=status 提示，句子裡有「職缺內容」。
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { closeSync, constants, openSync, renameSync, writeFileSync, writeSync } from "node:fs";
-import type { Browser, Locator, Page } from "playwright";
-import type { Row } from "../core/db.ts";
+import type { Locator, Page } from "playwright";
 import type { Reply, Skill } from "../core/standards.ts";
-
-// scripts/pages-kit.ts 還沒有合進來，先照 CONTRACT.md 寫型別；合進來之後改成 import type { Pages }
-export type Pages = {
-  browser: Browser; base: string;
-  as(email: string): Promise<Page>;
-  look(page: Page, name: string): Promise<void>;
-  answer(purpose: "standard" | "resume" | "follow_up" | "score", reply: unknown): void;
-  db(sql: string, params?: unknown[]): Promise<Row[]>;
-};
+import type { Pages } from "../scripts/pages-kit.ts";
 
 export const NAMES = ["顧客應對與客訴處理", "排班與人力調度", "庫存盤點與損耗控管", "帶領與培養團隊成員", "營運數字判讀與改善", "跨部門溝通與活動執行"];
 export const LONG = "請以最近一年內親自處理過的案例說明當時的情況、你負責的範圍、採取的做法與取捨，以及最後的結果。";
