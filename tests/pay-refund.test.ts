@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { after, before, describe } from "node:test";
 import { as } from "../core/db.ts";
 import { startInterview } from "../core/quota.ts";
-import type { Trouble } from "./pay-ecpay.ts";
+import type { Trade, Trouble } from "./pay-ecpay.ts";
 import { checks, DAY, hold, HOUR, meet, MIN, no, openPay, overlap, PATH, type Pg, type World } from "./pay-kit.ts";
 import { refused, settle } from "./quota-kit.ts";
 
@@ -411,6 +411,91 @@ describe("沒有授權單號", () => {
     assert.equal(acts(w), "N");
     assert.deepEqual([(await w.show(o.id)).status, o.t.refunded, x.t.refunded], ["refunded", o.t.amount, 0]);
   });
+  /** 明細變成已經退了的樣子 */
+  const gone = (w: World, t: Trade, how: "已取消" | "已退刷") => {
+    if (how === "已取消") return void (t.status = "已取消");
+    w.ec.settle(t, "已關帳");
+    t.close.push({ ...t.close.at(-1)!, amount: `-${t.amount}` });
+  };
+  /** 同一天、同金額、已經退了的別筆。我們這邊記的是失敗，排程這段時間不會去查它 */
+  const another = async (w: World, how: "已取消" | "已退刷") => {
+    const x = await w.order();
+    await w.m.notify(w.d, w.ec.notice(w.ec.decline(x.t)));
+    gone(w, w.ec.pay(x.t), how);
+    return x;
+  };
+  for (const how of ["已取消", "已退刷"] as const) {
+    check(`人工補的授權單號，明細顯示${how}（同一天、同金額的別筆）：不當成退完、不送任何動作，馬上列進清單；人確認後結案`, async (w) => {
+      const x = await another(w, how), o = await noAuth(w);
+      await w.setAuth(o.t, String(x.t.auth), "看錯行");
+      const lines = await w.said(() => refunding(w, o));
+      assert.ok(lines.some((l) => l.includes(o.t.no) && l.includes("auth_by_hand")), lines.join("\n"));
+      for (let i = 0; i < 2; i++) {
+        assert.deepEqual(await list(w), [["auth", o.t.no]]);
+        await w.books(0, [[o, "refunding"]]);
+        w.later(11 * MIN);
+      }
+      assert.equal(acts(w), "");
+      await w.close(o.t, true, "後台確認這筆已經退了");
+      assert.deepEqual([(await w.show(o.id)).status, await w.c.sum(), (await w.closings(o)).map((c) => c.result)], ["refunded", 0, ["auth_no", "refunded"]]);
+      w.later(11 * MIN);
+      assert.deepEqual((await list(w))?.filter(([kind]) => kind !== "invoice"), []);
+      assert.equal(acts(w), "");
+    });
+    check(`人工補錯成${how}的別筆：更正成對的單號，排程就退這一筆`, async (w) => {
+      const x = await another(w, how), o = await noAuth(w);
+      await w.setAuth(o.t, String(x.t.auth), "看錯行");
+      await refunding(w, o);
+      w.later(6 * MIN);
+      await w.setAuth(o.t, String(o.t.auth), "上次看錯行");
+      w.later(11 * MIN);
+      await w.sweep();
+      assert.equal(acts(w), "N");
+      await w.books(0, [[o, "refunded"]]);
+    });
+    for (const from of ["通知", "用訂單編號查到", "晚到的通知"] as const)
+      check(`綠界自己給的授權單號（${from}），明細顯示${how}：就是退完了，不必等人`, async (w) => {
+        const o = from === "通知" ? await w.paid() : await noAuth(w);
+        if (from === "晚到的通知") {
+          w.ec.trouble(PATH.more, "refuse");
+          await refunding(w, o);
+          assert.equal(await w.m.notify(w.d, w.ec.notice(o.t)), "1|OK");
+          w.later(11 * MIN);
+        }
+        gone(w, o.t, how);
+        if (from === "晚到的通知") await w.sweep();
+        else assert.deepEqual(await w.refund(o.id), { ok: true, status: "refunded" });
+        assert.deepEqual([acts(w), (await w.show(o.id)).status, await w.c.sum()], ["", "refunded", 0]);
+        assert.deepEqual((await list(w))?.filter(([kind]) => kind !== "invoice"), []);
+      });
+  }
+  check("人工補的單號是對的，退款送到了但沒收到回覆：看不出是不是這一筆，一樣停下來等人結案，不再送", async (w) => {
+    const o = await noAuth(w);
+    await w.setAuth(o.t, String(o.t.auth));
+    w.ec.trouble(PATH.act, "lost");
+    await refunding(w, o);
+    w.later(11 * MIN);
+    assert.deepEqual(await list(w), [["auth", o.t.no]]);
+    w.later(11 * MIN);
+    await w.sweep();
+    assert.equal(acts(w), "N");
+    w.later(6 * MIN);
+    await w.close(o.t, true);
+    await w.books(0, [[o, "refunded"]]);
+  });
+  check("明細顯示已經退了的回報：不是最後一次的不記；不在退款中的不收", async (w) => {
+    const o = await noAuth(w), seen = async (tries: number) => (await w.d.sys.tx((q) => q("select iv.pay_refund_seen($1, $2, $3) as yes", [o.id, tries, new Date(w.now())])))[0]!.yes;
+    await w.setAuth(o.t, String(o.t.auth));
+    await refused(seen(0), "refund_state");
+    w.ec.trouble(PATH.detail, "down");
+    await refunding(w, o);
+    const { tries } = await w.row(o);
+    assert.equal(await seen(tries - 1), false);
+    assert.equal((await w.row(o)).auth_bad_at, null);
+    assert.equal(await seen(tries), false);
+    assert.ok((await w.row(o)).auth_bad_at);
+    assert.equal((await w.show(o.id)).status, "refunding");
+  });
   // 文件 2894 的範例是「2016/5/12 下午 07:09:17」。差 20 小時是同一筆；上午、下午或 12 點算錯 12 小時，就會變成差 32 小時
   for (const [name, at, off] of [["下午 7 點", "2027-03-03T15:09:17+08:00", -20], ["中午 12 點", "2027-03-03T16:30:00+08:00", 20], ["凌晨 12 點", "2027-03-03T04:30:00+08:00", 20], ["上午 9 點", "2027-03-03T13:05:00+08:00", 20]] as const)
     for (const half of [true, false])
@@ -421,6 +506,14 @@ describe("沒有授權單號", () => {
         assert.deepEqual(await w.refund(o.id), { ok: true, status: "refunded" });
         await w.books(0, [[o, "refunded"]]);
       }, { at });
+  // 小時可能沒補零。上午、下午看錯，或當成 24 小時制，就會變成差超過 1 天
+  for (const [text, at] of [["2027/3/3 下午 7:09:17", "2027-03-04T15:00:00+08:00"], ["2027/3/4 上午 7:09:17", "2027-03-03T10:00:00+08:00"], ["2027/3/3 7:09:17", "2027-03-04T05:00:00+08:00"], ["2027/03/03 0:09:17", "2027-03-03T23:00:00+08:00"]] as const)
+    check(`明細的授權時間小時只有一位數（${text}）：算得對，照退`, async (w) => {
+      const o = await w.paid();
+      w.ec.authTime(text);
+      assert.deepEqual(await w.refund(o.id), { ok: true, status: "refunded" });
+      await w.books(0, [[o, "refunded"]]);
+    }, { at });
   check("上午、下午的格式一樣看得出是別筆的：差超過 1 天就停手", async (w) => {
     const o = await w.paid();
     o.t.at -= 26 * HOUR;
@@ -428,7 +521,7 @@ describe("沒有授權單號", () => {
     assert.deepEqual(await w.refund(o.id), { ok: true, status: "refunding" });
     assert.equal(acts(w), "");
   });
-  for (const text of ["", "2027/3/3", "2027/3/3 晚上 07:09:17", "2027/3/3 下午 13:09:17", "2027/2/30 10:00:00", "2027/13/3 10:00:00", "2027/3/3 25:00:00", "3/3/2027 10:00:00", "2027/3/3 10:00:00 PM"])
+  for (const text of ["", "2027/3/3", "2027/3/3 晚上 07:09:17", "2027/3/3 下午 13:09:17", "2027/3/3 下午 007:09:17", "2027/3/3 下午 0:09:17", "2027/2/30 10:00:00", "2027/13/3 10:00:00", "2027/3/3 25:00:00", "3/3/2027 10:00:00", "2027/3/3 10:00:00 PM"])
     check(`明細的授權時間看不懂（${text || "空的"}）：不猜，不送任何動作，停在退款中並記下原因；看得懂了再退`, async (w) => {
       const o = await w.paid();
       w.ec.authTime(text);

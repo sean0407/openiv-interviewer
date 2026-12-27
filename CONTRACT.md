@@ -143,14 +143,15 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 | 函式 | 誰用 | 做什麼 | 會丟的代碼 |
 |---|---|---|---|
 | `iv.pay_check(和 pay_start 一樣)` → 要檢核的統編 | 網站 | 下單前先叫，提交之後才去問綠界，見下面「下單前檢核」。內容的檢查和 `pay_start` 完全一樣，不合格就丟原因、不算次數。回空的是暫停中：不要問，照格式收 | 和 `pay_start` 一樣，最後加 `check_limit`（這家公司一小時內已經 10 次） |
-| `iv.pay_start(plan, carrier, barcode, tax_id, buyer_name, now)` → 訂單 | 網站 | 下單。發票統編用公司登記的，沒有才用填的（不會寫回公司資料）；抬頭見下面「發票抬頭」 | 依檢查順序：`forbidden`、`bad_plan`、`bad_carrier`、`bad_tax_id`、`bad_buyer_name`、`buyer_email_too_long`（下單的人 Email 超過 80 字）、`too_many_orders`（一家公司最近 1 小時內下單的待付款最多 5 筆；更早的不算，請人稍後再試）、`pay_stopped`（排程超過 60 分鐘沒跑完，或從來沒跑過） |
+| `iv.pay_start(plan, carrier, barcode, tax_id, buyer_name, now)` → 訂單 | 網站 | 下單。發票統編用公司登記的，沒有才用填的（不會寫回公司資料）；抬頭見下面「發票抬頭」 | 依檢查順序：`forbidden`、`bad_plan`、`bad_carrier`、`bad_tax_id`、`bad_buyer_name`、`buyer_email_too_long`（下單的人 Email 超過 80 字）、`too_many_orders`（一家公司最近 1 小時內下單的待付款最多 5 筆，最近 24 小時內下單而沒付成的，`pending`、`failed`、`expired` 合計最多 20 筆；更早的不算，兩種都回同一句，請人稍後再試）、`pay_stopped`（排程超過 60 分鐘沒跑完，或從來沒跑過） |
 | `iv.pay_unfinished()` → 有沒有 | 網站 | 全站還有沒有待付款、退款中、發票沒處理完的。只回有沒有，沒有設定收款時排程用它決定 `done` | |
 | `iv.pay_refund_block(id, now)` → 代碼或 `null` | 網站 | 現在為什麼不能退，`null` 是可以；畫面用 | |
 | `iv.pay_refund(id, now)` → 訂單 | 網站 | 開始退款：鎖公司、重查、收回場次、狀態變 `refunding`。提交之後才能問綠界，記下回傳的 `tries`。回傳的 `tried_at` 是 `null` 時，綠界正要求暫停：不要送，直接回處理中，留給排程。回傳的 `closings` 一律是空的，營運的紀錄不給網站 | `forbidden`、`not_found`、`refund_state`、`refund_late`、`refund_used` |
 | `iv.pay_paid(trade_no, 金額, ecpay_no, auth_no, paid_at)` → 是不是第一次 | 收款 | 付款成立：加場次、建立待開的發票。通知與查詢都用它；重複送回 `false`，但授權單號原本是空的就補上，補過不能再改。失敗或逾時之後才到的成功照算，退款後的不算 | `pay_mismatch` |
 | `iv.pay_unpaid(trade_no, 'failed' 或 'expired', now)` | 收款 | 只動 `pending`；`expired` 要下單滿一天 | `pay_mismatch` |
-| `iv.pay_next(now, 種類)` → 0 或 1 筆訂單 | 收款 | 領一筆該問綠界的，最久沒問的先。`refund`：退款中的，每 10 分鐘。`pending`：待付款的，下單一小時內每 10 分鐘、之後每小時。`late`：下單 7 天內的 `failed`、`expired`，每 12 小時，查到付款成功照樣用 `pay_paid`。暫停中一律 0 筆。不回公司、抬頭、統編與手機條碼 | |
+| `iv.pay_next(now, 種類)` → 0 或 1 筆訂單 | 收款 | 領一筆該問綠界的，最久沒問的先。`refund`：退款中的，每 10 分鐘。`pending`：待付款的，下單一小時內每 10 分鐘、之後每小時。`late`：下單 7 天內的 `failed`、`expired`，每 12 小時，查到付款成功照樣用 `pay_paid`；按公司輪流，最久沒輪到的公司先，一家累積很多筆也不會讓別家等過 7 天。暫停中一律 0 筆。不回公司、抬頭、統編與手機條碼 | |
 | `iv.pay_auth_bad(id, tries, now)` | 收款 | 退款時發現授權單號是別筆的：記下來，`pay_stuck` 馬上列出 | |
+| `iv.pay_refund_seen(id, tries, now)` → 是否退完 | 收款 | 退款時明細顯示已取消或已退。單號是綠界給的：記成退完（同 `pay_refunded`），回 true。人工補的：不當成退完，記下來、`pay_stuck` 馬上列進 `auth`，回 false；不是最後一次的回報不記 | `refund_state`（不在退款中） |
 | `iv.pay_refunded(id, now)` | 收款 | 綠界確定退完 | `refund_state` |
 | `iv.pay_refund_failed(id, tries)` | 收款 | 確定一毛都沒退：場次加回來，回到 `paid`。`tries` 不是最後一次就回 `false`，什麼都不做 | |
 | `iv.pay_invoice_next(now)` → 0 或 1 張 | 收款 | 領一張要開（`issue`）或要作廢、折讓（`cancel`）的，帶抬頭 `buyer_name` 與購買人的 Email。暫停中一律 0 張。`tries` 大於 1，或 `cancel` 但沒有號碼時，先用 `relate_no` 查綠界有沒有開過 | |
@@ -159,7 +160,7 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 | `iv.pay_swept(now)` → 無 | 收款 | 記下排程跑完了，見下面「排程」；順便清掉用完的手機條碼 | |
 | `iv.pay_pause(now)` → 無 | 收款 | 綠界回 403 時呼叫：從 `now` 起 30 分鐘，`pay_next` 與 `pay_invoice_next` 都不給工作。每筆自己的重試時間不動；下單、通知、記結果照常 | |
 | `iv.pay_pause_checks(now)`、`iv.pay_checks_paused(now)` | 收款 | 檢核統編、手機條碼收到 403：只停檢核 30 分鐘。每次檢核前先看有沒有在停（全部暫停時也算） | |
-| `iv.pay_stuck(now)` → 每筆一列 `kind`（`refund`、`auth` 或 `invoice`）、`trade_no`、`since` | 收款、營運 | 唯讀，最久的在前。退款從按下退款算，要開的發票從付款算，要作廢的從退款完成算，超過 24 小時才列；`auth` 是授權單號有問題的退款：要不到滿 1 小時，或查到是別筆的（馬上列） | |
+| `iv.pay_stuck(now)` → 每筆一列 `kind`（`refund`、`auth` 或 `invoice`）、`trade_no`、`since` | 收款、營運 | 唯讀，最久的在前。退款從按下退款算，要開的發票從付款算，要作廢的從退款完成算，超過 24 小時才列；`auth` 是授權單號有問題的退款：要不到滿 1 小時，或查到是別筆的、人工補的卻顯示已經退了的（馬上列） | |
 | `iv.pay_close_refund(trade_no, 已退款, 理由, now)` → 無 | 營運 | 只結 `refunding` 的。`true`：變 `refunded`，發票照常作廢或不開。`false`：場次加回來，回到 `paid`。理由的規則見「人工處理」 | `pay_mismatch`（沒說退了沒）、`not_found`、`refund_state`（不在退款中，包括已經結過）、`refund_busy`（5 分鐘內剛領走或送出）、`bad_reason` |
 | `iv.pay_set_auth(trade_no, 授權單號, 理由, now)` | 營運 | 補授權單號，或更正人工補錯的；排程接著退。前面的零去掉再比、再存 | `pay_mismatch`（不是 1 到 12 位數字）、`not_found`、`auth_state`（還沒付款、已經退完、和原本一樣，或原本是綠界給的）、`refund_busy`（正在用原本的單號退）、`auth_taken`（別張訂單已經有）、`bad_reason` |
 | `iv.pay_invoice_ecpay(trade_no, 理由, now)` | 營運 | 手機條碼的發票改存綠界載具，由排程重開 | `not_found`、`invoice_busy`（5 分鐘內剛領走）、`bad_reason`、`invoice_state` |
@@ -168,7 +169,8 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 - **退款**：綠界的付款時間起未滿 168 小時，而且那一筆買的場次完全沒用過，才能退，一律全額。用掉的（含進行中還沒扣的）先算贈送的，再照付款先後算買的。
 - **退款怎麼送**（文件 /2885/）：明細是「已授權」送 `N`；「要關帳」送 `E` 再 `N`；「已關帳」送 `R`；「操作取消」送 `N`；其他狀態不送。20:15 到 20:30 不送；`E` 要在授權隔天 06:00 之後（都是台灣時間）。沒到時間就停在 `refunding`，由排程接手。退刷後明細多一筆負的或正的金額都當作已經退了；認不出來就不再送。明細的授權單號前面可能補零，要當作同一筆。
 - **授權單號**（`gwsr`，退款要用）：下單帶 `NeedExtraPaidInfo=Y`。查詢訂單會不會回，文件說法不一（/2890/ 沒列、/5675/ 說會），有回就存。沒有的話，退款時用訂單編號查 `/1.0.0/CreditDetail/QueryTrade`（文件 /9088/，網域 `ecpayment`，用付款那一組金鑰加密），取 `TradeID`。還是要不到：照樣收下退款、停在 `refunding`，沒送過任何動作，排程每 10 分鐘再要一次，滿 1 小時列進 `auth`。
-- **授權單號是別筆的**：不管是綠界給的還是人補的，明細的授權時間（`authtime`）和這張訂單的付款時間差超過 1 天，就不看它的狀態、不送任何動作、不當成退完，停在 `refunding` 並馬上列進 `auth` 通知人。`authtime` 兩種格式都要認：24 小時制，和文件 /2894/ 範例的「2016/5/12 下午 07:09:17」（月、日不補零；下午 12 點是中午、上午 12 點是凌晨）。沒有或看不懂就不猜：不送任何動作，停在 `refunding`，記錄寫 `auth_time_unreadable`，滿 24 小時列進 `refund`。
+- **授權單號是別筆的**：不管是綠界給的還是人補的，明細的授權時間（`authtime`）和這張訂單的付款時間差超過 1 天，就不看它的狀態、不送任何動作、不當成退完，停在 `refunding` 並馬上列進 `auth` 通知人。`authtime` 兩種格式都要認：24 小時制，和文件 /2894/ 範例的「2016/5/12 下午 07:09:17」（月、日不補零；下午 12 點是中午、上午 12 點是凌晨）。小時一位或兩位數都收，例如「下午 7:09:17」。沒有或看不懂就不猜：不送任何動作，停在 `refunding`，記錄寫 `auth_time_unreadable`，滿 24 小時列進 `refund`。
+- **人工補的授權單號**：明細若顯示已取消或已退，可能是同一天、同金額的別筆，不可當成退完：不送任何動作，停在 `refunding`，馬上列進 `auth`，記錄寫 `auth_by_hand`，由人到後台確認後用 `iv.pay_close_refund` 結案，或更正單號。我們自己送出退款、但沒收到回覆的也一樣停下來，因為分不出是不是這一筆。當下收到綠界回覆退款成功的，照常算退完。綠界自己給的單號（通知、查詢、用訂單編號查到的）照舊：顯示已退就是退完。
 - **下單前檢核**：先 `iv.pay_check`、提交，再問綠界。統編用 `GetCompanyNameByTaxID`（文件 /32089/，登記的也問），`RtnCode` 是 `1200125`（檢查碼錯）才擋，代碼 `tax_id_unknown`；`7`（查無資料）、`9000001`（財政部維護）照收，`2027000`（不是 8 碼）不會發生，前面已經驗過。手機條碼用 `CheckBarcode`（文件 /7886/），`RtnCode` 是 1 而且 `IsExist` 是 `N` 才擋，代碼 `barcode_unknown`。連不上、看不懂、暫停中，照格式收下。被擋的不成立訂單，填的內容留著。
 - **檢核的上限**：每家公司任意 1 小時最多 10 次（一次下單算一次，統編與條碼合計；內容不對、暫停中的不算），超過是 `check_limit`，說明稍後再試。收到 403 只停檢核 30 分鐘，退款與發票照送。
 - **手機條碼發票開不成**：第 3 次以後還是被明確拒絕，就再驗證一次條碼：確定存在代表是別的原因（例如字軌用完），不換、等人處理；不存在或問不到，改存綠界載具重開，頁面在那張訂單寫明已改存、寄到購買人的 Email（`orders()` 的 `moved`）。只是連不上不算被拒。
@@ -181,7 +183,7 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 |---|---|
 | `auth`：後台查得到授權單號 | `iv.pay_set_auth('<訂單編號>', '<授權單號>', '<理由>', now())`，排程接著退 |
 | `auth`：人工補的單號填錯，還沒退成 | 再執行一次 `iv.pay_set_auth`，填對的單號與理由。綠界自己給的單號不能改，到後台退好再結案 |
-| `auth`、`refund`：錢已經在後台退了，或確定一毛都沒退 | `iv.pay_close_refund('<訂單編號>', <true 已退｜false 沒退>, '<理由>', now())` |
+| `auth`、`refund`：錢已經在後台退了，或確定一毛都沒退（人工補的單號顯示已退時，先用訂單編號確認退的是這一筆） | `iv.pay_close_refund('<訂單編號>', <true 已退｜false 沒退>, '<理由>', now())` |
 | `invoice`：手機條碼有問題 | `iv.pay_invoice_ecpay('<訂單編號>', '<理由>', now())`；先通知購買人 |
 | `invoice`：字軌用完 | 到後台補字軌，不用執行什麼，排程會再開 |
 | `invoice`：已經在後台自己開好 | `iv.pay_invoice_by_hand('<訂單編號>', 'issued', '<發票號碼>', '<開立時間>', '<理由>', now())` |

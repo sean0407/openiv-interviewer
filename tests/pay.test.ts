@@ -46,7 +46,7 @@ describe("下單", () => {
   check("一家公司一小時內最多 5 筆待付款，請他稍後再試；過了一小時就可以買，不必等逾時，別家公司不受影響", async (w) => {
     for (let i = 0; i < 5; i++) await w.order();
     no(await w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "ecpay" }), "too_many_orders");
-    assert.match(w.m.say("too_many_orders"), /5 筆.*稍後再試/);
+    assert.match(w.m.say("too_many_orders"), /5 筆.*20 筆.*稍後再試/);
     await (await world(pg)).order();
     w.later(HOUR + MIN);
     await w.order();
@@ -55,6 +55,27 @@ describe("下單", () => {
     await w.sweep();
     await w.order();
     assert.equal((await w.m.orders(w.d, w.c.admin)).filter((o) => o.status === "expired").length, 6);
+  });
+  check("一家公司 24 小時內沒付成的（待付款、失敗、逾時合計）最多 20 筆：超過請他稍後再試，還沒問綠界；付成的不算，別家公司不受影響，滿 24 小時就可以再買", async (w) => {
+    const buy = () => w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "ecpay" });
+    await w.paid();
+    for (let i = 0; i < 20; i++) {
+      if (i && i % 5 === 0) w.later(HOUR + MIN);
+      const o = await w.order();
+      if (i % 3 === 1) await w.m.notify(w.d, w.ec.notice(w.ec.decline(o.t)));
+      if (i % 3 === 2) await w.sys("update iv.pay_orders set status = 'expired' where id = $1", [o.id]);
+    }
+    for (const wait of [HOUR + MIN, 19 * HOUR]) {
+      w.later(wait);
+      await w.alive();
+      const n = w.ec.calls.length;
+      no(await buy(), "too_many_orders");
+      assert.equal(w.ec.calls.length, n, "不能買還去問綠界");
+      await (await world(pg)).order();
+    }
+    w.later(HOUR);
+    await w.order();
+    assert.equal((await w.m.orders(w.d, w.c.admin)).length, 22);
   });
   check("只有在職的公司管理員能買、能看訂單", async (w) => {
     const o = await w.paid();
@@ -398,6 +419,32 @@ describe("漏掉的通知用查詢補上", () => {
     assert.deepEqual(refs.filter((x, i) => x !== refs[i - 1]), ["退款", "待付款", "回頭查"]);
     assert.equal(refs.filter((x) => x === "回頭查").length, 3);
     await w.books(20, [[back, "refunded"], [fresh, "paid"], ...lost.map((o) => [o, "failed"] as [typeof o, "failed"])]);
+  });
+  check("回頭查失敗的、逾時的，按公司輪流：別家先累積了 20 筆，這家只有一筆、排在最後，下一次排程就輪到", async (w) => {
+    const other = await world(pg), theirs: string[] = [];
+    for (let i = 0; i < 20; i++) {
+      if (i && i % 5 === 0) w.later(HOUR + MIN);
+      const x = await w.order("pack20", {}, other.c.admin);
+      await w.m.notify(w.d, w.ec.notice(w.ec.decline(x.t)));
+      theirs.push(x.t.no);
+    }
+    const o = await w.order();
+    await w.m.notify(w.d, w.ec.notice(w.ec.decline(o.t)));
+    const round = async () => {
+      const from = w.ec.calls.length;
+      await w.sweep();
+      const refs = w.ec.calls.slice(from).filter((c) => c.path === PATH.query).map((c) => c.ref);
+      assert.ok(refs.includes(o.t.no), "這一次排程沒有輪到只有一筆的公司");
+      assert.ok(refs.some((x) => theirs.includes(x!)), "累積很多筆的也要繼續查");
+    };
+    w.later(13 * HOUR);
+    await round();
+    await w.books(0, [[o, "failed"]]);
+    for (let i = 0; i < 3; i++) { w.later(11 * MIN); await w.sweep(); }
+    w.ec.pay(o.t);
+    w.later(12 * HOUR);
+    await round();
+    await w.books(20, [[o, "paid"]]);
   });
   check("待付款愈久查得愈慢：下單一小時內每 10 分鐘，之後每小時", async (w) => {
     await w.order();
