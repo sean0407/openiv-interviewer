@@ -30,11 +30,20 @@ const NO = `(?:\\d{1,5}|${CN}{1,7})`;
 const YEAR = `(?:\\d{2,4}|${CN}{2,6})`;
 const DAY = "(?:\\d{1,2}|[〇零一二三四五六七八九十]{1,3})";
 const ERA = `(?:(?:民國|西元)${G})?`;
-const YMD = `${ERA}(?:${YEAR}${G}年${G}${DAY}${G}月${G}${DAY}(?:${G}[日號])?|\\d{2,4}${G}[-/.]${G}\\d{1,2}${G}[-/.]${G}\\d{1,2})`;
+// 日在下一行時，要看得出是被切開的，不是下一行自己的「2019-2023」「5 年經驗」
+const SPLIT = `(?!\\d|${CN}|${S}[年月個人歲名項.、)/-])`;
+const LAST_DAY = `(?:${S}${DAY}(?:${G}[日號])?|${S}\\n${S}${DAY}(?:${G}[日號]|${SPLIT}))`;
+const LAST_NUMBER = `(?:${S}[-/.]${S}(?!(?:19|20)\\d\\d)\\d{1,2}|${S}(?:\\n${S}[-/.]|[-/.]${S}\\n)${S}\\d{1,2}${SPLIT})`;
+const YMD = `${ERA}(?:${YEAR}${G}年${G}${DAY}${G}月${LAST_DAY}|\\d{2,4}${G}[-/.]${G}\\d{1,2}${LAST_NUMBER})`;
 const YM = `${ERA}${YEAR}${G}年(?!代)(?:${G}${DAY}${G}月)?`;
+const Y_M = `(?:\\d{1,2}${S}[-/.]${S}(?:19|20)\\d\\d(?!\\d)|${ERA}\\d{2,4}${S}[-/.]${S}\\d{1,2}(?!\\d))`; // 03/1990、1990/03
+const D_M_Y = "\\d{1,2}[-/.]\\d{1,2}[-/.]\\d{4}";
 const MD = `${DAY}${S}月${S}${DAY}${S}[日號]`;
-const DATE = `(?:${YMD}|\\d{1,2}(?:st|nd|rd|th)?[ -][a-z]{3,9}\\.?,?[ -]\\d{4}|[a-z]{3,9}\\.? \\d{1,2}(?:st|nd|rd|th)?,? \\d{4}|\\d{1,2}[-/.]\\d{1,2}[-/.]\\d{4}|${YM}|${MD}|\\d{6,8}|\\d{1,2}[-/]\\d{1,2})`;
-const BORN = "(?:出生年月日|出生日期|生日|出生|date of birth|birth ?date|birthday|\\bdob|\\bborn)";
+const AGE_FIRST = `(?:1[3-9]|[2-9]\\d)${S}歲?${S}[/|,、]${S}(?=(?:19|20)\\d\\d${S}[-/.年])(?:${YMD}|${YM}|${Y_M})`; // 「年齡/生日：34/1990.03」
+const DATE = `(?:${AGE_FIRST}|${YMD}|\\d{1,2}(?:st|nd|rd|th)?[ -][a-z]{3,9}\\.?,?[ -]\\d{4}|[a-z]{3,9}\\.? \\d{1,2}(?:st|nd|rd|th)?,? \\d{4}|${D_M_Y}|${YM}|${MD}|\\d{6,8}|${Y_M}|\\d{1,2}[-/]\\d{1,2})`;
+const BORN = "(?:出生年月日|出生年月|出生日期|生日|出生|date of birth|birth ?date|birthday|\\bdob|\\bborn)";
+// 日期後面接的是這些，才是個人資料那一行，不是「2019/03 到職」「2019/03 男裝部」
+const ABOUT_ME = `(?:性別|年齡|婚姻|[已未]婚|血型|籍貫|國籍|星座|身高|[男女](?=性|\\P{Script=Han}|$)|(?:現年|今年|年齡)?${S}${NO}${S}歲(?!以|到|至|[-~]))`;
 const CITY = "(?:[台臺][北中南東]|新北|桃園|高雄|基隆|新竹|嘉義|苗栗|彰化|南投|雲林|屏東|宜蘭|花蓮|澎湖|金門|連江)[縣市]";
 const ROAD = "(?:(?<![網線電道思鐵通迴套出公])路|街|大道)"; // 網路、通路這些不是路名
 const FLOOR = `(?:${S}之${S}${NO})?(?:${S}[A-Z\\d甲乙丙丁]{1,3}${S}棟)?(?:${G},?${S}(?:地下)?${NO}${S}(?:樓|F\\b))?(?:${S}之${S}${NO})?(?:${S}[A-Z\\d]{1,5}${S}室)?`;
@@ -62,8 +71,8 @@ function mail(hit: string, before: string) {
   return / dot |點|[[(]dot/i.test(host) || MAILBOX.test(host) || (/[._\d]/.test(user) && /[a-z]/i.test(user));
 }
 
-/** before 是命中位置前面的幾十個字。 */
-type Rule = [label: string, pattern: RegExp, ok?: (hit: string, before: string) => boolean];
+/** before、after 是命中位置前後的幾十個字。回傳數字時只遮前面那幾個字。 */
+type Rule = [label: string, pattern: RegExp, ok?: (hit: string, before: string, after: string) => boolean | number];
 const RULES: Rule[] = [
   ["照片", /!\[[^\]]{0,300}\]\([^)]{0,2000}\)|<img\b[^>]{0,2000}>|data:image\/[\w.+-]{1,40};base64,[a-z\d+/=]*(?:\n[a-z\d+/=]{40,})*/giu],
   ["照片", new RegExp(`https?://${URL_END}{1,2000}${IMAGE}(?:\\?${URL_END}*)?|(?<=(?:照片|大頭照|相片|photo)${S}:${S})https?://\\S+`, "giu")],
@@ -82,10 +91,11 @@ const RULES: Rule[] = [
   // 「加我 LINE ming0912」：什麼標籤都沒有，要英文開頭又帶數字或底線才算；「LINE iOS15 版本」不是
   ["帳號", new RegExp(`(?<=(?<![a-z] ?)${APPS}[ \\t]{1,4})(?!(?:ios|ipados|android|windows|macos|version|ver|v|api|sdk|bot|oa|pay)[ .-]?\\d)@?(?=[a-z.-]{2,40}[\\d_])${HANDLE}`, "giu")],
   ["生日", new RegExp(`(?<=${BORN}${S}(?:[:為是於在]|on|in)?${S})${DATE}`, "giu")],
-  ["生日", new RegExp(`(?<=${BORN}${S}:?${S}\\n${S})${YMD}`, "giu")],
+  // 標籤自己一行：前面已經有日期（1990/03 出生）就不是標籤；只有年月時，後面要沒有字或是性別、年齡這些，「2019 年起任店長」才不算
+  ["生日", new RegExp(`(?<=(?<![\\d年月日號]${S})${BORN}${S}:?${S}\\n${S})(?:${AGE_FIRST}|${YMD}|${D_M_Y}|(?:${YM}|${Y_M})(?=${S}(?:[-/.]?${S}(?:\\n|$)|[-/.,、;|(]?${S}${ABOUT_ME})))`, "giu")],
   ["生日", new RegExp(`${ERA}${YEAR}${S}年次(?![要數級月年日])`, "giu")],
   // 「3月5日生效」「生產」不是生日
-  ["生日", new RegExp(`(?:${YMD}|${YM}|${MD})${S}(?:出生(?!率)|是?(?:我的?)?生日|生(?=[於的]|\\P{Script=Han}|$))`, "giu")],
+  ["生日", new RegExp(`(?:${YMD}|${YM}|(?<![\\d/.-])(?:${D_M_Y}|${Y_M})|${MD})${S}(?:出生(?!率)|是?(?:我的?)?生日|生(?=[於的]|\\P{Script=Han}|$))`, "giu")],
   // 有標籤的：找得到門牌就遮到門牌樓層為止，後面可能接著經歷；沒有門牌時，中文到逗號為止，英文地址本來就用逗號分段
   ["地址", new RegExp(`(?<=${ADDRESS}${S}(?::|[是為在](?=${S}${PLACE})))${S}(?:[^\\n。;|]{0,60}?${DOOR}|(?=[^\\n,。;|]{0,60}${HAN})[^\\n,。;|]+|(?:(?!\\. [A-Z][a-z]*(?: [a-z]|ed ))[^\\n。;|\\p{Script=Han}])+)`, "gu")],
   ["地址", new RegExp(`(?:\\d{3,6}${S})?(?:[台臺]灣${S})?${CITY}[^,。;、]{0,30}?(?:路|街|大道|巷|村|里)[^,。;、]{0,30}?${DOOR}`, "giu")],
@@ -109,7 +119,24 @@ function phone(hit: string) {
   return g.length < 3 || g.some((x) => x.length > 2) || (new Set(hit.match(/\D+/g)).size === 1 && !/[/,、.]/.test(hit));
 }
 /** 市話連區碼是 9 或 10 碼；「0830 0930 1015」不是。 */
-const landline = (hit: string) => phone(hit) && (/^\+?886/.test(hit) || [9, 10].includes(groups(hit.split(/分機|ext|#/i)[0]!).join("").length));
+const landline = (hit: string, _: string, after: string) => phone(hit)
+  && !(/^0\d[-/.](?:19|20)\d\d[ \t]*\n/.test(hit) && /^[ \t]*[-/.~年]/.test(after)) // 「03/1990」換行「108/09」是兩個日期
+  && (/^\+?886/.test(hit) || [9, 10].includes(groups(hit.split(/分機|ext|#/i)[0]!).join("").length));
+
+// 台灣的完整號碼：手機、0800、含區碼的市話。02 是 10 碼；04 在彰化（7、8 開頭）是 9 碼，台中與 049 是 10 碼；其他 9 碼
+const WHOLE = /^(?:0|8860?)(?:9\d{8}|80\d{7}|2\d{8}|4[78]\d{6}|4[0-69]\d{7}|[35-7]\d{7}|8[1-9]\d{6})$/;
+/** 有「電話」標籤的號碼可能被斷行切開，也可能這一行已經寫完、下一行是別的數字。回傳遮到第幾個字。 */
+function lines(hit: string, after: string) {
+  for (let i = hit.indexOf("\n"); i >= 0; i = hit.indexOf("\n", i + 1)) {
+    const line = hit.slice(0, i), n = line.replace(/\D/g, ""), next = (hit.slice(i + 1) + after).trimStart();
+    const alone = /^\d{1,4}[ \t]*(?:$|[\n,。;])/.test(next); // 整行只有幾個數字，像是被切下來的尾巴
+    const date = /^(?:19|20)\d\d(?!\d)/.test(next) || /^\d{1,3}[ \t]*[年/.]/.test(next);
+    const done = WHOLE.test(n) || (/^[2-8]\d{7}$/.test(n) && (date || (!alone && !n.startsWith("886")))) || (/^(?:0[24])?[2-8]\d{6}$/.test(n) && date && !alone)
+      || (n.length > 6 && !/^886\d{0,7}$/.test(n) && /^(?:19|20)\d\d[ \t]*[-~至到/.年][ \t]*\S/.test(next));
+    if (done) return line.trimEnd().length;
+  }
+  return hit.length;
+}
 
 // 這幾條在「中文數字也換成阿拉伯數字」的副本上比對；一個字換一個字，位置不變
 const DIGITS = "〇一二三四五六七八九";
@@ -123,7 +150,7 @@ const NUMBERS: Rule[] = [
   ["電話", /(?<!\d[-./]?)0([ -])[2-8](?:\1\d){7,8}(?![ -]?\d)/gu],
   // 「C++ 2019-2022」不是電話
   ["電話", /(?<![\w+])\+(?:[ .()-]{0,2}\d){8,15}(?!\d)/gu],
-  ["電話", /(?<=(?:電話|手機|\btel|\bphone|\bmobile)(?:號碼)?\.? ?[:是為]? ?)\(?\d(?:[ .()\n-]{0,2}\d){6,14}(?!\d)/giu, (hit) => !groups(hit).every(year)]
+  ["電話", /(?<=(?:電話|手機|\btel|\bphone|\bmobile)(?:號碼)?\.? ?[:是為]? ?)\(?\d(?:[ .()\n-]{0,2}\d){6,14}(?!\d)/giu, (hit, _, after) => !groups(hit).every(year) && lines(hit, after)]
 ];
 
 const COMPOUND = ["歐陽", "司馬", "上官", "諸葛", "司徒", "司空", "夏侯", "皇甫", "尉遲", "公孫", "慕容", "令狐", "長孫", "宇文", "東方", "南宮", "端木", "范姜", "張簡", "張廖"];
@@ -184,7 +211,12 @@ export function redact(text: string, who: Person): string {
   if (email) rules.push(["Email", new RegExp([...email].map(escape).join("\\n?"), "giu")]);
 
   const find = (from: string, list: Rule[]) =>
-    list.flatMap(([label, pattern, ok]) => [...from.matchAll(pattern)].filter((m) => m[0] && (!ok || ok(m[0], from.slice(Math.max(0, m.index - 40), m.index)))).map((m) => ({ label, from: m.index, to: m.index + m[0].length })));
+    list.flatMap(([label, pattern, ok]) => [...from.matchAll(pattern)].flatMap((m) => {
+      const end = m.index + m[0].length;
+      const keep = ok ? ok(m[0], from.slice(Math.max(0, m.index - 40), m.index), from.slice(end, end + 40)) : true;
+      const size = typeof keep === "number" ? keep : keep ? m[0].length : 0;
+      return size ? [{ label, from: m.index, to: m.index + size }] : [];
+    }));
   const hits = [...find(flat, rules), ...find(digits, NUMBERS)].sort((a, b) => a.from - b.from || b.to - a.to);
 
   let out = "", done = 0;

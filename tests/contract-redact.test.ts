@@ -192,6 +192,97 @@ describe("內部介面 core/redact.ts", () => {
     ]);
   });
 
+  // 下一行是經歷的年份：只遮這一行的電話、生日，下一行一個字都不能動
+  const NEXT = [
+    "2019-2023 某公司", "2019 - 2023 門市店長", "2019–2023 門市店長", "2019～2023 門市店長", "2019/03 - 2020/06 專案經理", "2019/03/05 到職", "2019.03–2021.05 工程師",
+    "2019 年起任店長", "2019年3月到職", "民國108年升任店長", "108年-111年 倉管", "108/03 - 111/05 倉管", "２０１９－２０２３　某公司", "２０１９／０３　到職"
+  ];
+  const keepsNext = (first: string, secret: string) => {
+    for (const next of NEXT) for (const gap of ["\n", "\r\n"]) {
+      const text = `${first}${gap}${next}`, out = redact(text, zh);
+      assert.ok(out.endsWith(`${gap}${next}`), `「${JSON.stringify(text)}」動到下一行 →「${JSON.stringify(out)}」`);
+      assert.ok(!out.includes(secret), `「${JSON.stringify(text)}」沒遮掉 →「${JSON.stringify(out)}」`);
+    }
+  };
+
+  test("電話後面換行接年份：只遮電話", () => {
+    for (const [first, secret] of [
+      ["手機：0912-345-678", "345"], ["手機：0912345678", "345678"], ["電話 0912 345 678", "345"], ["+886 912 345 678", "345"],
+      ["電話：02-2345-6789", "6789"], ["(02) 2345-6789", "6789"], ["０９１２－３４５－６７８", "３４５"], ["聯絡電話：07-123-4567", "4567"]
+    ] as const) keepsNext(first, secret);
+  });
+
+  test("生日後面換行接年份：只遮生日", () => {
+    for (const [first, secret] of [
+      ["生日：1990/03/05", "1990"], ["生日：1990年3月5日", "1990"], ["出生：民國79年3月5日", "79年"], ["生日 79/03/05", "79/03"], ["生日：3月5日", "3月5日"], ["DOB: 1990-03-05", "1990"]
+    ] as const) keepsNext(first, secret);
+  });
+
+  test("生日只寫到年月：年月整個遮掉，下一行的年份照樣留著", () => {
+    for (const [first, ...secrets] of [
+      ["生日：1990/03", "1990", "03"], ["生日：1990.03", "1990", "03"], ["生日：1990-03", "1990", "03"], ["生日：1990年3月", "1990", "3月"],
+      ["生日：民國79年3月", "79", "3月"], ["生日 79/03", "79", "03"], ["生日 79.03", "79", "03"], ["生日 79-03", "79", "03"],
+      ["出生年月：1990/03", "1990", "03"], ["DOB: 1990/03", "1990", "03"], ["1990/03出生", "1990", "03"], ["生日：１９９０／０３", "１９９０", "０３"]
+    ] as const)
+      for (const next of NEXT) for (const gap of ["\n", "\r\n"]) {
+        const text = `${first}${gap}${next}`, out = redact(text, zh);
+        assert.ok(out.endsWith(`${gap}${next}`), `「${JSON.stringify(text)}」動到下一行 →「${JSON.stringify(out)}」`);
+        const head = out.slice(0, -(gap + next).length);
+        for (const secret of secrets) assert.ok(!head.includes(secret), `「${JSON.stringify(text)}」留下 ${secret} →「${JSON.stringify(out)}」`);
+      }
+  });
+
+  test("9 碼的 04 市話後面換行接經歷：只遮電話", () => {
+    for (const [first, secret] of [["電話：04-723-4567", "4567"], ["04-723-4567", "4567"], ["電話：04-8321234", "8321234"], ["04-8321234", "8321234"], ["聯絡電話：(04) 723-4567", "4567"]] as const)
+      for (const next of ["5 年門市經驗", "108 年起任店長", "2019 迄今", "2019 加入某公司"]) for (const gap of ["\n", "\r\n"]) {
+        const text = `${first}${gap}${next}`, out = redact(text, zh);
+        assert.ok(out.endsWith(`${gap}${next}`), `「${JSON.stringify(text)}」動到下一行 →「${JSON.stringify(out)}」`);
+        assert.ok(!out.includes(secret), `「${JSON.stringify(text)}」沒遮掉 →「${JSON.stringify(out)}」`);
+      }
+  });
+
+  test("被斷行切開的 10 碼 04 號碼仍要整個遮", () => {
+    for (const [phone, parts] of [
+      ["04-2345\n6789", ["2345", "6789"]], ["04-\n2345-6789", ["2345", "6789"]], ["(04) 2345\n6789", ["2345", "6789"]], ["04 2345 67\n89", ["2345", "67", "89"]], ["0423\n456789", ["456789"]]
+    ] as const) {
+      check(zh, `電話：${phone}`, [...parts]);
+      check(zh, `電話：${phone}\n5 年門市經驗`, [...parts], ["\n5 年門市經驗"]);
+    }
+  });
+
+  test("生日標籤自成一行，下一行日期後面還有別的字：只遮生日", () => {
+    for (const [next, secrets, rest] of [
+      ["1990/03 性別：男", ["1990", "03"], "性別：男"], ["1990/03 (33歲)", ["1990", "03"], "(33歲)"], ["民國79年3月(33歲)", ["79", "3月"], "(33歲)"],
+      ["1990/03｜男", ["1990", "03"], "｜男"], ["1990年3月 男", ["1990", "3月"], " 男"]
+    ] as const)
+      for (const label of ["生日", "生日："]) for (const gap of ["\n", "\r\n"]) check(zh, `${label}${gap}${next}`, [...secrets], [label, rest]);
+  });
+
+  test("「生日」後面空著，下一行是經歷：一個字都不能動", () => {
+    for (const label of ["生日", "生日："]) for (const gap of ["\n", "\r\n"]) for (const next of ["2019 年起任店長", "2019年3月到職", "108 年起任店長"]) {
+      const text = `${label}${gap}${next}`;
+      assert.equal(redact(text, zh), text, JSON.stringify(text));
+    }
+  });
+
+  test("生日把年份寫在後面（月/年）：整個遮掉", () => {
+    for (const value of ["03/1990", "3/1990", "34/1990.03"]) for (const label of ["生日：", "生日 ", "DOB: "]) {
+      const out = redact(`${label}${value}\n熟悉庫存管理`, zh);
+      assert.ok(out.endsWith("\n熟悉庫存管理"), JSON.stringify(out));
+      assert.doesNotMatch(out.slice(0, out.indexOf("\n")), /\d/, `「${label}${value}」→「${JSON.stringify(out)}」`);
+    }
+  });
+
+  test("被斷行切開的同一支電話仍要遮，後面的年份照樣留著", () => {
+    for (const [phone, parts] of [
+      ["0912-345\n678", ["345", "678"]], ["0912-\n345-678", ["345", "678"]], ["0912\n345678", ["345678"]], ["0912 345\n678", ["345", "678"]],
+      ["02-2345\n6789", ["2345", "6789"]], ["+886 912\n345 678", ["345", "678"]]
+    ] as const) {
+      check(zh, `手機：${phone}`, [...parts]);
+      check(zh, `手機：${phone}\n2019-2023 某公司`, [...parts], ["\n2019-2023 某公司"]);
+    }
+  });
+
   test("一份混在一起的履歷，處理兩次結果一樣", () => {
     const text = "姓名：王小明\nEmail：ming.wang@example.com\n手機：0912-345-678\n生日：1990年3月5日\n地址：台北市信義區松仁路100號5樓\n身分證：A123456789\n2019 年起任店長，年營收 12,500,000 元，熟 Excel VBA。";
     check(zh, text, ["王小明", "ming.wang", "345-678", "1990年", "松仁路", "A123456789"], ["2019 年起任店長", "12,500,000 元", "Excel VBA"]);
