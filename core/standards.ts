@@ -28,8 +28,9 @@ export type Problem = {
 /** versions 由新到舊，看不到的版本不會在裡面；warnings 是最新一版裡和工作無關的題目或標準，只提醒、不擋。 */
 export type Board = { rev: string; versions: Standard[]; warnings: Problem[] };
 export type Saved = { ok: true; board: Board } | { ok: false; message: string; problems: Problem[] };
+/** outdated：等 AI 的時候職缺名稱或內容被改過，這份草稿是照舊的寫的。照存，但畫面要提示。 */
 export type Made =
-  | { ok: true; board: Board }
+  | { ok: true; board: Board; outdated: boolean }
   | { ok: false; why: "limit" | "failed" | "bad_reply" | "no_description"; message: string; problems: Problem[] };
 
 /** 題目、說明、名稱與分數描述裡，問到或參考了和工作無關的個人事項的地方（就業服務法第 5 條、性別平等工作法）。 */

@@ -9,7 +9,7 @@ import { fakeAi, type Ai, type Call } from "../core/ai.ts";
 import { localDb, type Db } from "../core/db.ts";
 import { codeOf } from "../core/errors.ts";
 import { concerns, generate, type Problem, type Skill, type Staff } from "../core/standards.ts";
-import { good, kit, notTodo, refuses, reply, skills, tweak } from "./jobs-kit.ts";
+import { DESCRIPTION, good, kit, notTodo, refuses, reply, skills, tweak } from "./jobs-kit.ts";
 
 let on: Db;
 const k = kit(() => on);
@@ -195,6 +195,23 @@ describe("AI 途中有變化", T, () => {
     await k.put(A.lead, job, skills(4, "原有"));
     await refuses(ask(A.lead, job, script(async () => { await k.settle(A.lead, job); return reply(4, "機器"); })), ["changed", "standard_final"]);
     assert.deepEqual(await k.stored(job), [{ version: 1, status: "final", skills: skills(4, "原有") }]);
+  });
+
+  test("職缺名稱或內容途中被改：照存，並說明是照舊內容寫的；只改狀態、或改完又改回來不算", async () => {
+    const edits: [string, boolean, (job: string) => Promise<unknown>][] = [
+      ["沒有改", false, async () => {}],
+      ["改內容", true, (job) => k.run(A.lead, (q) => q("update iv.jobs set description = '改成倉儲工作' where id = $1", [job]))],
+      ["改名稱", true, (job) => k.run(A.lead, (q) => q("update iv.jobs set title = '倉儲主管' where id = $1", [job]))],
+      ["改狀態", false, (job) => k.run(A.lead, (q) => q("update iv.jobs set status = 'open' where id = $1", [job]))],
+      ["改了又改回來", false, async (job) => { for (const d of ["暫時", DESCRIPTION]) await k.run(A.lead, (q) => q("update iv.jobs set description = $2 where id = $1", [job, d])); }]
+    ];
+    for (const [name, outdated, edit] of edits) {
+      const job = await k.job(A.lead);
+      const r = await ask(A.lead, job, script(async () => { await edit(job); return reply(); }));
+      assert.ok(r.ok, name);
+      assert.equal(r.outdated, outdated, name);
+      assert.deepEqual(await k.stored(job), [{ version: 1, status: "draft", skills: skills() }], name);
+    }
   });
 
   const losing: [string, (c: Co, job: string) => Promise<unknown>][] = [
