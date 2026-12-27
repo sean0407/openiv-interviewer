@@ -1,4 +1,6 @@
 // 所有 AI 呼叫都走這裡：同意、遮蔽、用量上限、格式檢查、重試與記帳。各家模型只要提供「送出那一段」（Send）。
+import { readFile } from "node:fs/promises";
+import { claudeAi } from "./claude.ts";
 import { as, type Db, type Who } from "./db.ts";
 import { UserError } from "./errors.ts";
 import { redact, type Person } from "./redact.ts";
@@ -7,7 +9,11 @@ export type { Person };
 export type Purpose = "standard" | "resume" | "follow_up" | "score";
 /** 不可信的內容（履歷、逐字稿）；一律和指示分開放。 */
 export type Material = { label: string; text: string };
-export type Schema<T> = { parse(value: unknown): T };
+/**
+ * parse 是最後的把關。json 是同一個樣子的 JSON Schema（最外層是 object），真的模型靠它照格式回；裡面不能放應徵者內容。
+ * 型別上可省略，但 ask 沒拿到就丟程式錯誤，替身也一樣，才不會測試都過、上線才失敗。
+ */
+export type Schema<T> = { parse(value: unknown): T; json?: Record<string, unknown> };
 export interface Ai {
   /**
    * standard 以外都會送出應徵者內容，一定要給 person 與 consent。
@@ -26,9 +32,9 @@ export class AiOff extends Error {
   }
 }
 
-export type Call = { purpose: Purpose; system: string; material: Material[]; signal?: AbortSignal };
+export type Call = { purpose: Purpose; system: string; material: Material[]; json: Record<string, unknown>; signal?: AbortSignal };
 /**
- * 打一次模型，回傳解析過的回覆。知道費用後呼叫一次 spend（百萬分之一美元），失敗但有花錢也要；
+ * 打一次模型，回傳解析過的回覆。知道（或只能估計）費用後呼叫一次 spend（百萬分之一美元），失敗但有花錢也要；
  * 取消之後才知道的也照樣呼叫。material 不能併進 system。
  */
 export type Send = (call: Call, spend: (micros: number) => void) => Promise<unknown>;
@@ -50,6 +56,8 @@ function stoppable<T>(work: Promise<T>, signal?: AbortSignal) {
 export function aiWith(send: Send, on?: Db): Ai {
   return {
     async ask({ who, purpose, system, material, schema, person, consent, signal }) {
+      const json = schema.json;
+      if (json?.type !== "object") throw new TypeError("ask() needs schema.json: a JSON Schema whose type is object");
       const personal = purpose !== "standard";
       if (personal) {
         // 沒有姓名就遮不掉姓名，也不能送
@@ -75,7 +83,7 @@ export function aiWith(send: Send, on?: Db): Ai {
         };
         let good: { value: ReturnType<typeof schema.parse> } | undefined;
         try {
-          const reply = await stoppable(send({ purpose, system: `${system}\n\n${RULE}`, material, signal }, spend), signal);
+          const reply = await stoppable(send({ purpose, system: `${system}\n\n${RULE}`, material, json, signal }, spend), signal);
           good = { value: schema.parse(reply) };
         } catch {
           // 不記內容：錯誤訊息可能帶到應徵者資料
@@ -98,3 +106,15 @@ export const fakeAi = (script: (call: Call) => unknown, { db, cost = 0 }: { db?:
       spend(cost);
     }
   }, db);
+
+/** 現在該用哪一個。null 表示沒有 AI，畫面改用手動。on 只給測試用。 */
+export function ai(on?: Db): Ai | null {
+  if (process.env.ANTHROPIC_API_KEY?.trim()) return claudeAi({ db: on });
+  const file = process.env.IV_FAKE_AI?.trim();
+  if (!file || process.env.NODE_ENV === "production") return null;
+  return fakeAi(async ({ purpose }) => {
+    const script = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
+    if (!Object.hasOwn(script, purpose)) throw new Error("no reply for this purpose");
+    return script[purpose];
+  }, { db: on });
+}

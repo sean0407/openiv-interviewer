@@ -1,69 +1,16 @@
-// 真瀏覽器檢查：走一遍流程、檢查權限，並在 320、375、1366 寬量版面、拍截圖到 shots/。
-import { chromium, type Page } from "playwright";
-import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+// 真瀏覽器檢查：走一遍流程、檢查權限，並在 320、375、1366 寬量版面、拍截圖到 shots/。之後依檔名執行 tests/pages/*.ts。
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
+import { openPages, type Pages } from "./pages-kit.ts";
 
-const PORT = 3219, base = `http://127.0.0.1:${PORT}`;
-// 先開瀏覽器：開不起來就直接停，不會留下沒人關的網站
-const browser = await chromium.launch({ channel: "chrome" });
-const env = { ...process.env, IV_DATA: join(mkdtempSync(join(tmpdir(), "iv-pages-")), "db"), DATABASE_URL: "", DEV_LOGIN: "1" };
-assert.equal(spawnSync("node", ["scripts/seed.ts"], { env, stdio: "inherit" }).status, 0);
-mkdirSync("shots", { recursive: true });
-const server = spawn("node", ["node_modules/next/dist/bin/next", "dev", "-H", "127.0.0.1", "-p", String(PORT)], { env, stdio: ["ignore", "ignore", "inherit"] });
-const problems: string[] = [];
-let shots = 0;
-
-async function as(email: string) {
-  const ctx = await browser.newContext({ viewport: { width: 1366, height: 800 } });
-  const page = await ctx.newPage();
-  page.on("pageerror", (e) => problems.push(`${email}: ${e.message}`));
-  page.on("console", (m) => m.type() === "error" && !/404/.test(m.text()) && problems.push(`${email}: ${m.text().slice(0, 300)}`));
-  await page.goto(`${base}/login`);
-  await page.locator(`button[value="${email}"]`).click();
-  await page.waitForURL(email.startsWith("both") ? `${base}/choose` : `${base}/`);
-  return page;
-}
-async function look(page: Page, name: string, dark = false) {
-  for (const width of [320, 375, 1366]) {
-    await page.setViewportSize({ width, height: width < 700 ? 700 : 800 });
-    // Not by writing data-theme: on a slow machine that lands before React takes over the page, which it reports as an error.
-    await page.emulateMedia({ colorScheme: dark ? "dark" : "light" });
-    await page.evaluate(() => scrollTo(0, 0));
-    const bad = await page.evaluate(() => {
-      const out: string[] = [], w = document.documentElement.clientWidth;
-      if (document.documentElement.scrollWidth > w) out.push(`page is ${document.documentElement.scrollWidth} wide`);
-      const h1 = document.querySelector("h1")!.getBoundingClientRect();
-      if (h1.top < 0 || h1.top > innerHeight) out.push("heading is out of view at the top");
-      for (const el of document.querySelectorAll<HTMLElement>("body *")) {
-        const r = el.getBoundingClientRect();
-        if (!r.width || !el.checkVisibility()) continue;
-        const what = `${el.tagName} "${(el.textContent ?? "").slice(0, 20)}"`;
-        if (r.right > w + 1 || r.left < -1) out.push(`${what} leaves the screen`);
-        const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent!.trim()).join("");
-        if (own.length > 6 && r.width < 4 * parseFloat(getComputedStyle(el).fontSize) && r.height > r.width) out.push(`${what} is squeezed`);
-        if (el.matches("button, .button, select, nav a, summary, input:not([type=hidden], [type=checkbox])") && r.height < (w < 721 ? 44 : 40) - 0.5) out.push(`${what} is ${r.height} high`);
-        // iPhone 點進小於 16px 的欄位會自動放大整頁
-        if (el.matches("input:not([type=hidden], [type=checkbox]), select, textarea") && parseFloat(getComputedStyle(el).fontSize) < 16) out.push(`${what} has small type`);
-        if (el.matches("summary, nav a, button, .button, h1, h2, strong") && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== "inline") out.push(`${what} is cut short`);
-      }
-      return out;
-    });
-    problems.push(...bad.map((b) => `${name} ${width}: ${b}`));
-    await page.waitForTimeout(150);
-    await page.screenshot({ path: `shots/${name}-${width}${dark ? "-dark" : ""}.png`, fullPage: true });
-    shots += 1;
-  }
-}
+const { pages, problems, shots, close } = await openPages();
+const { browser, base, as, look } = pages;
+const folder = join(import.meta.dirname, "../tests/pages");
+const files = readdirSync(folder).filter((f) => f.endsWith(".ts")).sort();
 
 try {
-  for (let i = 0; ; i += 1) {
-    if (await fetch(`${base}/login`).then((r) => r.ok, () => false)) break;
-    assert.ok(i < 120, "the server didn't start");
-    await new Promise((r) => setTimeout(r, 500));
-  }
   const visitor = await (await browser.newContext()).newPage();
   for (const path of ["/", "/members", "/jobs/new"]) {
     await visitor.goto(base + path);
@@ -181,9 +128,16 @@ try {
   await both.waitForURL(/\/login$/);
   await both.goto(base);
   assert.match(both.url(), /\/login$/);
+
+  for (const file of files) {
+    const { default: run } = (await import(pathToFileURL(join(folder, file)).href)) as { default: (t: Pages) => Promise<void> };
+    const before = problems.length;
+    await run(pages);
+    for (let i = before; i < problems.length; i += 1) problems[i] = `tests/pages/${file} ${problems[i]}`;
+    console.log(`tests/pages/${file} ${problems.length > before ? "有問題，列在最後" : "通過"}`);
+  }
 } finally {
-  await browser.close();
-  server.kill();
+  await close();
 }
 assert.deepEqual([...new Set(problems)], []);
-console.log(`流程與版面通過，${shots} 張截圖在 shots/`);
+console.log(`流程與版面通過，${shots()} 張截圖在 shots/`);

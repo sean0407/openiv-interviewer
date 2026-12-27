@@ -4,7 +4,7 @@
 //   fakeAi(script, { db?, cost? }) → Ai
 //   script({ purpose, system, material, signal }) → 模型的回覆（可回 Promise 或丟錯）；每打一次模型呼叫一次
 //   cost：替身每打一次模型記的百萬分之一美元（預設可為 0）。claudeAi 的工廠用假的傳輸層接 script，並讓每次花費等於 cost
-//   Schema<T> ＝ { parse(value: unknown): T }（不合格就丟錯）
+//   Schema<T> ＝ { parse(value: unknown): T; json?: JSON Schema }（parse 不合格就丟錯；json 最外層是 object，ask 沒拿到就丟 TypeError，不是 AiOff）
 //   db 只能用網站的身分 iv_app（正式環境沒有別的帳號）；上限是 iv.tenants.ai_limit_micro_usd（以台灣月份計），用量只經 iv.add_ai_usage 記到 iv.ai_usage
 //   resume、follow_up、score（會送出應徵者內容）要給 person: { name, email } 和 consent: () => Promise<boolean>：
 //   ask 自己遮蔽每一段 material 才送；每次送出前（含重試）重新呼叫 consent()，不是 true 或丟錯就丟 AiOff('no_consent')，不送出
@@ -13,15 +13,18 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AiOff, aiWith, fakeAi, type Ai, type Material, type Purpose, type Send } from "../core/ai.ts";
+import { claudeAi } from "../core/claude.ts";
 import { codeOf, messageOf } from "../core/errors.ts";
 import { localDb, type Db, type Who } from "../core/db.ts";
 import { openCompany } from "../core/tenants.ts";
+import { fakeClaude, materialOf, reply } from "../scripts/fake-claude.ts";
 
 type Req = { purpose: Purpose; system: string; material: Material[]; signal?: AbortSignal };
 type Script = (req: Req) => unknown;
 type Make = (script: Script, opts: { db: Db; cost?: number }) => Ai;
 
 const schema = {
+  json: { type: "object", properties: { score: { type: "number" } }, required: ["score"] },
   parse(v: unknown) {
     const x = v as { score?: unknown };
     if (typeof x?.score !== "number") throw new Error("bad shape");
@@ -54,7 +57,7 @@ function aiContract(name: string, make: Make) {
       return { seen, script: (r: Req) => { seen.push(r); return reply(r); } };
     };
     const person = { name: "王小明", email: "ming.wang@example.com" };
-    const ask = (ai: Ai, who: Who, more: { signal?: AbortSignal; material?: Material[]; purpose?: Purpose; consent?: unknown; person?: unknown } = {}) =>
+    const ask = (ai: Ai, who: Who, more: { signal?: AbortSignal; material?: Material[]; purpose?: Purpose; consent?: unknown; person?: unknown; schema?: unknown } = {}) =>
       ai.ask({ who, purpose: "score", person, consent: async () => true, system: "依標準評分。", material: [{ label: "逐字稿", text: "我帶過八個人" }], schema, ...more } as any) as Promise<{ score: number }>;
     /** 直接放一筆用量；day 是相對台灣本月第一天的 SQL */
     const usage = (tenant: string, micro: number, day = "") =>
@@ -68,6 +71,16 @@ function aiContract(name: string, make: Make) {
       assert.equal(s.seen.length, 1);
       const rows = await on.tx((q) => q("select day = (now() at time zone 'Asia/Taipei')::date as today, purpose, micro_usd::int as m from iv.ai_usage where tenant_id = $1", [c.tenant]));
       assert.deepEqual(rows.map((r) => [r.today, r.purpose, r.m]), [[true, "score", 7]]);
+    });
+
+    test("schema 沒有 json（或最外層不是 object）：直接丟程式錯誤，不是 AiOff，不送出也不記用量", async () => {
+      const c = await company();
+      const s = calls(() => ({ score: 1 }));
+      const ai = make(s.script, { db: app, cost: 9 });
+      for (const purpose of ["standard", "score"] as const)
+        for (const json of [undefined, {}, { type: "array", items: { type: "number" } }])
+          await assert.rejects(ask(ai, c.who, { purpose, schema: { parse: schema.parse, json } }), (e) => e instanceof TypeError && /schema\.json/.test(e.message));
+      assert.deepEqual([s.seen.length, await spent(c.tenant)], [0, 0]);
     });
 
     test("格式不對重試一次：第二次合格就回傳，兩次都算錢", async () => {
@@ -335,6 +348,23 @@ function aiContract(name: string, make: Make) {
 }
 
 aiContract("fakeAi", (script, opts) => fakeAi(script, opts));
+
+// 真的那一個：打本機的假伺服器，用（假的）金鑰認出是哪一份劇本
+const scripts = new Map<string, (body: any) => { reply: Promise<unknown>; cost: number }>();
+const server = await fakeClaude(async ({ body, headers }, res) => {
+  const { reply: work, cost } = scripts.get(String(headers.authorization))!(body);
+  // 快取讀取每個 token 是 0.1，乘 10 就剛好等於 cost
+  const usage = { cache_read_input_tokens: cost * 10 };
+  await work.then((value) => reply(res, JSON.stringify(value) ?? "", usage), () => reply(res, "", usage, "refusal"));
+});
+after(() => server.close());
+aiContract("claudeAi", (script, { db, cost = 0 }) => {
+  const key = `test-${scripts.size}`;
+  let purpose: Purpose = "score";
+  scripts.set(`Bearer ${key}`, (body) => ({ reply: (async () => script({ purpose, system: body.system, material: materialOf(body) }))(), cost }));
+  const ai = claudeAi({ key, baseURL: server.url, db });
+  return { ask: (c) => { purpose = c.purpose; return ai.ask(c); } };
+});
 
 test("互相等死（40P01）有「請再試一次」的句子", () => {
   const log = console.error;
