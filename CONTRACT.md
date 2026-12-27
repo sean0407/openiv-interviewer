@@ -166,8 +166,12 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 |---|---|
 | `GET /api/desk/interviews/<id>` | `{status, transcript, terms, last_ms}`；`transcript` 是現在有沒有同意；`terms` 最多 200 個，從職缺、標準、履歷挑，不能有姓名、Email、電話 |
 | `POST /api/desk/session` | `{}` 與 `Set-Cookie: iv_session`（最多 12 小時，HttpOnly、SameSite=Lax、正式環境 Secure），App 放進自己的視窗 |
+| `DELETE /api/desk/session` | 204，作廢這台電腦的憑證；用同一張再叫一次、或憑證早已無效都回 401 `signed_out`，App 當成已登出 |
 
 - `/api/desk/` 只認 `Authorization: Bearer`，不認 cookie；全部 `Cache-Control: no-store`。401 只有 `signed_out`；404 是沒權限、不存在、編號亂填；400 是內容不對；狀態不允許是 409；資料庫暫時不行是 503。
+- App 送字時收到 404（應徵者已刪除、這個人不再被指派）：先再問一次 `GET /api/desk/interviews/<id>`，還是 404 就刪掉這台電腦上那一場的字，畫面說「這一場的資料已經不在了，這台電腦上沒送出的 N 句也刪了」。401、409、5xx、斷線都不刪。
+- 登出這台電腦：先請伺服器作廢憑證，再清本機；伺服器連不上照樣清本機，並說明「網站上的憑證最晚 30 天到期」。還有沒送出的字時先問，選「還是要登出」才刪。
+- 收音時不論畫面在哪一頁（包括重新登入、斷線頁），都看得到「正在收音」與「停止收音」。
 - 逐字稿只能走 `core/quota.ts` 的 `saveLines`，直接寫入空白句會扣場。只有被指派的人能收音；負責人看得到內容，沒被指派不能收音。
 - `core/live.ts` 給：`plan(q, who, candidateId)` 安排一場（這個職缺最新的定案標準；有還沒開始的就回那一場；沒有標準是 `bad_standard`，不是負責人是 `not_found`）、`deskCode(who, challenge, now?)` 給登入代碼。
 - 登入：App 產生 `verifier` 與 `state` → 系統瀏覽器開 `/interviews/device?challenge=<S256>&state=…` → 本人按「數字一樣，允許登入」 → 頁面給連結 `opensaid://login?code=…&state=…`（不自動轉址）→ App 核對 `state` 後用 `verifier` 換憑證。代碼 60 秒、只能換一次，失敗一律 400 `state`。
