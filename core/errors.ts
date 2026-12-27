@@ -21,6 +21,7 @@ export const MESSAGES: Record<string, string> = {
   not_live: "這場面試不在進行中，或是手動方式，不能記錄逐字稿。請確認面試已開始、還沒結束。",
   already_started: "面試已經開始，不能再改進行方式，也不能再加入負責人。",
   interview_ended: "這場面試已經結束，不能再開始。要再面試一次，請安排新的一場。",
+  interview_not_ended: "這場面試還沒結束，逐字稿還不完整，不能請 AI 評分。請先結束面試再試。",
   bad_mode: "請選擇面試方式：面對面、通話或手動。",
   bad_interview: "找不到這場面試，沒有扣場數。請重新整理後再試。",
   standard_final: "這份評分標準已經定案，不能再改。要調整請開一個新版本。",

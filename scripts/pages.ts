@@ -23,7 +23,7 @@ try {
   // 主選單：每種身分看得到的項目，窄畫面也放得下（look 會量）
   const menu = (page: Page) => page.getByRole("navigation", { name: "主選單" }).getByRole("link").allTextContents();
   const lead = await as("lead@a.test");
-  assert.deepEqual(await menu(lead), ["職缺", "應徵者", "告知頁"]);
+  assert.deepEqual(await menu(lead), ["職缺", "應徵者", "評分", "告知頁"]);
   await look(lead, "jobs");
   await look(lead, "jobs", true);
   assert.equal(await lead.getByText("乙公司的機密職缺").count(), 0);
@@ -55,7 +55,7 @@ try {
   assert.equal((await lead.goto(`${base}/members`))!.status(), 404);
 
   const iv = await as("iv@a.test");
-  assert.deepEqual(await menu(iv), ["職缺", "應徵者"]);
+  assert.deepEqual(await menu(iv), ["職缺", "應徵者", "評分"]);
   await look(iv, "menu-interviewer");
   assert.equal(await iv.getByRole("link", { name: "開新職缺" }).count(), 0);
   assert.equal((await iv.goto(made))!.status(), 404, "not on this job");
