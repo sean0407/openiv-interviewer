@@ -136,17 +136,25 @@ create function iv.ops_target(p text) returns text language sql stable set searc
   select case when p is null then null
     when p in ('ai', 'signup') or p ~ '^\d{4}-\d{2}-\d{2}\.\.\d{4}-\d{2}-\d{2}$' or exists (select 1 from iv.pay_orders where trade_no = p) then p
     when p ~ '/' then coalesce((select m.tenant_id || '/' || m.account_id from iv.memberships m where m.tenant_id = iv.ops_company_of(split_part(p, '/', 1)) and m.account_id::text = lower(split_part(p, '/', 2))), 'unknown')
-    else coalesce(iv.ops_company_of(p)::text, (select tenant_id::text from iv.pay_orders where tax_id = p order by created_at desc limit 1), 'unknown') end $$;
+    -- 只認公司登記的統編：發票的買受統編好幾家公司可能填同一個，不能拿來找公司
+    else coalesce(iv.ops_company_of(p)::text, 'unknown') end $$;
 
 -- 動手前先叫這個，提交之後才做事：之後不管失敗還是斷線，都已經有紀錄。理由不能用時也記一筆，code 說原因，那個 run 不能再用。
--- 會改資料的與看完整個資的一定要理由；理由會永遠留著，所以不收 Email 與 8 碼以上的號碼（日期可以）
+-- 會改資料的與看完整個資的一定要理由；理由會永遠留著，所以不收 Email 與 8 碼以上的號碼。中間夾符號或英文字母都算同一個號碼，只有中日文字會斷開。
+-- 先拿掉認得出來的：真的有的訂單編號、19 或 20 開頭的日期、寫成 2,490 的金額。前後還接著數字的不拿掉。拿不準就擋，請人改寫
 create function iv.ops_begin(p_action text, p_target text, p_reason text) returns table (run uuid, code text) language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
-declare v_reason text := nullif(iv.plain(p_reason), ''); v_target text := iv.ops_target(btrim(p_target));
+declare v_reason text := nullif(iv.plain(p_reason), ''); v_target text := iv.ops_target(btrim(p_target)); v_left text := v_reason; v_no text;
 begin
+  -- 太長的下面會擋，不用看
+  if length(v_reason) <= 500 then
+    for v_no in select o.trade_no from iv.pay_orders o where o.trade_no in (select m[1] from regexp_matches(v_reason, '(IV[0-9A-F]{18})', 'g') m) loop v_left := replace(v_left, v_no, '號'); end loop;
+    v_left := regexp_replace(v_left, '(?<![0-9])(?<![0-9][-/. ])(19|20)[0-9]{2}([-/.])(0?[1-9]|1[0-2])\2(0?[1-9]|[12][0-9]|3[01])(?![-/.]?[0-9])', '號', 'g');
+    v_left := regexp_replace(v_left, '(?<![0-9])(?<![0-9][-/. ,_])[1-9][0-9]{0,2},[0-9]{3}(?![-/. ,_]?[0-9])', '號', 'g');
+  end if;
   run := gen_random_uuid();
   if v_reason is null and p_action in ('orders', 'company', 'ai-cost', 'status', 'stuck', 'log') then code := null;
   elsif (v_reason ~ '[^\s\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]' and length(v_reason) <= 500) is not true then code := 'bad_reason';
-  elsif v_reason ~ '@' or regexp_replace(regexp_replace(v_reason, '\d{4}[-/.]\d{1,2}[-/.]\d{1,2}', '', 'g'), '[\s().-]', '', 'g') ~ '\d{8}' then code := 'reason_private';
+  elsif v_reason ~ '@' or regexp_replace(v_left, '[^0-9\u3040-\u30ff\u3105-\u312f\u3400-\u9fff\uf900-\ufaff]', '', 'g') ~ '[0-9]{8}' then code := 'reason_private';
   end if;
   insert into iv.ops_log (run, action, target, reason) values (run, p_action, v_target, case when code is null then v_reason end);
   if code is not null then insert into iv.ops_log (run, action, target, code) values (run, p_action, v_target, code); end if;
@@ -163,9 +171,12 @@ begin
   if exists (select 1 from iv.ops_log where run = p_run and code is not null) then raise exception 'ops_run'; end if;
   return l;
 end $$;
--- 記結果：done、preview（只看會改什麼）或失敗的代碼。會改資料的函式自己記 done，和改的資料同一個交易；已經記過回 false
-create function iv.ops_end(p_run uuid, p_code text) returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+-- 記結果：done、preview（只看會改什麼）或失敗的代碼。會改資料的函式自己記 done，和改的資料同一個交易；已經記過回 false。
+-- 先鎖開始那一列（和 ops_use 鎖的同一列）：斷線之後動作可能還在資料庫裡等，要等它結束才知道有沒有做。5 秒等不到就丟錯，什麼都不記，叫的人要說「不確定」
+create function iv.ops_end(p_run uuid, p_code text) returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp set lock_timeout = '5s' as $$
 begin
+  perform 1 from iv.ops_log l where l.run = p_run and l.code is null and l.who = session_user for update;
+  if not found then return false; end if;
   insert into iv.ops_log (run, action, target, code)
     select l.run, l.action, l.target, case when p_code ~ '^[A-Za-z0-9_]{1,40}$' then p_code else 'unavailable' end
       from iv.ops_log l where l.run = p_run and l.code is null and l.who = session_user
@@ -173,7 +184,7 @@ begin
   return found;
 end $$;
 
--- 查訂單：訂單編號或統編，新的在前面，最多 50 筆。預設遮住；完整的要用 orders.reveal 開始（一定有理由）。從不回手機條碼。refund_block 是現在為什麼不能退，空的是可以
+-- 查訂單：訂單編號，或公司登記的統編（不比發票的買受統編，才不會帶出別家公司）；會改資料的動作只認訂單編號。新的在前面，最多 50 筆。預設遮住；完整的要用 orders.reveal 開始（一定有理由）。從不回手機條碼。refund_block 是現在為什麼不能退，空的是可以
 create function iv.ops_orders(p_run uuid, p_key text) returns table (trade_no text, company uuid, company_name text, tax_id text, buyer_name text, email text, plan text, credits integer, amount integer, status text,
   created_at timestamptz, paid_at timestamptz, refund_at timestamptz, refunded_at timestamptz, invoice text, invoice_number text, refund_block text, closings jsonb)
 language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
@@ -184,7 +195,7 @@ begin
     case when v_full then o.buyer_name else iv.ops_mask(o.buyer_name) end, case when v_full then m.email else iv.ops_mask(m.email) end,
     o.plan, o.credits, o.amount, o.status, o.created_at, o.paid_at, o.refund_at, o.refunded_at, v.status, v.number, iv.pay_refund_why(o.id, now()), case when v_full then o.closings end
     from iv.pay_orders o join iv.tenants t on t.id = o.tenant_id join iv.memberships m on m.tenant_id = o.tenant_id and m.account_id = o.created_by left join iv.pay_invoices v on v.order_id = o.id
-    where o.trade_no = p_key or o.tax_id = p_key or t.tax_id = p_key order by o.created_at desc, o.trade_no limit 50;
+    where o.trade_no = p_key or (l.action in ('orders', 'orders.reveal') and t.tax_id = p_key) order by o.created_at desc, o.trade_no limit 50;
 end $$;
 -- 一家公司的現況，和它的成員。stopped 是營運停的
 create function iv.ops_company(p_run uuid, p_key text) returns table (company uuid, name text, tax_id text, status text, created_at timestamptz, interviews_left bigint, ai_limit_micro_usd bigint)
