@@ -46,8 +46,12 @@ fn problems(shipped: &BTreeMap<String, String>, page: &str) -> Vec<String> {
         let Some((said, item)) = listed.get(name) else { bad.push(format!("{name}：清單沒有")); continue };
         if said != license { bad.push(format!("{name}：清單寫 {said}，實際是 {license}")); }
         if !item.contains("原始碼：<a href=\"https://") { bad.push(format!("{name}：沒有原始碼網址")); }
-        if !item.contains("授權全文：<a href=\"#t") && !item.contains("套件沒附授權檔") { bad.push(format!("{name}：沒有全文，也沒說沒附")); }
         if license.contains("MPL") && !item.contains("我們沒有修改過它") { bad.push(format!("{name}：MPL 要寫原始碼在哪、有沒有改")); }
+    }
+    // 清單之外併進 App 的（標準函式庫等）也一樣
+    for item in page.split("</li>").filter_map(|part| part.split_once("<li").map(|p| p.1)).filter(|i| i.contains("<h3>")) {
+        let reason = item.split("沒有全文：").nth(1).map(|r| r.split("</p>").next().unwrap().trim_matches(['。', ' ']));
+        if !item.contains("授權全文：<a href=\"#t") && reason.is_none_or(str::is_empty) { bad.push(format!("{}：沒有全文，也沒寫原因", item.split("<h3>").nth(1).unwrap().split('<').next().unwrap())); }
     }
     for name in listed.keys() { if !shipped.contains_key(name) { bad.push(format!("{name}：清單多出來的")); } }
     for link in page.split("href=\"#t").skip(1) {
@@ -68,6 +72,8 @@ fn the_license_page_lists_exactly_what_ships() {
     let end = start + PAGE[start..].find("</li>").unwrap() + 5;
     let short = format!("{}{}", &PAGE[..start], &PAGE[end..]);
     assert_eq!(problems(&shipped, &short), [format!("{first}：清單沒有")]);
+    let silent = PAGE.replacen("沒有全文：", "", 1);
+    assert!(problems(&shipped, &silent).iter().any(|b| b.contains("沒寫原因")), "沒寫原因沒有被擋下");
     for license in ["GPL-3.0-only", "AGPL-3.0", "MIT OR LGPL-2.1", ""] {
         let mut other = shipped.clone();
         other.insert(first.clone(), license.into());
