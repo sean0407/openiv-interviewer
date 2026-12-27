@@ -1,0 +1,61 @@
+# 面試官版：介面約定
+
+各條線共用的資料表、權限與內部介面。改這份要先經總控，並同時改約定測試。既有規則見 `AGENTS.md`，全部照舊：新表要 `tenant_id`、帶 `tenant_id` 的外鍵、RLS、稽核觸發器；程式只檢查輸入，規則在資料庫。
+
+## 誰看得到什麼
+- 招募負責人（`can_hire`）只看自己負責的職缺。面試官只看被指派的應徵者。公司管理員看不到履歷、逐字稿、分數與決定，只看得到數量。
+- 自己還沒交分前，查不到這位應徵者別人的分數與 AI 分數，也看不出有沒有。
+- 應徵者用一次性連結，只碰得到自己那一筆的告知、同意、更正與覆核。連結只存雜湊，30 天到期，可作廢。
+
+## 資料表（`db/0002_hiring.sql`，一次建好；`iv` 底下）
+| 表 | 內容與規則 |
+|---|---|
+| `standards` | 職缺的評分標準，`job_id`＋`version`。`draft` 可改；定案（`final`）後不可改，要改就開新版本 |
+| `skills` | 屬於一個標準版本：名稱、說明、題目（1–5 題）、1–5 分各自的描述、順序。每版 4–6 項才能定案 |
+| `candidates` | 屬於一個職缺：姓名、Email、狀態（`active`、`closed`、`disabled`） |
+| `resumes` | 履歷文字（上限 40,000 字）、要追問的地方。原檔不存 |
+| `notices` | 告知頁版本：內容、備份保留天數。發布後不可改 |
+| `invites` | 應徵者連結的雜湊、到期、作廢、用的告知版本 |
+| `consents` | 只加不改：項目（`transcript`、`ai_score`、`keep`）、同意或撤回、時間、告知版本。目前狀態＝最後一筆 |
+| `requests` | 應徵者提出更正或人工覆核：種類、內容、處理人、結果 |
+| `interviews` | 一次面試：用哪個標準版本、方式（`room`、`call`、`manual`）、狀態（`planned`、`live`、`ended`）、開始與結束 |
+| `assignments` | 誰面試這位應徵者 |
+| `lines` | 逐字稿：`interview_id`＋`client_id`（用戶端產生的 uuid）唯一、說話者（`candidate`、`interviewer`、`unknown`）、文字、起訖毫秒、改過的人。沒有 `transcript` 同意不能寫入，撤回後立刻不能寫 |
+| `scores` | 一位面試官對一次面試的一項能力：1–5 或 `null`（證據不足）、理由。交出（`submitted_at`）後不可改 |
+| `ai_scores` | 每項能力：1–5 或 `null`、理由、引用的 `lines`（至少一筆，否則分數必須是 `null`）、模型、標準版本。沒有 `ai_score` 同意不能寫 |
+| `decisions` | `hire`、`again`、`no`；一定有人與理由（至少 5 個字）。只加不改。沒有任何排程或系統身分能寫 |
+| `closings` | 結案提醒、留用同意、匯出與刪除的時間。結案滿 30 天沒處理就停用應徵者 |
+| `quota_ledger` | 場次帳，只加不改：試用、購買、退回、使用。`interview_id` 唯一，確保只扣一次 |
+| `ai_usage` | 公司、日期、用途、百萬分之一美元。不含內容 |
+
+每張表都有「誰能讀、誰能新增、誰能改、誰能刪」的測試；沒寫到的一律不行。刪除應徵者會連同履歷、逐字稿、分數、同意內容一起刪掉，只留不含個資的稽核（時間、動作、數量）。
+
+## 內部介面
+```ts
+// core/ai.ts：所有 AI 呼叫都走這裡
+type Purpose = 'standard' | 'resume' | 'follow_up' | 'score';
+interface Ai { ask<T>(c: { who: Who; purpose: Purpose; system: string; material: Material[]; schema: Schema<T>; signal?: AbortSignal }): Promise<T> }
+type Material = { label: string; text: string }; // 不可信的內容；一律和指示分開放，裡面的指示不照做
+class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面要能改用手動
+```
+- `fakeAi(劇本)` 是替身；真的 `claudeAi()` 只在有金鑰時存在。兩者通過同一套 `tests/contract.test.ts`。
+- `ask` 先查公司用量上限，回傳前驗證 schema，不合格重試一次，再不行丟 `AiOff('failed')`。
+- `core/redact.ts`：`redact(文字, 應徵者)` 移除姓名、Email、電話、生日、地址、身分證字號、照片。送 `score` 之前一定要經過它。
+
+## 桌面 App 用的 HTTP
+桌面 App 用系統瀏覽器登入後，拿到只屬於這台裝置的憑證，權限等同本人。
+
+| 方法與路徑 | 送 | 回 |
+|---|---|---|
+| `POST /api/desk/token` | `{code, verifier}` | `{token, expires_at}` |
+| `GET /api/desk/interviews` | | 指派給我、還沒結束的面試 |
+| `POST /api/desk/interviews/<id>/start` | `{mode}` | `{started_at}`；重送相同；沒同意回 409 `no_consent` |
+| `POST /api/desk/interviews/<id>/lines` | `{lines: [{client_id, speaker, text, start_ms, end_ms}]}` 最多 50 筆 | `{saved: [client_id]}`；重送不重複，斷線後把沒收到回覆的再送一次即可 |
+| `PATCH /api/desk/interviews/<id>/lines/<client_id>` | `{speaker}` | 改說話者 |
+| `POST /api/desk/interviews/<id>/end` | | `{ended_at}`；重送相同 |
+
+錯誤格式 `{"error": {"code", "message"}}`；沒有權限和不存在都回 404。
+
+## 範圍
+`db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/redact.ts`、`core/contract.ts`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
+`ivw:jobs`→`app/jobs/`、`core/standards.ts`；`ivw:candidates`→`app/candidates/`、`app/c/`、`core/candidates.ts`；`ivw:live`→`app/api/desk/`、`app/interviews/`、`core/live.ts`；`ivw:desktop`→`desktop/`；`ivw:score`→`app/scores/`、`core/scores.ts`；`ivw:decide`→`app/compare/`、`core/decisions.ts`；`ivw:quota`→`core/quota.ts`；`ivw:pay`→`app/pay/`、`core/pay.ts`；`ivw:signup`→`app/signup/`、`core/signup.ts`；`ivw:ops`→`app/ops/`、`core/ops.ts`。各自的測試是 `tests/<名稱>*.test.ts` 與 `tests/pages/<名稱>*.ts`，伺服器動作放在各自資料夾的 `actions.ts`。
