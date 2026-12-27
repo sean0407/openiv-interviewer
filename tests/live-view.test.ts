@@ -1,0 +1,68 @@
+// 面試畫面的純資料部分：套用桌面 App 的通知、和公司存的句子合在一起、每一種狀況都有話說。
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { MESSAGES } from "../core/errors.ts";
+
+type Line = { client_id: string; speaker: "candidate" | "interviewer" | "unknown"; text: string; start_ms: number; end_ms: number };
+type Live = { seq: number; interview: string | null; phase: string; problem: string | null; dropped: number; sending: string; waiting: number; downloading: boolean; speaking: string; lang: string; partial: string; lines: (Line & { saved: boolean })[]; gone: string[] };
+const load = (path: string) => import(path) as Promise<any>;
+const state = () => load("../app/interviews/state.ts") as Promise<{ apply: (now: Live, change: Live) => Live | null; together: (interview: string, stored: Line[], live: Live | null) => (Line & { saved: boolean })[] }>;
+const words = () => load("../app/interviews/words.ts") as Promise<{ say: (code: string, dropped?: number) => { what: string; next: string } }>;
+
+const line = (id: string, start_ms: number, more: Partial<Line & { saved: boolean }> = {}) => ({ client_id: id, speaker: "unknown" as const, text: `句 ${id}`, start_ms, end_ms: start_ms + 500, saved: false, ...more });
+const live = (more: Partial<Live> = {}): Live => ({ seq: 3, interview: "a", phase: "listening", problem: null, dropped: 0, sending: "ok", waiting: 0, downloading: false, speaking: "unknown", lang: "zh-TW", partial: "", lines: [], gone: [], ...more });
+const ids = (l: { client_id: string }[]) => l.map((x) => x.client_id).join("");
+
+test("套用通知：新增、更新、作廢；不改到原本的物件", async () => {
+  const { apply } = await state();
+  const was = live({ lines: [line("1", 0), line("2", 1000)] }), copy = structuredClone(was);
+  const now = apply(was, live({ seq: 4, partial: "說到", lines: [line("2", 1000, { saved: true, speaker: "candidate" }), line("3", 2000)], gone: ["1"] }))!;
+  assert.equal(ids(now.lines), "23");
+  assert.deepEqual([now.seq, now.partial, now.lines[0]!.saved, now.lines[0]!.speaker], [4, "說到", true, "candidate"]);
+  assert.deepEqual(was, copy);
+});
+test("漏掉一則通知就回 null，由畫面重新要完整狀態；舊的通知不理", async () => {
+  const { apply } = await state(), was = live({ lines: [line("1", 0)] });
+  assert.equal(apply(was, live({ seq: 5 })), null);
+  for (const seq of [3, 2, 0]) assert.deepEqual(apply(was, live({ seq, partial: "舊的" })), was);
+});
+test("換了一場，上一場的句子不能留在畫面上", async () => {
+  const { apply } = await state();
+  assert.equal(ids(apply(live({ lines: [line("1", 0)] }), live({ seq: 4, interview: "b", lines: [line("9", 0)] }))!.lines), "9");
+});
+test("公司存的加上 App 裡的：同一句只出現一次、照時間排；別場的不混進來", async () => {
+  const { together } = await state();
+  const stored: Line[] = [line("1", 0), line("3", 2000)].map(({ saved: _, ...l }) => l);
+  const l = live({ lines: [line("3", 2000, { speaker: "candidate", saved: true }), line("4", 3000), line("2", 1000)] });
+  const all = together("a", stored, l);
+  assert.equal(ids(all), "1234");
+  assert.deepEqual(all.map((x) => x.saved), [true, false, true, false]);
+  assert.equal(all[2]!.speaker, "candidate", "App 裡剛改的說話者比較新");
+  assert.equal(ids(together("b", stored, l)), "13");
+  assert.equal(ids(together("a", stored, null)), "13");
+  // 開頭時間相同時順序固定
+  assert.equal(ids(together("a", [], live({ lines: [line("y", 5), line("x", 5)] }))), ids(together("a", [], live({ lines: [line("x", 5), line("y", 5)] }))));
+});
+/** 桌面 App 會說的每一種狀況，見 CONTRACT.md。 */
+const CODES = ["no_permission", "no_device", "no_model", "hearing_failed", "missed", "slept", "lang_failed", "no_consent", "offline", "signed_out", "no_interviews_left", "interview_ended", "not_live", "candidate_closed", "already_started", "not_found"];
+test("每一種狀況都說發生什麼、接下來怎麼做；不露出代碼", async () => {
+  const { say } = await words(), seen = new Set<string>();
+  for (const code of [...CODES, "something_new"]) {
+    const { what, next } = say(code);
+    for (const s of [what, next]) {
+      assert.ok(s.length >= 6 && /[一-鿿]/.test(s), `${code}：「${s}」`);
+      assert.doesNotMatch(s, /[a-z]+_[a-z]+|undefined|null/, code);
+    }
+    seen.add(what);
+  }
+  assert.equal(seen.size, CODES.length + 1, "不同的狀況要說得出差別");
+  assert.match(say("no_permission").next, /系統設定|允許/);
+  assert.match(say("no_device").next, /麥克風/);
+  assert.match(say("slept").next, /繼續|開始收音/);
+  assert.match(say("no_interviews_left").next, /手動/);
+  assert.match(say("signed_out").next, /登入/);
+  // 刪掉了幾句要老實說
+  assert.match(say("no_consent", 3).what, /3 句/);
+  assert.doesNotMatch(say("no_consent", 0).what, /0 句/);
+  assert.notEqual(say("signed_out").what, MESSAGES.signed_out, "句子都還在 App 裡，不能叫人先複製");
+});
