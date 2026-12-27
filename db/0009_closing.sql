@@ -7,6 +7,10 @@ do $$ begin
 end $$;
 set local role iv_owner;
 
+-- 先照網站的上鎖順序（應徵者 → 面試 → 面試的內容 → 同意 → closings → 稽核）把會改到的表鎖好，再開始改。
+-- 不先鎖的話，會先拿到 closings 再等應徵者，和正在結案的人互相等死。真的卡住時整份取消，可以直接重跑。
+lock table iv.candidates, iv.interviews, iv.lines, iv.scores, iv.ai_scores, iv.resumes, iv.consents, iv.closings, iv.audit in access exclusive mode;
+
 alter table iv.closings add column disabled_at timestamptz;
 
 -- ---- 30 天怎麼算：台灣日期，結案當天不算，第 30 天整天都還能處理，隔天才到期（民法 120、121 條的算法） ----
@@ -25,6 +29,19 @@ begin
 end $$;
 create trigger note_keep after insert on iv.consents for each row when (new.item = 'keep') execute function iv.note_keep();
 
+-- ---- 停用：過了最後一天，本人的留用同意又不算數，隔天 0:00（台灣）起就算停用，不等排程；排程只補記狀態與時間 ----
+create function iv.stopped_at(p_candidate uuid, p_at timestamptz) returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select exists (select 1 from iv.candidates c left join iv.closings k on k.candidate_id = c.id
+    where c.id = p_candidate and (c.status = 'disabled' or (c.status = 'closed' and iv.closing_due(k.closed_at, p_at) and iv.keep_time(c.id) is null))) $$;
+-- 給負責人的畫面用；不是負責人一律 false，問不出別人的狀態
+create function iv.stopped(p_candidate uuid) returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select iv.leads_candidate(p_candidate) and iv.stopped_at(p_candidate, now()) $$;
+
+-- ---- 最後一次匯出：結案前還沒有 closings，只有稽核記得 ----
+create index audit_exports on iv.audit (target) where action in ('candidates.export_copy', 'candidates.export_company');
+create function iv.last_export(p_candidate uuid) returns timestamptz language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select max(at) from iv.audit where target = p_candidate::text and action in ('candidates.export_copy', 'candidates.export_company') $$;
+
 -- ---- 結案：p_live 是畫面上看到、會一起結束的面試；鎖住之後多了別場就丟 changed，不會默默結束別人剛開始的面試 ----
 create function iv.close_candidates(p_candidates uuid[], p_live uuid[]) returns integer language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare v_id uuid; v_status text; v_count integer := 0;
@@ -41,9 +58,9 @@ begin
     -- 結束時間由 stamp_end 給。一句都沒有的不會扣場，佔用的那一場放回來
     update iv.interviews set status = 'ended' where candidate_id = v_id and status <> 'ended';
     update iv.candidates set status = 'closed' where id = v_id;
-    insert into iv.closings (tenant_id, job_id, candidate_id, closed_at, keep_at)
-      select tenant_id, job_id, id, clock_timestamp(), iv.keep_time(id) from iv.candidates where id = v_id
-      on conflict (candidate_id) do update set closed_at = excluded.closed_at, keep_at = excluded.keep_at, reminded_at = null, disabled_at = null;
+    insert into iv.closings (tenant_id, job_id, candidate_id, closed_at, keep_at, exported_at)
+      select tenant_id, job_id, id, clock_timestamp(), iv.keep_time(id), iv.last_export(id) from iv.candidates where id = v_id
+      on conflict (candidate_id) do update set closed_at = excluded.closed_at, keep_at = excluded.keep_at, exported_at = greatest(closings.exported_at, excluded.exported_at), reminded_at = null, disabled_at = null;
     v_count := v_count + 1;
   end loop;
   return v_count;
@@ -51,16 +68,16 @@ end $$;
 
 -- ---- 匯出：先叫這個，再在同一個交易裡讀。鎖住應徵者，逐字稿、分數、AI 分數、決定、結案與刪除都要等；草稿交分與回覆要求不鎖應徵者，讀的人要用一次查詢讀完；稽核只記誰、何時、哪一種 ----
 create function iv.note_export(p_candidate uuid, p_kind text) returns timestamptz language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
-declare v_status text; v_at timestamptz;
+declare v_at timestamptz;
 begin
   if p_kind is null or p_kind not in ('copy', 'company') then raise exception 'refused'; end if;
   if not iv.leads_candidate(p_candidate) then raise exception 'not_found'; end if;
-  select status into v_status from iv.candidates where id = p_candidate for no key update;
+  perform 1 from iv.candidates where id = p_candidate for no key update;
   if not found or not iv.leads_candidate(p_candidate) then raise exception 'not_found'; end if;
-  -- 停用後公司不能再利用；應徵者本人還是可以要一份副本
-  if v_status = 'disabled' and p_kind = 'company' then raise exception 'candidate_disabled'; end if;
   v_at := clock_timestamp();
-  insert into iv.audit (tenant_id, actor, action, target) values (iv.tenant(), iv.me(), 'candidates.export_' || p_kind, p_candidate::text);
+  -- 停用後公司不能再利用；應徵者本人還是可以要一份副本
+  if p_kind = 'company' and iv.stopped_at(p_candidate, v_at) then raise exception 'candidate_disabled'; end if;
+  insert into iv.audit (tenant_id, actor, action, target, at) values (iv.tenant(), iv.me(), 'candidates.export_' || p_kind, p_candidate::text, v_at);
   update iv.closings set exported_at = v_at where candidate_id = p_candidate;
   return v_at;
 end $$;
@@ -132,18 +149,18 @@ end $$;
 create function iv.closing_counts() returns table (job_id uuid, title text, led boolean, mine boolean, still_open bigint, waiting bigint, disabled bigint, asked bigint)
 language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select j.id, j.title, iv.has_lead(j.id), iv.leads(j.id), count(c.id) filter (where c.status = 'active' and j.status = 'closed'),
-    count(c.id) filter (where c.status = 'closed' and iv.keep_time(c.id) is null), count(c.id) filter (where c.status = 'disabled'),
+    count(c.id) filter (where c.status = 'closed' and iv.keep_time(c.id) is null and not iv.stopped_at(c.id, now())), count(c.id) filter (where iv.stopped_at(c.id, now())),
     count(c.id) filter (where exists (select 1 from iv.requests r where r.candidate_id = c.id and r.kind = 'delete' and r.handled_by is null))
     from iv.jobs j left join iv.candidates c on c.job_id = j.id
     where j.tenant_id = iv.tenant() and (iv.is_admin() or iv.leads(j.id)) group by j.id $$;
 
 -- ---- 停用之後，面試官看不到內容；負責人還看得到，才能決定刪除 ----
 create function iv.assigned_sees(p_candidate uuid) returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
-  select iv.assigned(p_candidate) and exists (select 1 from iv.candidates c where c.id = p_candidate and c.status <> 'disabled') $$;
+  select iv.assigned(p_candidate) and not iv.stopped_at(p_candidate, now()) $$;
 create function iv.assigned_sees_interview(p_interview uuid) returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select exists (select 1 from iv.interviews i where i.id = p_interview and i.tenant_id = iv.tenant() and iv.assigned_sees(i.candidate_id)) $$;
 drop policy see on iv.candidates;
-create policy see on iv.candidates for select to iv_app using (tenant_id = iv.tenant() and (iv.leads(job_id) or (status <> 'disabled' and iv.assigned(id))));
+create policy see on iv.candidates for select to iv_app using (tenant_id = iv.tenant() and (iv.leads(job_id) or iv.assigned_sees(id)));
 drop policy see on iv.resumes;
 create policy see on iv.resumes for select to iv_app using (tenant_id = iv.tenant() and (iv.leads_candidate(candidate_id) or iv.assigned_sees(candidate_id)));
 drop policy see on iv.consents;
@@ -161,9 +178,9 @@ create policy see on iv.ai_scores for select to iv_app
   using (tenant_id = iv.tenant() and not iv.blind(interview_id) and (iv.leads_interview(interview_id) or iv.assigned_sees_interview(interview_id)));
 
 -- ---- 既有資料：已結案、停用卻沒有紀錄的補一筆，30 天從套用這一刻起算 ----
-insert into iv.closings (tenant_id, job_id, candidate_id, keep_at, disabled_at)
-  select tenant_id, job_id, id, iv.keep_time(id), case status when 'disabled' then now() end from iv.candidates where status <> 'active'
-  on conflict (candidate_id) do update set keep_at = excluded.keep_at, disabled_at = excluded.disabled_at;
+insert into iv.closings (tenant_id, job_id, candidate_id, keep_at, disabled_at, exported_at)
+  select tenant_id, job_id, id, iv.keep_time(id), case status when 'disabled' then now() end, iv.last_export(id) from iv.candidates where status <> 'active'
+  on conflict (candidate_id) do update set keep_at = excluded.keep_at, disabled_at = excluded.disabled_at, exported_at = greatest(closings.exported_at, excluded.exported_at);
 
 -- ---- 權限：只留函式這一條路 ----
 drop policy remove on iv.candidates;
@@ -171,9 +188,9 @@ drop policy make on iv.closings;
 drop policy change on iv.closings;
 revoke delete, update (status) on iv.candidates from iv_app;
 revoke insert (tenant_id, job_id, candidate_id), update (reminded_at, keep_at, exported_at, deleted_at) on iv.closings from iv_app;
-revoke all on function iv.closing_last_day(timestamptz), iv.closing_due(timestamptz, timestamptz), iv.keep_time(uuid), iv.note_keep(), iv.close_candidates(uuid[], uuid[]), iv.note_export(uuid, text),
+revoke all on function iv.closing_last_day(timestamptz), iv.closing_due(timestamptz, timestamptz), iv.keep_time(uuid), iv.note_keep(), iv.stopped_at(uuid, timestamptz), iv.stopped(uuid), iv.last_export(uuid), iv.close_candidates(uuid[], uuid[]), iv.note_export(uuid, text),
   iv.delete_candidate(uuid, text), iv.closing_run(integer), iv.closing_counts(), iv.assigned_sees(uuid), iv.assigned_sees_interview(uuid) from public;
-grant execute on function iv.closing_last_day(timestamptz), iv.closing_due(timestamptz, timestamptz), iv.close_candidates(uuid[], uuid[]), iv.note_export(uuid, text),
+grant execute on function iv.closing_last_day(timestamptz), iv.closing_due(timestamptz, timestamptz), iv.stopped(uuid), iv.close_candidates(uuid[], uuid[]), iv.note_export(uuid, text),
   iv.delete_candidate(uuid, text), iv.closing_counts(), iv.assigned_sees(uuid), iv.assigned_sees_interview(uuid) to iv_app;
 grant usage on schema iv to iv_job;
 grant execute on function iv.closing_run(integer) to iv_job;
