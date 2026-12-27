@@ -9,18 +9,21 @@ use interview_audio::Device;
 use opensaid_live::ears::Listener;
 use opensaid_live::http::Http;
 use opensaid_live::login::Login;
-use opensaid_live::{Access, Desk, Lang, Refused, Speaker, SystemClock};
+use opensaid_live::{Access, Desk, Lang, Refused, Sending, Speaker, SystemClock};
 use serde_json::{Value, json};
 use tauri::ipc::CapabilityBuilder;
 use tauri::menu::{Menu, MenuItem, Submenu};
-use tauri::webview::{Cookie, NewWindowResponse, WebviewWindowBuilder};
+use tauri::webview::{Cookie, NewWindowResponse, PageLoadEvent, WebviewWindowBuilder};
 use tauri::{App, AppHandle, Builder, Emitter, Manager, RunEvent, Runtime, Url, WebviewWindow};
 
 pub use commands::COMMANDS;
 
 const LOCAL_PAGE: &str = "tauri://localhost/";
+const STOP: &str = "tauri://localhost/stop";
 /// 等瀏覽器登入最多這麼久；ui/main.js 也是 10 分鐘
 const WAIT: Duration = Duration::from_secs(600);
+/// 停止收音後，最多等這麼久把最後幾句收好
+const LAST: Duration = Duration::from_secs(6);
 
 /// 放憑證的地方
 pub trait Vault: Send {
@@ -74,6 +77,8 @@ pub fn guard(url: &Url, home: &Url) -> Go {
 }
 /// 可以在視窗裡打開嗎；不行的話，該去哪就去哪
 fn may<R: Runtime>(app: &AppHandle<R>, url: &Url) -> bool {
+    // 本機頁的「停止收音」是一個連結：本機頁叫不動 live_stop
+    if url.as_str() == STOP { lock(&app.state::<Shell>().desk).stop(); return false; }
     match guard(url, &app.state::<Shell>().home) {
         Go::Here => return true,
         Go::Browser => system::browser(url),
@@ -130,22 +135,48 @@ fn came_back<R: Runtime>(app: &AppHandle<R>, link: &Url) {
         enter(app)
     });
     let _ = w.set_focus();
-    if done.is_err() && !still_listening(&w, &shell) { local_page(&w, "failed"); }
+    if done.is_err() { local_page(&w, "failed"); }
 }
-/// 收音中不能把人留在本機頁，那裡沒有停止鈕：回到原來那一頁
+/// 收音中取消登入：回到原來那一頁接著看
 fn still_listening<R: Runtime>(w: &WebviewWindow<R>, shell: &Shell) -> bool {
     if !lock(&shell.desk).listening() { return false; }
     lock(&shell.back).take().is_some_and(|to| w.navigate(to).is_ok())
 }
-/// 沒存完的句子留在加密檔，再登入就會接著送
-fn sign_out<R: Runtime>(app: &AppHandle<R>) {
+/// 停止收音、送完、作廢憑證，再清掉這台電腦上的。還有句子沒送出就先問，anyway 是問過了
+fn sign_out<R: Runtime>(app: &AppHandle<R>, anyway: bool) {
     let (shell, Some(w)) = (app.state::<Shell>(), window(app)) else { return };
+    if let Some(here) = site_page(&w, &shell) { *lock(&shell.back) = Some(here); }
+    *lock(&shell.login) = None;
+    local_page(&w, "leaving");
     lock(&shell.desk).stop();
+    let busy = || { let d = lock(&shell.desk); d.listening() || !anyway && d.unsent() > 0 && d.state().sending == Sending::Ok };
+    until(LAST, || !busy());
+    let left = lock(&shell.desk).unsent();
+    if left > 0 && !anyway { return local_page(&w, &format!("unsent={left}")); }
+
+    let revoked = shell.http.revoke().is_ok();
     lock(&shell.vault).clear();
     shell.http.set_token(None);
-    (*lock(&shell.login), *lock(&shell.back)) = (None, None);
+    lock(&shell.desk).forget();
+    (*lock(&shell.back), *lock(&shell.entered)) = (None, None);
+    // 伺服器作廢不了視窗裡的 cookie，一定要看到它不見了才算
     let _ = w.clear_all_browsing_data();
-    local_page(&w, "");
+    let clean = until(Duration::from_secs(3), || w.cookies().is_ok_and(|all| {
+        let mut ours = all.into_iter().filter(|c| c.name() == "iv_session").peekable();
+        let none = ours.peek().is_none();
+        for c in ours { let _ = w.delete_cookie(c); }
+        none
+    }));
+    local_page(&w, match (clean, revoked) { (true, true) => "out", (true, false) => "out=token", (false, true) => "out=cookie", (false, false) => "out=both" });
+}
+/// 等到好了為止，最多等這麼久；回傳好了沒
+fn until(most: Duration, ok: impl Fn() -> bool) -> bool {
+    let t = Instant::now();
+    loop {
+        if ok() { return true; }
+        if t.elapsed() >= most { return false; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 fn site_page<R: Runtime>(w: &WebviewWindow<R>, shell: &Shell) -> Option<Url> { w.url().ok().filter(|u| u.origin() == shell.home.origin()) }
 fn local_page<R: Runtime>(w: &WebviewWindow<R>, say: &str) { let _ = Url::parse(&format!("{LOCAL_PAGE}?{say}")).map(|u| w.navigate(u)); }
@@ -195,7 +226,7 @@ fn desk_open<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     enter(&app).map_err(|e| match e { Refused::SignedOut => "signed_out".into(), Refused::Offline => "offline".into(), Refused::Code(c) => c })
 }
 #[tauri::command(async)]
-fn desk_sign_out<R: Runtime>(app: AppHandle<R>) { sign_out(&app) }
+fn desk_sign_out<R: Runtime>(app: AppHandle<R>, anyway: Option<bool>) { sign_out(&app, anyway == Some(true)) }
 
 // ───── 組起來
 
@@ -220,11 +251,20 @@ pub fn make<R: Runtime>(builder: Builder<R>, home: &Url, parts: Parts) -> tauri:
             NewWindowResponse::Deny
         })
         .on_download(|_, _| false)
+        .on_page_load(|w, e| if e.event() == PageLoadEvent::Finished {
+            let on = lock(&w.state::<Shell>().desk).listening();
+            tell(&w, on);
+        })
         .build()?;
 
     let handle = app.handle().clone();
     std::thread::spawn(move || run_desk(&handle));
     Ok(app)
+}
+/// 不管在哪一頁都看得到正在收音：視窗標題，加上本機頁自己的一塊
+fn tell<R: Runtime>(w: &WebviewWindow<R>, on: bool) {
+    let _ = w.set_title(if on { "正在收音 — OpenSaid" } else { "OpenSaid" });
+    if w.url().is_ok_and(|u| u.scheme() == "tauri") { let _ = w.eval(format!("listening({on})")); }
 }
 /// 規則那一半要一直有人叫；有變就告訴畫面
 fn run_desk<R: Runtime>(app: &AppHandle<R>) {
@@ -232,7 +272,10 @@ fn run_desk<R: Runtime>(app: &AppHandle<R>) {
     loop {
         let (change, on) = { let mut d = lock(&shell.desk); (d.step(), d.listening()) };
         if let Some(s) = change { let _ = app.emit_to("main", "live", s); }
-        if on != awake.is_some() { awake = on.then(system::Awake::new); }
+        if on != awake.is_some() {
+            awake = on.then(system::Awake::new);
+            if let Some(w) = window(app) { tell(&w, on); }
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
 }
@@ -249,17 +292,24 @@ pub fn run() {
     let builder = Builder::default()
         .menu(|app| {
             let menu = Menu::default(app)?;
-            menu.insert(&Submenu::with_items(app, "帳號", true, &[&MenuItem::with_id(app, "sign_out", "登出這台電腦", true, None::<&str>)?])?, 1)?;
+            let item = |app, id: &str, name: &str| MenuItem::with_id(app, id, name, true, None::<&str>);
+            menu.insert(&Submenu::with_items(app, "帳號", true, &[&item(app, "sign_out", "登出這台電腦")?])?, 1)?;
+            // 網站打不開、畫面空白時也停得了
+            menu.insert(&Submenu::with_items(app, "收音", true, &[&item(app, "stop", "停止收音")?])?, 2)?;
             Ok(menu)
         })
-        .on_menu_event(|app, e| if e.id() == "sign_out" { let app = app.clone(); std::thread::spawn(move || sign_out(&app)); });
+        .on_menu_event(|app, e| match e.id().as_ref() {
+            "sign_out" => { let app = app.clone(); std::thread::spawn(move || sign_out(&app, false)); }
+            "stop" => lock(&app.state::<Shell>().desk).stop(),
+            _ => {}
+        });
     make(builder, &home, Parts { desk, http, vault: Box::new(vault) }).expect("OpenSaid could not start").run(|app, e| match e {
         RunEvent::Opened { urls } => for url in urls { let app = app.clone(); std::thread::spawn(move || came_back(&app, &url)); },
-        // 關掉 App 前把最後幾句收好，最多等 6 秒
+        // 關掉 App 前把最後幾句收好
         RunEvent::Exit => {
-            let (shell, t) = (app.state::<Shell>(), Instant::now());
+            let shell = app.state::<Shell>();
             lock(&shell.desk).stop();
-            while lock(&shell.desk).listening() && t.elapsed() < Duration::from_secs(6) { std::thread::sleep(Duration::from_millis(50)); }
+            until(LAST, || !lock(&shell.desk).listening());
         }
         _ => {}
     });

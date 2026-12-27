@@ -11,7 +11,8 @@ use tauri::Url;
 
 use crate::Vault;
 
-const NAME: &str = "com.opensaid.interviewer";
+/// 鑰匙圈與資料夾的名字。開發版分開放，不會碰到正式版的
+const NAME: &str = if cfg!(debug_assertions) { "com.opensaid.interviewer.dev" } else { "com.opensaid.interviewer" };
 
 /// 用系統的程式打開（瀏覽器、信件、系統設定）
 fn open(what: &str) { let _ = Command::new("/usr/bin/open").arg(what).spawn().map(|mut c| std::thread::spawn(move || c.wait())); }

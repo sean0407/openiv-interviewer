@@ -45,6 +45,11 @@ impl Http {
         headers.get_all("set-cookie").iter().filter_map(|c| c.to_str().ok()).find(|c| c.starts_with("iv_session=")).map(String::from).ok_or(Refused::Offline)
     }
 
+    /// 作廢這台電腦的憑證；早就無效了也算好。會等
+    pub fn revoke(&self) -> Result<(), Refused> {
+        match self.mine().and_then(|t| self.call("DELETE", "session", None, Some(t))) { Ok(_) | Err(Refused::SignedOut) => Ok(()), Err(e) => Err(e) }
+    }
+
     fn mine(&self) -> Result<String, Refused> { lock(&self.token).clone().ok_or(Refused::SignedOut) }
 
     fn ask(&self, ask: Ask) -> Result<Reply, Refused> {
@@ -77,12 +82,13 @@ impl Http {
         if let Some(t) = token { r = r.header("authorization", format!("Bearer {t}")); }
         let sent = match body {
             Some(b) => r.header("content-type", "application/json").body(b.to_string()).map(|r| self.agent.run(r)),
-            None if method == "GET" => r.body(()).map(|r| self.agent.run(r)),
+            None if method == "GET" || method == "DELETE" => r.body(()).map(|r| self.agent.run(r)),
             None => r.body("").map(|r| self.agent.run(r)),
         };
         let mut res: Response<Body> = sent.map_err(|_| Refused::Offline)?.map_err(|_| Refused::Offline)?;
         let v: Option<Value> = res.body_mut().read_to_vec().ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(Value::is_object);
         match (res.status().as_u16(), v) {
+            (204, _) if method == "DELETE" => Ok((res.headers().clone(), Value::Null)),
             (200..300, Some(v)) => Ok((res.headers().clone(), v)),
             // 太多次（429）等一下就好，也算暫時的
             (n @ 400..500, Some(v)) if n != 429 => Err(match v["error"]["code"].as_str() { Some("signed_out") => Refused::SignedOut, Some(c) => Refused::Code(c.into()), None => Refused::Offline }),

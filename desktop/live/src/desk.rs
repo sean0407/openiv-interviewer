@@ -51,7 +51,7 @@ impl Item {
     fn shown(&self) -> Shown { Shown { line: self.line.clone(), saved: self.done() } }
 }
 
-enum Job { Save(String, Vec<String>), Speaker(String, String, Speaker), End(String) }
+enum Job { Save(String, Vec<String>), Speaker(String, String, Speaker), End(String), Check(String) }
 
 pub struct Desk {
     ears: Box<dyn Ears>,
@@ -87,6 +87,8 @@ pub struct Desk {
     ends: Vec<String>,
     /// 伺服器不再收的
     dead: HashSet<String>,
+    /// 伺服器說沒有這一場，還有字在這裡：再問一次才刪
+    doubt: Vec<String>,
     ids: u64,
     /// 在路上的查詢或開始；在路上的存檔（一次一個）
     asking: Option<u64>,
@@ -114,7 +116,7 @@ impl Desk {
             interview: ends.last().or(items.last().map(|i| &i.interview)).cloned(),
             ended: false, problem: None, dropped: 0, lang: Lang::ZhTw, partial: None, downloading: false, chosen: vec![],
             mic: Mic::Off, want: None, opened: now, base: 0, last_ms: 0, terms: vec![], muted: false, changing: None,
-            items, ends, dead: HashSet::new(), ids: 0, asking: None, sending: None, look_at: now, retry_at: now, fails: 0, offline: false, signed_out: false,
+            items, ends, dead: HashSet::new(), doubt: vec![], ids: 0, asking: None, sending: None, look_at: now, retry_at: now, fails: 0, offline: false, signed_out: false,
             stale: false, keep_at: now, seq: 0, gone: vec![], told: None,
         };
         d.told = Some(d.view());
@@ -177,6 +179,21 @@ impl Desk {
     }
     /// 麥克風開著，或正在開關
     pub fn listening(&self) -> bool { self.mic != Mic::Off }
+    /// 還沒存到公司的句數，每一場都算
+    pub fn unsent(&self) -> usize { self.left().count() }
+    /// 這台電腦登出：每一場的字都刪掉，也不再收
+    pub fn forget(&mut self) {
+        self.close();
+        self.remove(|_| true);
+        (self.interview, self.problem, self.partial, self.dropped, self.ended, self.muted) = (None, None, None, 0, false, true);
+        (self.asking, self.sending, self.offline, self.signed_out) = (None, None, false, false);
+        self.terms.clear();
+        self.ends.clear();
+        self.doubt.clear();
+        self.dead.clear();
+        (self.stale, self.keep_at) = (true, self.now);
+        self.persist();
+    }
     pub fn state(&self) -> State { State { lines: self.mine().map(Item::shown).collect(), ..self.view() } }
 
     /// 做一次該做的事。有變才回；lines 只有新增或改過的
@@ -321,7 +338,10 @@ impl Desk {
                 (self.opened, self.mic) = (self.now, Mic::Opening);
                 self.ears.open(self.want.take(), self.lang);
             }
-            Err(Refused::Code(c)) => self.refused(&interview, &c),
+            Err(Refused::Code(c)) => {
+                self.refused(&interview, &c);
+                if c == "not_found" { self.missing(&interview); }
+            }
             // 收音中連不上或登入過期：照樣收音
             Err(e) if starting => {
                 self.problem = Some(if e == Refused::SignedOut { "signed_out" } else { "offline" }.into());
@@ -359,6 +379,19 @@ impl Desk {
         self.close();
     }
 
+    /// 伺服器說沒有這一場：這裡還有字就先記著，再問一次
+    fn missing(&mut self, interview: &str) {
+        if !self.items.iter().any(|i| i.interview == interview) { self.refused(interview, "not_found"); }
+        else if !self.doubt.iter().any(|d| d == interview) { self.doubt.push(interview.into()); }
+    }
+    /// 問了兩次都沒有：這一場的字全部刪掉
+    fn gone(&mut self, interview: &str) {
+        let n = self.items.iter().filter(|i| i.interview == interview && !i.saved).count();
+        self.remove(|i| i.interview == interview);
+        self.refused(interview, "not_found");
+        if self.interview.as_deref() == Some(interview) { (self.muted, self.partial, self.dropped) = (true, None, n); }
+    }
+
     // ───── 存到公司
 
     fn mine(&self) -> impl Iterator<Item = &Item> { self.items.iter().filter(|i| self.interview.as_ref() == Some(&i.interview)) }
@@ -367,7 +400,9 @@ impl Desk {
         let until = self.changing.unwrap_or(self.now);
         let open = |i: &&mut Item| !i.bad && !self.dead.contains(&i.interview);
         let mut due = self.items.iter_mut().filter(open).filter(|i| !i.saved && i.heard.is_none_or(|h| h.1 <= until)).peekable();
-        let (job, ask) = if let Some(first) = due.peek() {
+        let (job, ask) = if let Some(interview) = self.doubt.first().cloned() {
+            (Job::Check(interview.clone()), Ask::Look { interview })
+        } else if let Some(first) = due.peek() {
             let (interview, alone) = (first.interview.clone(), first.alone);
             let batch = due.filter(|i| i.interview == interview && (alone || !i.alone)).take(if alone { 1 } else { BATCH });
             let lines: Vec<Line> = batch.map(|i| { i.sent = true; i.line.clone() }).collect();
@@ -386,6 +421,10 @@ impl Desk {
     fn delivered(&mut self, job: Job, r: Result<Reply, Refused>) {
         self.heard_back(&r);
         self.stale = true;
+        let job = match job {
+            Job::Check(i) => return self.checked(&i, r),
+            job => job,
+        };
         if r.is_ok() { self.retry(); }
         match (job, r) {
             (Job::Save(_, ids), Ok(Reply::Saved(saved))) => {
@@ -398,7 +437,11 @@ impl Desk {
             }
             (Job::Speaker(_, id, who), Ok(_)) => for i in self.items.iter_mut().filter(|i| i.line.client_id == id && i.line.speaker == who) { i.patch = false; },
             // 改不了：畫面會標「還沒存」
-            (Job::Speaker(_, id, _), Err(Refused::Code(c))) if c != "no_consent" => for i in self.items.iter_mut().filter(|i| i.line.client_id == id) { i.bad = true; },
+            (Job::Speaker(e, id, _), Err(Refused::Code(c))) if c != "no_consent" => {
+                for i in self.items.iter_mut().filter(|i| i.line.client_id == id) { i.bad = true; }
+                if c == "not_found" { self.missing(&e); }
+            }
+            (Job::Save(i, _) | Job::End(i), Err(Refused::Code(c))) if c == "not_found" => self.missing(&i),
             (Job::End(e), Ok(_)) => {
                 self.ends.retain(|x| *x != e);
                 self.ended |= self.interview.as_ref() == Some(&e);
@@ -409,6 +452,20 @@ impl Desk {
             _ => self.later(),
         }
     }
+    /// 再問一次的結果。只有又說沒有才刪；連不上或要登入就等一下再問
+    fn checked(&mut self, interview: &str, r: Result<Reply, Refused>) {
+        let known = !matches!(r, Err(Refused::Offline | Refused::SignedOut));
+        if known { self.doubt.retain(|d| d != interview); }
+        match r {
+            Err(Refused::Code(c)) if c == "not_found" => self.gone(interview),
+            Err(Refused::Code(c)) => self.refused(interview, &c),
+            Ok(Reply::Look(Look { transcript: false, .. })) => self.withdrawn(interview),
+            Ok(Reply::Look(Look { status, .. })) if status == "ended" => self.refused(interview, "interview_ended"),
+            Err(Refused::SignedOut) => {}
+            // 還在：等一下再送
+            _ => { if known { self.dead.remove(interview); } self.later(); }
+        }
+    }
     fn later(&mut self) {
         self.retry_at = self.now + Duration::from_secs(RETRY[self.fails.min(RETRY.len() - 1)]);
         self.fails += 1;
@@ -416,13 +473,15 @@ impl Desk {
 
     // ───── 電腦上的檔案
 
+    /// 還沒存好的。已經結束的一場，有問題的那句永遠存不進去了，不算
+    fn left(&self) -> impl Iterator<Item = &Item> { self.items.iter().filter(|i| !i.done() && !(i.bad && self.dead.contains(&i.interview))) }
+
     fn persist(&mut self) {
         if !self.stale || self.now < self.keep_at { return; }
         // 別場的存好就不用記得
         let now = self.interview.clone();
         self.items.retain(|i| !i.done() || now.as_ref() == Some(&i.interview));
-        // 已經結束的一場，有問題的那句永遠存不進去了
-        let left: Vec<&Item> = self.items.iter().filter(|i| !i.done() && !(i.bad && self.dead.contains(&i.interview))).collect();
+        let left: Vec<&Item> = self.left().collect();
         let ok = if left.is_empty() && self.ends.is_empty() { self.keep.clear(); true }
             else { serde_json::to_vec(&(left, &self.ends)).is_ok_and(|b| self.keep.save(&b).is_ok()) };
         // 寫不進去（例如磁碟滿了）：不停收音，等一下再試
