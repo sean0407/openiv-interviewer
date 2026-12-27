@@ -45,7 +45,7 @@ async function decisionsOf(q: Query, candidates: string[]): Promise<Map<string, 
 
 export async function history(q: Query, candidate: unknown): Promise<History> {
   const id = uuid(candidate).toLowerCase();
-  const [r] = await q(`select c.id, c.name, case when iv.stopped(c.id) then 'disabled' else c.status end as status, c.job_id, j.title, iv.owes_scores(c.id) as locked from iv.candidates c join iv.jobs j on j.id = c.job_id
+  const [r] = await q(`select c.id, c.name, case when c.status <> 'active' and iv.stopped(c.id) then 'disabled' else c.status end as status, c.job_id, j.title, iv.owes_scores(c.id) as locked from iv.candidates c join iv.jobs j on j.id = c.job_id
     where c.id = $1 and iv.leads(c.job_id)`, [id]);
   if (!r) throw new UserError("not_found");
   return { id: r.id, name: r.name, status: r.status, job: { id: r.job_id, title: r.title }, locked: r.locked, decisions: (await decisionsOf(q, [id])).get(id)! };
@@ -90,7 +90,7 @@ export async function compare(q: Query, job: unknown, ids?: unknown): Promise<Co
   const chosen = all.filter((c) => want.has(c.id));
   if (chosen.length !== want.size) throw new UserError("not_found");
   // 我還欠分的，資料庫不給看決定，所以要另外算進來
-  const stopped = await q(`select * from (select c.id, c.name, case when iv.stopped(c.id) then 'disabled' else c.status end as status, c.created_at, iv.owes_scores(c.id) as locked
+  const stopped = await q(`select * from (select c.id, c.name, case when c.status <> 'active' and iv.stopped(c.id) then 'disabled' else c.status end as status, c.created_at, iv.owes_scores(c.id) as locked
     from iv.candidates c where c.job_id = $1 and c.status <> 'active') c
     where locked or exists (select 1 from iv.decisions d where d.candidate_id = c.id) order by created_at, id`, [j.id]);
   const list = chosen.map((c) => c.id as string), met = await metBy(q, list), decided = await decisionsOf(q, list);

@@ -225,6 +225,15 @@ async function closing(t: Pages) {
   await t.look(boss, "closing-disabled");
   await boss.goto(`${t.base}/closing/${keep.candidate}`);
   assert.match(await text(boss), /同意留用/);
+  // 本人撤回會怎樣：最後一天整天還沒過，隔天起就是馬上停用
+  for (const [days, says, not, name] of [[30, /如果本人撤回，過了 \d+ 年 \d+ 月 \d+ 日就會停用/, /馬上停用/, "closing-keep"], [31, /如果本人撤回，會馬上停用/, /就會停用/, "closing-keep-late"]] as const) {
+    await k.aged(keep, days);
+    await boss.reload();
+    const now = await region(boss, "目前狀態").innerText();
+    assert.match(now, says);
+    assert.doesNotMatch(now, not);
+    await t.look(boss, name);
+  }
   await boss.goto(`${t.base}/closing/${owe.candidate}`);
   assert.equal(await button(boss, "下載公司留存檔").count(), 0);
   assert.match(await region(boss, "下載").innerText(), /交[^。]*評分|評分[^。]*交/);
