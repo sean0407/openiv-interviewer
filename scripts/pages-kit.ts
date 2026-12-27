@@ -107,6 +107,9 @@ export async function openPages() {
           if (el.matches("input:not([type=hidden], [type=checkbox]), select, textarea") && parseFloat(getComputedStyle(el).fontSize) < 16) out.push(`${what} has small type`);
           if (el.matches("summary, nav a, button, .button, h1, h2, strong") && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== "inline") out.push(`${what} is cut short`);
         }
+        // Chrome 的截圖最高 16384 像素，再長的部分會變成重複的開頭，看圖的人不會發現
+        const high = document.documentElement.scrollHeight * devicePixelRatio;
+        if (high > 16384) out.push(`page is ${high} pixels high, too long for one picture`);
         return out;
       });
       problems.push(...bad.map((b) => `${name} ${width}: ${b}`));
