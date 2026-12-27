@@ -1,0 +1,21 @@
+/* 應徵者頁：多半用手機看，字比公司內部的頁面大一點。 */
+.visit { max-width: 720px; font-size: 16px; }
+.visit h1 + p { margin-top: var(--s2); }
+.facts { display: grid; gap: var(--s3); }
+.facts li { display: grid; grid-template-columns: 6em minmax(0, 1fr); gap: 0 var(--s3); }
+.facts strong { font-weight: 600; }
+.jump { margin-top: var(--s4); }
+.dots { list-style: disc; padding-left: 1.4em; display: grid; gap: var(--s1); }
+.choice { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--s3); }
+.choice label { display: flex; align-items: center; gap: var(--s3); min-height: var(--control); font-size: 16px; font-weight: 600; }
+.choice label input { flex: none; width: 22px; height: 22px; }
+.about { display: grid; gap: var(--s2); padding-left: calc(22px + var(--s3)); }
+.sub { margin: 0 0 var(--s2); font-size: 16px; font-weight: 600; }
+.requests { display: grid; gap: var(--s3); }
+.requests li { display: grid; gap: var(--s1); border-top: 1px solid var(--line); padding-top: var(--s3); }
+.requests strong { font-weight: 600; }
+.reply { padding-left: var(--s3); border-left: 3px solid var(--line); }
+@media (max-width: 480px) {
+  .facts li { grid-template-columns: minmax(0, 1fr); }
+  .about { padding-left: 0; }
+}
