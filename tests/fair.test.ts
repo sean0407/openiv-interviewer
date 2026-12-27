@@ -1018,16 +1018,17 @@ describe("速度：字數變成 4 倍，時間也差不多 4 倍，不會越長�
   const fill = (word: string, size: number) => word.repeat(Math.ceil(size / word.length)).slice(0, size);
   /**
    * 比兩種長度的時間，不看絕對值：機器忙的時候兩邊一起慢。線性大約是 4 倍，平方是 16 倍。交錯著量、各取最快的一次。
-   * 時間很短，剛好被別的程式插隊就會失準，所以超標時重量；真的不是線性的，每一輪都會超標。
+   * 短的連跑四次再平均，兩邊每次花的時間才差不多長，被別的程式插隊的機會也一樣。
+   * 還是超標就等一下再量，前面量到的最快一次留著；真的不是線性的，量幾輪都會超標。
    */
-  function linear(small: string, large: string, times = 3) {
-    const tried: string[] = [];
+  async function linear(small: string, large: string, times = 3) {
+    const best = [Infinity, Infinity], tried: string[] = [];
     for (let round = 0; round < 3; round++) {
-      const best = [Infinity, Infinity];
+      if (round) await new Promise((done) => setTimeout(done, 200));
       for (let n = 0; n < times; n++) for (const [i, x] of [small, large].entries()) {
-        const start = performance.now();
-        unfair(x, "question"); unfair(x, "text");
-        best[i] = Math.min(best[i]!, performance.now() - start);
+        const again = i ? 1 : 4, start = performance.now();
+        for (let k = 0; k < again; k++) { unfair(x, "question"); unfair(x, "text"); }
+        best[i] = Math.min(best[i]!, (performance.now() - start) / again);
       }
       const [a, b] = best as [number, number];
       assert.ok(b < 5_000, `花了 ${Math.round(b)} 毫秒，像是卡死了`);
