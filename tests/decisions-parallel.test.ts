@@ -1,6 +1,6 @@
-// 真的同時：兩位負責人同時決定、連點、決定時剛好結案、刪除或不再是負責人。真的 Postgres、多條連線、網站身分。寫功能的人不能改這個檔。
+// 真的同時：兩位負責人同時決定、連點、決定時剛好結案、刪除、不再是負責人，或自己那場剛開始。真的 Postgres、多條連線、網站身分。寫功能的人不能改這個檔。
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import type { Query } from "../core/db.ts";
 import * as d from "../core/decisions.ts";
 import { codeOf } from "../core/errors.ts";
@@ -34,13 +34,19 @@ test("兩位負責人同時做不同的決定：只有一個成功，另一個�
   }
 });
 
-test("連點：兩次都說成功，是同一筆", SLOW, async () => {
+test("連點：兩次都說成功，是同一筆；看過之後再送同樣內容又連點，只多一筆", SLOW, async () => {
   const c = await k.company();
   for (let i = 0; i < ROUNDS; i++) {
-    const r = await k.interview(c, { talk: [] }), [a, b] = await pg.together([send(r, r.lead), send(r, r.lead)]);
-    for (const x of [a!, b!]) if (x.error) throw x.error;
-    assert.deepEqual(a!.value, b!.value);
-    assert.equal((await k.rows(r.candidate)).length, 1);
+    const r = await k.interview(c, { talk: [] });
+    let seen: string | null = null;
+    for (const n of [1, 2]) {
+      const [a, b]: Outcome<d.Decision>[] = await pg.together([send(r, r.lead, { seen }), send(r, r.lead, { seen })]);
+      for (const x of [a!, b!]) if (x.error) throw x.error;
+      assert.deepEqual(a!.value, b!.value);
+      assert.equal(a!.value!.previous_id, seen);
+      assert.equal((await k.rows(r.candidate)).length, n);
+      seen = a!.value!.id;
+    }
   }
 });
 
@@ -58,4 +64,39 @@ test("排隊時應徵者被結案、被刪除，或自己不再是負責人：�
     lost(got.second, codes);
     assert.equal((await k.rows(r.candidate)).length, 0, what);
   }
+});
+
+describe("自己被指派的那場剛好開始", () => {
+  /** 負責人自己要面試、還沒開始：現在還可以決定，一開始就不行。 */
+  const waiting = async (c: Awaited<ReturnType<typeof k.company>>) => k.interview(c, { team: [c.lead], status: "planned" });
+  const start = (r: Room, mode = "manual"): [Staff, (q: Query) => Promise<unknown>] => [r.lead, (q) => q("select iv.start_interview($1, $2)", [r.id, mode])];
+  /** 寫進去的決定都要早於開始。在資料庫裡比，時間才夠細。 */
+  const late = (r: Room) => k.sys("select 1 from iv.decisions d join iv.interviews i on i.candidate_id = d.candidate_id where i.id = $1 and d.at >= i.started_at", [r.id]);
+  const raw = (r: Room): [Staff, (q: Query) => Promise<unknown>] => [r.lead, (q) => k.insert(q, r, r.lead)];
+
+  test("先後兩種都對：開始在前就不能決定，決定在前就留著；直接寫資料表也一樣", SLOW, async () => {
+    const c = await k.company();
+    for (const [what, write] of [["網站的決定", send], ["直接寫", raw]] as const) {
+      const a = await waiting(c), after = await pg.inTurn(start(a), write(a, a.lead) as [Staff, (q: Query) => Promise<unknown>]);
+      if (after.first.error) throw after.first.error;
+      lost(after.second, ["own_scores_first"]);
+      assert.equal((await k.rows(a.candidate)).length, 0, what);
+      const b = await waiting(c), before = await pg.inTurn(write(b, b.lead) as [Staff, (q: Query) => Promise<unknown>], start(b));
+      for (const x of [before.first, before.second]) if (x.error) throw x.error;
+      assert.equal((await k.rows(b.candidate)).length, 1, what);
+      assert.deepEqual(await late(b), [], what);
+    }
+  });
+
+  test("真的同時：面試一定開始得了，決定不是在開始前寫好，就是被擋下；不會卡死", SLOW, async () => {
+    const c = await k.company();
+    await k.f.add("quota_ledger", { tenant_id: c.tenant, kind: "trial", amount: ROUNDS });
+    for (let i = 0; i < ROUNDS * 2; i++) {
+      const r = await waiting(c), [began, made] = await pg.together<unknown>([start(r, i % 2 ? "room" : "manual"), send(r, r.lead)]);
+      if (began!.error) throw began!.error;
+      if (made!.error) lost(made!, ["own_scores_first"]);
+      assert.equal((await k.rows(r.candidate)).length, made!.error ? 0 : 1);
+      assert.deepEqual(await late(r), []);
+    }
+  });
 });

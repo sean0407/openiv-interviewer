@@ -4,10 +4,12 @@
 //   /jobs/<職缺>             負責人有連結「比較應徵者」；其他人沒有
 //   /compare/<職缺>          h1「比較應徵者」，寫出職缺名稱。不是負責人是 404。網址可以帶 ?c=<應徵者 id>，重複帶就是好幾位
 //     每一版標準            region「第 n 版評分標準」；用到兩版以上時，頁面寫「評分標準版本不同」
-//     每項能力              table「能力 1：…」；一位應徵者一列，姓名是 rowheader，分數在它右邊
-//     分數                  連結，名稱是「<面試官> 3 分」「AI 參考 4 分」「<面試官> 證據不足」。沒有分數的只寫字：「<面試官> 還沒交分」「引用已變動」「先交出你自己的評分」
+//     每項能力              table「能力 1：…」；一位應徵者一列，姓名是 rowheader，分數在它右邊；分數欄的 columnheader 寫明「1 到 5 分」
+//     分數                  連結，看得到「<面試官> 3 分」「AI 參考 4 分」「<面試官> 證據不足」；名稱還要有應徵者的姓名和能力的名稱，單獨聽也懂。沒有分數的只寫字：「<面試官> 還沒交分」「引用已變動」「先交出你自己的評分」
 //     region「決定」        一位應徵者一個 listitem：姓名、現在的決定或「還沒決定」、連到決定頁的連結
-//     選人                  超過 10 位時，group「選擇應徵者」裡每人一個 checkbox 與按鈕「比較」（可以收在 <details> 裡）；選太多時說明最多 10 位
+//     region「不再進行的應徵者」  一人一個 listitem：姓名與連到決定頁的連結；自己還欠分的寫「先交出你自己的評分」。不寫決定與分數；沒有人可列就沒有這一區
+//     沒有人可以比較        寫「沒有進行中的應徵者」，不寫「還沒有應徵者」
+//     選人                  超過 10 位時，group「選擇應徵者」裡每人一個 checkbox 與按鈕「比較」（可以收在 <details> 裡）；選太多時說明最多 10 位，也不去查分數
 //   /compare/<職缺>/<應徵者>  h1 是姓名。下拉「決定」（值是空字串、hire、again、no，一開始是空的）、欄位「理由」、按鈕「送出決定」；
 //                           按了要再確認：瀏覽器的 confirm，或 <dialog> 裡「確定」開頭的按鈕。region「決定紀錄」列出每一筆：誰、何時、決定、理由
 import assert from "node:assert/strict";
@@ -136,8 +138,13 @@ export default async function compare(t: Pages) {
 
   // ---- 分數點回原話 ----
   await boss.goto(url);
-  assert.equal(await line(1).getByRole("link", { name: /面試官甲\s*3 分/ }).getAttribute("href"), `/scores/${many.id}#talk`);
-  await line(1).getByRole("link", { name: /AI 參考\s*5 分/ }).click();
+  // 單獨聽一個連結也知道是誰、哪項能力、誰給的、幾分
+  const score = (at: Locator, who: string, points: string, name = NAME, skill = SKILLS[0]!) => at.getByRole("link", { name: new RegExp(`^(?=.*${name})(?=.*${skill})(?=.*${who}\\s*${points})`, "s") });
+  assert.equal(await score(line(1), "面試官甲", "3 分").getAttribute("href"), `/scores/${many.id}#talk`);
+  assert.equal(await score(line(2), "面試官甲", "證據不足", NAME, SKILLS[1]).count(), 1);
+  assert.equal(await score(row(table(next, 1), "新版標準的人"), "面試官甲", "5 分", "新版標準的人").count(), 1);
+  assert.equal(await first.getByRole("columnheader", { name: /1 到 5 分/ }).count(), 4, "每張表都說明滿分是幾分");
+  await score(line(1), "AI 參考", "5 分").click();
   await boss.waitForURL(`${t.base}/scores/${many.id}#line-${many.lines[1]}`);
   const said = boss.locator(`[id="line-${many.lines[1]}"]`);
   await said.waitFor();
@@ -275,11 +282,72 @@ export default async function compare(t: Pages) {
   assert.equal(await pick.getByRole("checkbox", { checked: true }).count(), 10, "現在比較的是哪幾位");
   await t.look(boss, "compare-choose");
   for (const box of await pick.getByRole("checkbox").all()) await box.check();
-  await button(pick, "比較").click();
-  await boss.getByText(/最多[^。]*10 位/).first().waitFor();
+  // 把 AI 分數的表暫時改名：這時去查分數，頁面就會壞掉
+  await t.db("alter table iv.ai_scores rename to ai_scores_away");
+  try {
+    await button(pick, "比較").click();
+    await boss.getByText(/最多[^。]*10 位/).first().waitFor();
+    const again = await boss.goto(boss.url());
+    assert.equal(again!.status(), 200, "選太多時還是去查了分數");
+    await boss.getByText(/最多[^。]*10 位/).first().waitFor();
+    assert.equal(await boss.getByRole("checkbox", { checked: true }).count(), 13, "勾過的還在");
+  } finally {
+    await t.db("alter table iv.ai_scores_away rename to ai_scores");
+  }
   await boss.goto(`${url}?c=${newer.candidate}&c=${many.candidate}`);
   assert.equal(await region(boss, /^決定/).getByRole("listitem").count(), 2);
   assert.equal(await row(table(region(boss, /^第 1 版評分標準/), 1), NAME).count(), 1);
+  assert.equal(await region(boss, /^不再進行的應徵者/).count(), 0, "沒有人可列就不要空的一區");
+
+  // ---- 不再進行的應徵者：有紀錄的只給紀錄連結；自己還欠分的一律說先交分，看不出有沒有決定 ----
+  const job3 = await openJob(t, tenant, lead.me, "儲備幹部（不再進行）"), at3 = `${t.base}/compare/${job3}`;
+  await join(job3, second, lead);
+  const s = await k.company({ ...base, job: job3 }), hand = await open("second@compare.test"), gone: Record<string, string> = {};
+  for (const [name, status, team, decided] of [[`${NAME}一`, "closed", [iv], true], ["停用有紀錄", "disabled", [iv], true], ["停用沒紀錄", "disabled", [iv], false],
+    ["欠分有紀錄", "closed", [lead, iv], true], ["欠分沒紀錄", "closed", [lead, iv], false], ["還在進行", "active", [iv], false]] as [string, string, Staff[], boolean][]) {
+    const r = await k.interview(s, { name, team, talk: [] });
+    await k.put(r, iv, [2, 2, 2, 2]);
+    if (decided) {
+      await hand.goto(`${at3}/${r.candidate}`);
+      await choice(hand).selectOption("no");
+      await reason(hand).fill("停用之前寫下的理由");
+      await send(hand);
+      await until("決定沒有存", async () => (await k.rows(r.candidate)).length === 1);
+    }
+    await k.sys("update iv.candidates set status = $2 where id = $1", [r.candidate, status]);
+    gone[name] = r.candidate;
+  }
+  const html = await (await boss.goto(at3))!.text(), old = region(boss, /^不再進行的應徵者/), names = [`${NAME}一`, "停用有紀錄", "欠分有紀錄", "欠分沒紀錄"];
+  assert.equal(await old.getByRole("listitem").count(), names.length);
+  const says: string[] = [];
+  for (const name of names) {
+    const li = old.getByRole("listitem").filter({ hasText: name }), words = await li.innerText();
+    if (name.startsWith("欠分")) says.push(words.replaceAll(name, "")); else assert.equal(await li.getByRole("link").getAttribute("href"), `/compare/${job3}/${gone[name]}`);
+    assert.equal(/先交出你自己的評分/.test(words), name.startsWith("欠分"), name);
+    assert.doesNotMatch(words, /錄取|再面試|還沒決定|\d 分/, name);
+  }
+  assert.equal(says[0], says[1], "欠分的人看得出誰有決定");
+  for (const secret of ["停用沒紀錄", "停用之前寫下的理由"]) assert.ok(!html.includes(secret), secret);
+  assert.deepEqual(await table(boss, 1).getByRole("rowheader").allInnerTexts(), ["還在進行"]);
+  assert.equal(await region(boss, /^決定/).getByRole("listitem").count(), 1);
+  await t.look(boss, "compare-stopped");
+  await t.look(boss, "compare-stopped", true);
+  await old.getByRole("listitem").filter({ hasText: `${NAME}一` }).getByRole("link").click();
+  await boss.waitForURL(`${at3}/${gone[`${NAME}一`]}`);
+  await log(boss).getByText("停用之前寫下的理由").waitFor();
+  assert.equal(await button(boss, "送出決定").count(), 0);
+
+  // ---- 全部停用：有沒有紀錄都不能說「還沒有應徵者」 ----
+  await k.sys("update iv.candidates set status = 'disabled' where job_id = $1", [job3]);
+  await boss.goto(at3);
+  assert.match(await text(boss), /沒有進行中的應徵者/);
+  assert.doesNotMatch(await text(boss), /還沒有應徵者/);
+  assert.equal(await old.getByRole("listitem").count(), names.length);
+  await k.sys("delete from iv.candidates where job_id = $1 and name <> '停用沒紀錄'", [job3]);
+  await boss.goto(at3);
+  assert.match(await text(boss), /沒有進行中的應徵者/);
+  assert.doesNotMatch(await text(boss), /還沒有應徵者/);
+  assert.equal(await old.count(), 0);
 }
 
 /** 別家公司的應徵者。 */

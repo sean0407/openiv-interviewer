@@ -72,10 +72,25 @@ describe("做決定", () => {
     const r = await k.ready(), second = await k.person(r, "第二位負責人", true);
     const a = await k.decide(r, r.lead, { seen: null });
     assert.deepEqual(await k.decide(r, r.lead, { seen: null }), a);
-    assert.deepEqual(await k.decide(r, r.lead, { seen: a.id }), a);
     assert.equal((await k.rows(r.candidate)).length, 1);
+    for (const x of [{ decision: "no" }, { reason: `${WHY}補充` }]) await refused(k.decide(r, r.lead, { ...x, seen: null }), ["changed"], "內容不同不是重送");
     await refused(k.decide(r, second, { seen: null }), ["changed"]);
-    assert.equal((await k.decide(r, second)).previous_id, a.id);
+    const b = await k.decide(r, second);
+    assert.equal(b.previous_id, a.id);
+    await refused(k.decide(r, r.lead, { seen: null }), ["changed"], "後面已經有別人的決定");
+    await refused(k.decide(r, r.lead, { seen: a.id }), ["changed"], "最後一筆是別人寫的");
+    // 回覆還沒到就結案了：那一筆早就寫進去
+    await k.sys("update iv.candidates set status = 'closed' where id = $1", [r.candidate]);
+    assert.deepEqual(await k.decide(r, second, { seen: a.id }), b);
+    assert.equal((await k.rows(r.candidate)).length, 2);
+  });
+
+  test("看過最後一筆再送同樣的內容：是新的一筆；這一筆也可以重送", LIMIT, async () => {
+    const r = await k.ready(), a = await k.decide(r, r.lead, { seen: null }), b = await k.decide(r, r.lead, { seen: a.id });
+    assert.deepEqual([b.id === a.id, b.previous_id, b.decision, b.reason], [false, a.id, a.decision, a.reason]);
+    assert.deepEqual(await k.decide(r, r.lead, { seen: a.id }), b);
+    await refused(k.decide(r, r.lead, { seen: null }), ["changed"], "隔了一筆不是重送");
+    assert.deepEqual((await k.history(r.lead, r)).decisions, [b, a]);
   });
 });
 
@@ -191,21 +206,27 @@ describe("資料庫自己擋", () => {
     assert.deepEqual(await k.rows(r.candidate), []);
   });
 
-  test("既有的決定照先後接起來，之後還能再改；升級不多寫稽核", LIMIT, async () => {
+  /** 只裝到 0008 之前的資料庫。結束要 close。 */
+  async function older() {
     const folder = join(import.meta.dirname, "../db"), files = readdirSync(folder).filter((f) => /^\d+_.*\.sql$/.test(f)).sort(), at = files.findIndex((f) => f.startsWith("0008_"));
     assert.ok(at > 0, "還沒有 db/0008_*.sql");
     const { PGlite } = await import("@electric-sql/pglite");
     const lite = await PGlite.create();
+    const old: Db = { tx: (run) => lite.transaction((t) => run(async (sql, params) => (await t.query<Row>(sql, params as any[])).rows)) as Promise<any>, end: async () => {} };
+    const apply = (name: string) => lite.transaction(async (t) => { await t.exec(readFileSync(join(folder, name), "utf8")); });
+    for (const name of files.slice(0, at)) await apply(name);
+    return { o: decisionKit(() => old), apply, name: files[at]!, rest: files.slice(at), close: () => lite.close() };
+  }
+
+  test("既有的決定照先後接起來，之後還能再改；升級不多寫稽核", LIMIT, async () => {
+    const { o, apply, rest, close } = await older();
     try {
-      const old: Db = { tx: (run) => lite.transaction((t) => run(async (sql, params) => (await t.query<Row>(sql, params as any[])).rows)) as Promise<any>, end: async () => {} };
-      const apply = (list: string[]) => lite.transaction(async (t) => { for (const name of list) await t.exec(readFileSync(join(folder, name), "utf8")); });
-      for (const name of files.slice(0, at)) await apply([name]);
-      const o = decisionKit(() => old), r = await o.ready(), alone = await o.interview(r);
+      const r = await o.ready(), alone = await o.interview(r);
       const put = (x: typeof r, decision: string) => o.run(r.lead, (q) => q("insert into iv.decisions (tenant_id, candidate_id, decided_by, decision, reason) values ($1, $2, $3, $4, $5)", [r.tenant, x.candidate, r.lead.me, decision, WHY]));
       for (const x of ["again", "no", "hire"]) await put(r, x);
       await put(alone, "no");
       const audit = () => o.sys("select count(*)::int as n from iv.audit"), before = await audit(), kept = await o.rows(r.candidate);
-      for (const name of files.slice(at)) await apply([name]);
+      for (const name of rest) await apply(name);
       assert.deepEqual(await audit(), before);
       assert.deepEqual(await o.rows(r.candidate), kept);
       const chain = await o.sys("select id, previous_id from iv.decisions where candidate_id = $1 order by at, id", [r.candidate]);
@@ -214,7 +235,47 @@ describe("資料庫自己擋", () => {
       await o.run(r.lead, (q) => o.insert(q, r, r.lead, { previous: chain[2]!.id }));
       await blocked(o.sys("update iv.decisions set decision = 'no'"), "升級後還是不能改");
     } finally {
-      await lite.close();
+      await close();
+    }
+  });
+
+  test("0008 套用、回復、再套用：決定都在，中間做的也接得上，規則和第一次套用一樣", LIMIT, async () => {
+    const { o, apply, name, close } = await older();
+    try {
+      // 規則的全部樣子：函式、誰看得到、限制、觸發器、欄位、權限
+      const rules = () => o.sys(`select 'f' as kind, proname::text as name, pg_get_functiondef(oid) || coalesce(proacl::text, '') as what from pg_proc where pronamespace = 'iv'::regnamespace
+        union all select 'p', policyname::text, concat_ws(' ', cmd, roles, permissive, qual, with_check) from pg_policies where schemaname = 'iv' and tablename = 'decisions'
+        union all select 'c', conname::text, pg_get_constraintdef(oid) from pg_constraint where conrelid = 'iv.decisions'::regclass
+        union all select 't', tgname::text, tgenabled::text || pg_get_triggerdef(oid) from pg_trigger where tgrelid = 'iv.decisions'::regclass and not tgisinternal
+        union all select 'a', attname::text, concat_ws(' ', atttypid::regtype, attnotnull, attacl) from pg_attribute where attrelid = 'iv.decisions'::regclass and attnum > 0 and not attisdropped order by 1, 2, 3`);
+      const audit = () => o.sys("select count(*)::int as n from iv.audit"), r = await o.ready(), other = await o.interview(r);
+      const pause = () => new Promise((ok) => setTimeout(ok, 5)); // 本機資料庫的時間只到毫秒，太近會分不出先後
+      const old = (x: typeof r, decision: string) => o.run(r.lead, (q) => q("insert into iv.decisions (tenant_id, candidate_id, decided_by, decision, reason) values ($1, $2, $3, $4, $5) returning id", [r.tenant, x.candidate, r.lead.me, decision, WHY]));
+      const chain = async () => (await o.sys("select id, previous_id from iv.decisions where candidate_id = $1 order by at, id", [r.candidate])).map((x) => [x.id, x.previous_id]);
+
+      const before = await rules();
+      await apply(name);
+      const first = await rules(), ids: string[] = [];
+      for (const decision of ["again", "no", "hire"]) { ids.push((await o.run(r.lead, (q) => o.insert(q, r, r.lead, { decision, previous: ids.at(-1) ?? null })))[0]!.id); await pause(); }
+      const kept = await o.rows(r.candidate), logged = await audit();
+
+      await apply(`rollback/${name}`);
+      assert.deepEqual(await rules(), before, "回復後和套用前一樣");
+      assert.deepEqual(await o.rows(r.candidate), kept);
+      assert.deepEqual(await audit(), logged);
+      ids.push((await old(r, "no"))[0]!.id);
+      await old(other, "again");
+      const all = await o.rows(r.candidate), then = await audit();
+
+      await apply(name);
+      assert.deepEqual(await rules(), first, "再套用後和第一次一樣");
+      assert.deepEqual(await o.rows(r.candidate), all);
+      assert.deepEqual(await audit(), then);
+      assert.deepEqual(await chain(), ids.map((id, i) => [id, ids[i - 1] ?? null]));
+      await blocked(o.run(r.lead, (q) => o.insert(q, r, r.lead, { previous: ids[0]! })), "分岔");
+      assert.equal((await o.run(r.lead, (q) => o.insert(q, r, r.lead, { previous: ids.at(-1)! }))).length, 1);
+    } finally {
+      await close();
     }
   });
 });

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import { localDb, type Db } from "../core/db.ts";
-import type { Comparison } from "../core/decisions.ts";
+import { compare, type Comparison } from "../core/decisions.ts";
 import { DECIDES, decisionKit, onlyKnown } from "./decisions-kit.ts";
 import { done, LIMIT, QUOTES, refused, SKILLS } from "./scores-kit.ts";
 
@@ -107,20 +107,38 @@ describe("比較", () => {
 });
 
 describe("選哪幾位", () => {
-  test("沒選是前 10 位；最多 10 位；順序照加入的先後；停用的不列", { timeout: 60_000 }, async () => {
+  test("沒選是前 10 位；最多 10 位；順序照加入的先後；結案和停用的不能選", { timeout: 60_000 }, async () => {
     const c = await k.company(), ids: string[] = [];
     for (let i = 0; i < 12; i++) ids.push(await k.f.candidate(c.tenant, c.job, `第${i}位`));
     await k.joined(ids);
-    await k.sys("update iv.candidates set status = 'closed' where id = $1", [ids[1]]);
     const got = async (list?: unknown) => (await k.compare(c.lead, c.job, list)).candidates.map((x) => x.id);
     assert.deepEqual(await got(), ids.slice(0, 10));
     assert.deepEqual((await k.compare(c.lead, c.job)).all.map((x) => x.id), ids);
     assert.deepEqual(await got([ids[11], ids[2], ids[11]]), [ids[2], ids[11]]);
     assert.deepEqual(await got([...ids.slice(2), ids[2]]), ids.slice(2));
     await refused(got(ids.slice(0, 11)), ["too_many_compared"]);
-    await k.sys("update iv.candidates set status = 'disabled' where id = $1", [ids[0]]);
-    assert.deepEqual(await got(), ids.slice(1, 11));
-    await refused(got([ids[0]]), ["not_found"]);
+    for (const [i, status] of ["disabled", "closed"].entries()) {
+      await k.sys("update iv.candidates set status = $2 where id = $1", [ids[i], status]);
+      await refused(got([ids[i], ids[5]]), ["not_found"], status);
+    }
+    assert.deepEqual(await got(), ids.slice(2));
+    assert.deepEqual((await k.compare(c.lead, c.job)).all.map((x) => x.id), ids.slice(2));
+  });
+
+  test("超過 10 位，或只要名單（空陣列）：不去查分數", LIMIT, async () => {
+    const c = await k.company(), r = await k.interview(c), ids = [r.candidate];
+    await k.put(r, r.iv, [1, 2, 3, 4]);
+    for (let i = 0; i < 10; i++) ids.push(await k.f.candidate(c.tenant, c.job, `第${i}位`));
+    await k.joined(ids);
+    const seen: string[] = [], look = (list?: unknown) => { seen.length = 0; return k.run(c.lead, (q) => compare((sql, params) => { seen.push(sql); return q(sql, params); }, c.job, list)); };
+    const scores = () => seen.filter((sql) => /\biv\.(?:ai_)?scores\b/.test(sql)).length;
+    await look([r.candidate]);
+    assert.ok(scores() > 0, "這個檢查看不到查分數的地方");
+    await refused(look(ids), ["too_many_compared"]);
+    assert.equal(scores(), 0);
+    const x = await look([]);
+    assert.equal(scores(), 0);
+    assert.deepEqual([x.candidates, x.standards, x.all.map((y) => y.id)], [[], [], ids]);
   });
 
   test("混進別的職缺、別家公司、亂打的 id：整批拒絕", LIMIT, async () => {
@@ -129,6 +147,53 @@ describe("選哪幾位", () => {
     await k.run(r.other, (q) => q("insert into iv.job_members (tenant_id, job_id, account_id, lead) values ($1, $2, $3, true)", [r.tenant, r.job2, r.lead.me]));
     assert.deepEqual((await k.compare(r.lead, r.job2)).candidates.map((x) => x.id), [other]);
     for (const bad of [other, far.candidate, randomUUID(), "x' or 1=1", "", null, { id: r.candidate }]) await refused(k.compare(r.lead, r.job, [r.candidate, bad]), ["not_found"], String(bad));
+  });
+});
+
+describe("不再進行的應徵者", () => {
+  test("結案或停用、有決定紀錄的另外列；沒有紀錄的不列；都不進比較", LIMIT, async () => {
+    const c = await k.company(), rooms = [];
+    for (const name of ["結案有紀錄", "停用有紀錄", "結案沒紀錄", "停用沒紀錄", "進行中"]) {
+      const r = await k.interview(c, { name, talk: [] });
+      await k.put(r, r.iv, [1, 2, 3, 4]);
+      if (!name.endsWith("沒紀錄")) await k.decide(r, c.lead, { reason: "不能出現的決定理由" });
+      if (name !== "進行中") await k.sys("update iv.candidates set status = $2 where id = $1", [r.candidate, name.startsWith("結案") ? "closed" : "disabled"]);
+      rooms.push(r);
+    }
+    const ids = rooms.map((r) => r.candidate);
+    await k.joined(ids);
+    const want = [{ id: ids[0], name: "結案有紀錄", status: "closed", locked: false }, { id: ids[1], name: "停用有紀錄", status: "disabled", locked: false }];
+    for (const list of [undefined, [ids[4]], []]) {
+      const x = await k.compare(c.lead, c.job, list);
+      onlyKnown(x);
+      assert.deepEqual(x.stopped, want);
+      assert.deepEqual([x.all.map((y) => y.id), x.candidates.map((y) => y.id)], [[ids[4]], list?.length === 0 ? [] : [ids[4]]]);
+    }
+    await k.sys("update iv.candidates set status = 'closed' where id = $1", [ids[4]]);
+    const x = await k.compare(c.lead, c.job);
+    assert.deepEqual([x.all, x.candidates, x.standards, x.stopped.map((y) => y.id)], [[], [], [], [ids[0], ids[1], ids[4]]]);
+    assert.ok(!JSON.stringify(x).includes("不能出現"));
+  });
+
+  test("自己還欠分的一律列成 locked：有沒有決定、別人何時決定，都看不出差別；交完分就照有沒有紀錄", LIMIT, async () => {
+    const c = await k.company(), second = await k.person(c, "第二位負責人", true);
+    const some = await k.interview(c, { name: "有紀錄", team: [c.lead], talk: [] }), none = await k.interview(c, { name: "沒紀錄", team: [c.lead], talk: [] });
+    await k.joined([some.candidate, none.candidate]);
+    const set = (status: string) => k.sys("update iv.candidates set status = $2 where id = any($1)", [[some.candidate, none.candidate], status]);
+    for (const status of ["closed", "disabled"]) {
+      await set(status);
+      const before = await k.compare(c.lead, c.job);
+      assert.deepEqual(before.stopped, [some, none].map((r, i) => ({ id: r.candidate, name: ["有紀錄", "沒紀錄"][i], status, locked: true })));
+      await set("active");
+      await k.decide(some, second, { decision: "no" });
+      await set(status);
+      assert.deepEqual(await k.compare(c.lead, c.job), before);
+    }
+    assert.deepEqual((await k.compare(second, c.job)).stopped.map((x) => [x.id, x.locked]), [[some.candidate, false]], "沒有被指派的負責人不欠分");
+    await set("active");
+    for (const r of [some, none]) done(await k.submit(r, c.lead));
+    await set("closed");
+    assert.deepEqual((await k.compare(c.lead, c.job)).stopped.map((x) => [x.id, x.locked]), [[some.candidate, false]]);
   });
 });
 
@@ -144,6 +209,26 @@ describe("誰看得到比較", () => {
     for (const job of [randomUUID(), far.job, "", "x' or 1=1", null, undefined, [r.job]]) await refused(k.compare(r.lead, job), ["not_found"], String(job));
     await k.sys("update iv.memberships set can_hire = false where account_id = $1", [second.me]);
     await refused(k.compare(second, r.job), ["not_found"]);
+  });
+
+  test("同一位應徵者兩場，自己只交了一場：兩場的分數和決定都看不到，也看不出別人做了什麼；都交完才看得到", LIMIT, async () => {
+    const c = await k.company(), r = await k.interview(c, { team: [c.lead, c.iv] }), next = await k.another(r), second = await k.person(c, "第二位負責人", true);
+    done(await k.submit(r, c.lead, k.items(r, [2, 3, 4, 5])));
+    const before = await k.compare(c.lead, c.job), mine = one(before, r.candidate), log = await k.history(c.lead, r);
+    assert.deepEqual([mine.locked, mine.latest, log.locked, log.decisions], [true, null, true, []]);
+    assert.deepEqual(mine.interviews.map((m) => m.id).sort(), [r.id, next.id].sort());
+    for (const m of mine.interviews) assert.deepEqual([m.waiting, m.people, m.ai], [true, [], []]);
+    await k.put(r, r.iv, [1, 1, 1, 1], true, "祕密理由");
+    await k.put(next, r.iv, [1, 1, 1, 1], true, "祕密理由");
+    await k.quoted(r);
+    await k.decide(r, second, { decision: "no", reason: "祕密的決定理由" });
+    assert.deepEqual(await k.compare(c.lead, c.job), before);
+    assert.deepEqual(await k.history(c.lead, r), log);
+    await refused(k.decide(r, c.lead), ["own_scores_first"]);
+    done(await k.submit(next, c.lead, k.items(next, [5, 5, 5, 5])));
+    const after = one(await k.compare(c.lead, c.job), r.candidate);
+    assert.deepEqual([after.locked, after.latest!.decision, after.interviews.map((m) => [m.waiting, m.people.length])], [false, "no", [[false, 2], [false, 2]]]);
+    assert.equal(after.interviews.find((m) => m.id === r.id)!.ai.length, 4);
   });
 
   test("負責人自己還沒交分：那一場只說要先交，別人或 AI 打了分、有人做了決定都看不出來；交完全部看得到", LIMIT, async () => {
