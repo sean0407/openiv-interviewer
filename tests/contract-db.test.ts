@@ -10,7 +10,7 @@
 //   notices     version, body, backup_days, contact_email（必填）, published_at（null＝草稿）
 //   invites     candidate_id, notice_id, token_hash(sha256 的 hex), created_at, expires_at（預設 30 天後）, revoked_at
 //   consents    candidate_id, item('transcript'|'ai_score'|'keep'), granted, notice_id, at
-//   requests    candidate_id, kind('correction'|'review'|'delete'), body（只有 delete 可空）, handled_by, result
+//   requests    candidate_id, kind('correct'|'review'|'delete'), body（只有 delete 可空）, handled_by, result
 //   interviews  candidate_id, standard_id, mode('room'|'call'|'manual'), status(預設 planned), started_at, ended_at
 //   assignments candidate_id, account_id
 //   lines       interview_id, client_id, speaker, text, start_ms, end_ms, edited_by
@@ -283,7 +283,7 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
   requests: {
     read: [{ sql: by("requests", () => A.request), allow: LEAD }],
     write: [
-      { name: "代替應徵者提出", sql: () => ins("requests", mine({ candidate_id: A.c1, kind: "correction", body: "冒名" })), allow: [] },
+      { name: "代替應徵者提出", sql: () => ins("requests", mine({ candidate_id: A.c1, kind: "correct", body: "冒名" })), allow: [] },
       { name: "處理", sql: (me) => ["requests", "update iv.requests set handled_by = $2, result = '已覆核' where id = $1", [A.request, me]], allow: LEAD },
       { name: "改應徵者寫的內容", sql: up("requests", "body = '改掉'", () => A.request), allow: [] },
       { name: "刪", sql: del("requests", () => A.request), allow: [] }
@@ -1243,7 +1243,7 @@ test("同一位應徵者最多 20 筆未處理的要求（換連結也一樣）�
   const x = await s.planned(), y = await s.planned();
   // 內容每次不同：相同的要求只算一筆
   let sent = 0;
-  const ask = (token: string) => open("select iv.invite_request($1, 'correction', $2)", [token, `請更正 ${++sent}`]);
+  const ask = (token: string) => open("select iv.invite_request($1, 'correct', $2)", [token, `請更正 ${++sent}`]);
   const token = await linkFor(s, x.c);
   for (let i = 0; i < 20; i++) await ask(token);
   await assert.rejects(ask(token), { code: "P0001" });
@@ -1412,8 +1412,8 @@ describe("應徵者連結：只碰得到自己那一筆", () => {
 
   test("更正與覆核只看得到自己的", async () => {
     const { token } = await invite(A, A.c4);
-    await link("select iv.invite_request($1, 'correction', '姓名寫錯了')", [token]);
-    assert.deepEqual((await link("select * from iv.invite_requests($1)", [token])).map((r) => [r.kind, r.body]), [["correction", "姓名寫錯了"]]);
+    await link("select iv.invite_request($1, 'correct', '姓名寫錯了')", [token]);
+    assert.deepEqual((await link("select * from iv.invite_requests($1)", [token])).map((r) => [r.kind, r.body]), [["correct", "姓名寫錯了"]]);
     assert.ok(!(await link("select * from iv.invite_requests($1)", [A.token])).some((r) => r.body === "姓名寫錯了"));
     await assert.rejects(link("select iv.invite_request($1, 'complain', 'x')", [token]));
   });
@@ -1764,7 +1764,7 @@ describe("iv.invite_request：刪除要求與重複的要求", () => {
   test("種類只有 correction、review、delete，回傳那一筆的 id", async () => {
     const { x, token } = await applicant();
     const ids = [];
-    for (const kind of ["correction", "review", "delete"]) ids.push(await request(token, kind, "內容"));
+    for (const kind of ["correct", "review", "delete"]) ids.push(await request(token, kind, "內容"));
     assert.deepEqual((await rows(x.c)).map((r) => r.id).sort(), [...ids].sort());
     for (const kind of ["correct", "complain", ""]) await assert.rejects(request(token, kind, "內容"), ruled, kind);
     assert.equal((await rows(x.c)).length, 3);
@@ -1778,21 +1778,21 @@ describe("iv.invite_request：刪除要求與重複的要求", () => {
       assert.deepEqual((await rows(x.c)).map((r) => r.id), [id], JSON.stringify(body));
     }
     const { x, token } = await applicant(s);
-    for (const kind of ["correction", "review"]) for (const body of ["", "  ", "\n\t", null]) await assert.rejects(request(token, kind, body), ruled, `${kind} ${JSON.stringify(body)}`);
+    for (const kind of ["correct", "review"]) for (const body of ["", "  ", "\n\t", null]) await assert.rejects(request(token, kind, body), ruled, `${kind} ${JSON.stringify(body)}`);
     assert.equal((await rows(x.c)).length, 0);
   });
 
   test("種類與去掉前後空白的內容和未處理的某一筆相同：回同一筆，不多一筆（換連結也一樣）", async () => {
     const { s, x, token } = await applicant();
-    const first = await request(token, "correction", "年資寫錯了");
+    const first = await request(token, "correct", "年資寫錯了");
     const other = await linkFor(s, x.c);
     for (const [t, body] of [[token, "年資寫錯了"], [token, "  年資寫錯了  "], [token, "\n\t年資寫錯了\r\n"], [token, "\u3000年資寫錯了\u3000"], [other, "年資寫錯了"]] as const)
-      assert.equal(await request(t, "correction", body), first, JSON.stringify(body));
+      assert.equal(await request(t, "correct", body), first, JSON.stringify(body));
     assert.equal((await rows(x.c)).length, 1);
-    const more = [await request(token, "review", "年資寫錯了"), await request(token, "correction", "年資寫錯了。"), await request(token, "correction", "年資 寫錯了")];
+    const more = [await request(token, "review", "年資寫錯了"), await request(token, "correct", "年資寫錯了。"), await request(token, "correct", "年資 寫錯了")];
     assert.equal(new Set([first, ...more]).size, 4, "種類或內容不同就是新的一筆");
     const another = await applicant(s);
-    assert.notEqual(await request(another.token, "correction", "年資寫錯了"), first, "別的應徵者的不算重複");
+    assert.notEqual(await request(another.token, "correct", "年資寫錯了"), first, "別的應徵者的不算重複");
   });
 
   test("處理過之後可以再送，是新的一筆；之後重送回新的那一筆", async () => {
@@ -1820,10 +1820,10 @@ describe("iv.invite_request：刪除要求與重複的要求", () => {
   test("滿 20 筆時重送既有的仍回同一筆；新的內容才被拒", async () => {
     const { x, token } = await applicant();
     const ids = [];
-    for (let i = 0; i < 20; i++) ids.push(await request(token, "correction", `第 ${i} 點`));
-    assert.equal(await request(token, "correction", "第 3 點"), ids[3]);
-    assert.equal(await request(token, "correction", " 第 19 點 "), ids[19]);
-    await assert.rejects(request(token, "correction", "第 20 點"), { code: "P0001", message: "too_many_requests" });
+    for (let i = 0; i < 20; i++) ids.push(await request(token, "correct", `第 ${i} 點`));
+    assert.equal(await request(token, "correct", "第 3 點"), ids[3]);
+    assert.equal(await request(token, "correct", " 第 19 點 "), ids[19]);
+    await assert.rejects(request(token, "correct", "第 20 點"), { code: "P0001", message: "too_many_requests" });
     assert.equal((await rows(x.c)).length, 20);
   });
 
@@ -1882,7 +1882,7 @@ describe("稽核不含聯絡 Email、追問與要求的內容", () => {
     await add("resumes", { tenant_id: s.tenant, candidate_id: x.c, body: "x" }, s.lead);
     await as(s.lead, (q) => q("update iv.resumes set follow_ups = $2 where candidate_id = $1", [x.c, JSON.stringify([{ ask: secret[2], quote: secret[3] }])]), on);
     await handle(s, await request(token, "delete", secret[4]!));
-    await request(token, "correction", secret[5]!);
+    await request(token, "correct", secret[5]!);
     const log = await sys("select actor, action, target, detail from iv.audit where tenant_id = $1", [s.tenant]);
     for (const action of ["notices.update", "candidates.update", "resumes.update", "requests.insert", "requests.update"]) assert.ok(log.some((r) => r.action === action), action);
     const text = JSON.stringify(log);
@@ -1899,7 +1899,7 @@ describe("刪除應徵者", () => {
     const token = randomUUID() + randomUUID();
     await add("invites", { ...t, candidate_id: c, notice_id: A.notice, token_hash: sha(token) });
     for (const item of ["transcript", "ai_score", "keep"]) await add("consents", { ...t, candidate_id: c, item, granted: true, notice_id: A.notice });
-    await add("requests", { ...t, candidate_id: c, kind: "correction", body: `我是${secrets.name}`, handled_by: A.me.lead, result: `已改 ${secrets.email}` });
+    await add("requests", { ...t, candidate_id: c, kind: "correct", body: `我是${secrets.name}`, handled_by: A.me.lead, result: `已改 ${secrets.email}` });
     await add("assignments", { ...t, candidate_id: c, account_id: A.me.iv1 });
     const i = (await add("interviews", { ...t, candidate_id: c, standard_id: A.std.id, mode: "room", status: "ended", started_at: new Date() })).id as string;
     const l =(await add("lines", { ...t, interview_id: i, client_id: randomUUID(), speaker: "candidate", text: secrets.line, start_ms: 0, end_ms: 1 })).id as string;

@@ -651,7 +651,7 @@ describe("未處理要求的上限", () => {
   test("差一筆滿時同時送 5 筆，只成功 1 筆", async () => {
     const s = await company(0);
     const x = await s.planned();
-    await sys("insert into iv.requests (tenant_id, candidate_id, kind, body) select $1, $2, 'correction', '請更正 ' || g from generate_series(1, 19) g", [s.tenant, x.c]);
+    await sys("insert into iv.requests (tenant_id, candidate_id, kind, body) select $1, $2, 'correct', '請更正 ' || g from generate_series(1, 19) g", [s.tenant, x.c]);
     // 內容要不同：相同的要求只算一筆
     const ask = (i: number): Step => (q) => q("select iv.invite_request($1, 'review', $2)", [x.token, `請覆核 ${i}`]);
     const got = await together(Array.from({ length: 5 }, (_, i) => [NOBODY, ask(i)] as [Who, Step]));
@@ -671,7 +671,7 @@ describe("同時送出相同的要求", () => {
 
   test("第一個還沒提交時送第二個：要等，然後回同一筆", async () => {
     const s = await company(0);
-    for (const [kind, a, b] of [["correction", "年資寫錯", " 年資寫錯\n"], ["delete", "", ""]] as const) {
+    for (const [kind, a, b] of [["correct", "年資寫錯", " 年資寫錯\n"], ["delete", "", ""]] as const) {
       const x = await s.planned(), first: string[] = [];
       const second = await inTurn([NOBODY, ask(x.token, kind, a, first)], [NOBODY, ask(x.token, kind, b)]);
       assert.ok(second.ok, second.message);
