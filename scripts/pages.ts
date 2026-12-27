@@ -29,7 +29,9 @@ async function as(email: string) {
 async function look(page: Page, name: string, dark = false) {
   for (const width of [320, 375, 1366]) {
     await page.setViewportSize({ width, height: width < 700 ? 700 : 800 });
-    await page.evaluate((d) => { document.documentElement.dataset.theme = d ? "dark" : "light"; scrollTo(0, 0); }, dark);
+    // Not by writing data-theme: on a slow machine that lands before React takes over the page, which it reports as an error.
+    await page.emulateMedia({ colorScheme: dark ? "dark" : "light" });
+    await page.evaluate(() => scrollTo(0, 0));
     const bad = await page.evaluate(() => {
       const out: string[] = [], w = document.documentElement.clientWidth;
       if (document.documentElement.scrollWidth > w) out.push(`page is ${document.documentElement.scrollWidth} wide`);
