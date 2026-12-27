@@ -11,10 +11,39 @@ export const MESSAGES: Record<string, string> = {
   bad_title: "請填職缺名稱，最多 120 字。",
   bad_description: "職缺內容最多 20,000 字。",
   bad_status: "狀態不正確。",
-  bad_member: "這位成員已停用，或沒有招募權限，不能當負責人。",
+  bad_member: "這位成員已停用，或沒有招募權限所以不能當負責人。請選擇其他成員。",
   member_exists: "這個 Email 已經是成員。",
   last_admin: "公司至少要留一位管理員。",
   last_lead: "職缺至少要留一位在職、可招募的負責人。",
+  no_consent: "應徵者沒有同意這一項，或已經撤回。請先請應徵者用他的連結同意，或改用手動方式面試與評分。",
+  no_interviews_left: "剩餘場數不夠，這場還不能開始。請公司管理員購買場次，或先結束沒在用的面試；也可以改用手動方式，不扣場數。",
+  not_started: "這場面試還沒開始，不能評分。請先開始面試。",
+  not_live: "這場面試不在進行中，或是手動方式，不能記錄逐字稿。請確認面試已開始、還沒結束。",
+  already_started: "面試已經開始，不能再改進行方式，也不能再加入負責人。",
+  interview_ended: "這場面試已經結束，不能再開始。要再面試一次，請安排新的一場。",
+  bad_mode: "請選擇面試方式：面對面、通話或手動。",
+  bad_interview: "找不到這場面試，沒有扣場數。請重新整理後再試。",
+  standard_final: "這份評分標準已經定案，不能再改。要調整請開一個新版本。",
+  standard_not_draft: "新的評分標準要先存成草稿，填好能力項目後再定案。",
+  bad_skill_count: "評分標準要有 4 到 6 項能力才能定案。請增加或刪減後再試一次。",
+  bad_standard: "面試要用這個職缺已定案的評分標準。請先把標準定案，再安排面試。",
+  bad_skill: "這項能力不在這場面試的評分標準裡。請重新整理後再評分。",
+  bad_quote: "AI 引用的句子不是應徵者在這場面試說的，所以沒有存這個分數。請自己評分。",
+  already_submitted: "這個分數已經交出，不能再改。",
+  notice_published: "這一版告知內容已經發布，不能再改。要調整請新增一個版本。",
+  notice_not_published: "這一版告知內容還沒發布。請公司管理員先發布，再產生應徵者連結。",
+  bad_invite: "這個連結已過期或失效。請聯絡邀請你的公司，重新取得連結。",
+  company_suspended: "這家公司目前停用中，不能新增同意。你還是可以撤回同意或提出要求。",
+  too_many_requests: "你還有 20 筆要求等公司處理，暫時不能再送。請等公司回覆後再提出。",
+  candidate_closed: "這位應徵者已結案或停用，不能再開始面試、記錄逐字稿或評分。",
+  interview_used: "這場面試的編號已經用過，不能再用。請重新安排一場面試。",
+  bad_item: "同意項目不正確，沒有撤回。請重新整理後再試。",
+  temp_not_revoked: "資料庫更新沒有完成：請改用資料庫擁有者的身分重新執行。",
+  bad_speaker: "請選擇說話者：應徵者、面試官或不確定。",
+  manual_no_ai: "手動面試沒有逐字稿，不能用 AI 評分。請自己評分。",
+  "40P01": "剛好有人同時在改，這次沒有儲存。請再試一次。",
+  append_only: "這類紀錄存了就不能修改或刪除。",
+  audit_is_append_only: "操作紀錄、同意、決定與場次紀錄只能新增，不能修改或刪除。",
   rebind: "這個 Email 已綁定另一個 Google 帳號，請聯絡系統管理者。",
   not_allowed: "這個帳號還沒有被任何公司加入。",
   state: "登入逾時，請再試一次。",
@@ -35,6 +64,7 @@ export function codeOf(error: unknown): string {
   if (error instanceof UserError) return error.code;
   if (typeof e?.message === "string" && Object.hasOwn(MESSAGES, e.message)) return e.message;
   if (e?.code === "42501") return "forbidden";
+  if (e?.code === "40P01") return "40P01"; // 兩個交易互相等待，資料庫取消了其中一個
   // 只記代碼：資料庫的錯誤內容可能帶到應徵者資料
   console.error("[db]", e?.code ?? (error as Error)?.name);
   return "unavailable";

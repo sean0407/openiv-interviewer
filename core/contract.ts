@@ -1,0 +1,32 @@
+// 桌面 App 與網站共用的型別，照 CONTRACT.md 的 HTTP 表。只放型別與常數，桌面 App 才能直接引用。
+export type Mode = "room" | "call" | "manual";
+export type Speaker = "candidate" | "interviewer" | "unknown";
+/** 時間一律是 ISO 8601 字串。 */
+export type Time = string;
+
+/** POST /api/desk/token */
+export type TokenRequest = { code: string; verifier: string };
+export type TokenReply = { token: string; expires_at: Time };
+
+/** GET /api/desk/interviews：指派給我、還沒結束的面試 */
+export type DeskInterview = { id: string; candidate_name: string; job_title: string; mode: Mode; status: "planned" | "live"; started_at: Time | null };
+export type InterviewsReply = { interviews: DeskInterview[] };
+
+/** POST /api/desk/interviews/<id>/start：重送相同 */
+export type StartRequest = { mode: Mode };
+export type StartReply = { started_at: Time };
+
+/** POST /api/desk/interviews/<id>/lines：沒收到回覆就整批再送，client_id 相同不會重複 */
+export const MAX_LINES = 50;
+export type Line = { client_id: string; speaker: Speaker; text: string; start_ms: number; end_ms: number };
+export type LinesRequest = { lines: Line[] };
+export type LinesReply = { saved: string[] };
+
+/** PATCH /api/desk/interviews/<id>/lines/<client_id> */
+export type SpeakerRequest = { speaker: Speaker };
+
+/** POST /api/desk/interviews/<id>/end：重送相同 */
+export type EndReply = { ended_at: Time };
+
+/** 沒有權限和不存在都是 404；沒同意是 409 no_consent。 */
+export type ErrorReply = { error: { code: string; message: string } };

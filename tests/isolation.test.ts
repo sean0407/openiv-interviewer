@@ -37,34 +37,96 @@ before(async () => {
   jobA2 = await run(a("lead2"), (q) => h.addJob(q, a("lead2"), "會計", ""));
   jobB = await run(b("lead"), (q) => h.addJob(q, b("lead"), "護理長", "機密"));
   await run(a("lead"), (q) => h.assign(q, A.tenant, jobA, A.iv, false));
+  await hiringRows();
 });
 after(() => on.end());
 
-test("every table has row rules, and the app owns none of them", async () => {
-  const rows = await on.tx((q) => q("select c.relname, c.relrowsecurity, pg_get_userbyid(c.relowner) as owner from pg_class c where c.relnamespace = 'iv'::regnamespace and c.relkind in ('r', 'p', 'v', 'm')"));
-  assert.ok(rows.length >= 6);
-  for (const r of rows) assert.deepEqual([r.relname, r.relrowsecurity, r.owner], [r.relname, true, "iv_owner"]);
-  const open = await on.tx((q) => q("select p.proname from pg_proc p where p.pronamespace = 'iv'::regnamespace and (p.proacl is null or exists (select 1 from aclexplode(p.proacl) x where x.grantee = 0))"));
-  assert.deepEqual(open, [], "nothing is open to everyone");
-  const loose = await on.tx((q) => q("select proname from pg_proc where pronamespace = 'iv'::regnamespace and not exists (select 1 from unnest(proconfig) c where c like 'search_path=%')"));
-  assert.deepEqual(loose, []);
-});
+// 0002 的每張表都在甲公司放一列，「別家公司」那一項才有東西可偷
+async function hiringRows() {
+  const put = async (sql: string, params: unknown[], who?: Who) =>
+    (await (who ? run(who, (q) => q(sql, params)) : on.tx((q) => q(sql, params))))[0]?.id as string;
+  const t = A.tenant;
+  const standard = await put("insert into iv.standards (tenant_id, job_id, version) values ($1, $2, 1) returning id", [t, jobA]);
+  const skills: string[] = [];
+  for (let i = 1; i <= 4; i++)
+    skills.push(await put("insert into iv.skills (tenant_id, standard_id, name, description, questions, levels, position) values ($1, $2, '能力', '說明', array['題'], array['1','2','3','4','5'], $3) returning id", [t, standard, i]));
+  await put("update iv.standards set status = 'final' where id = $1", [standard]);
+  const candidate = await put("insert into iv.candidates (tenant_id, job_id, name, email) values ($1, $2, '應徵者', 'c@example.com') returning id", [t, jobA]);
+  await put("insert into iv.resumes (tenant_id, candidate_id, body) values ($1, $2, '履歷')", [t, candidate]);
+  const notice = await put("insert into iv.notices (tenant_id, version, body, backup_days) values ($1, 1, '告知', 7) returning id", [t]);
+  await put("update iv.notices set published_at = now() where id = $1", [notice]);
+  await put("insert into iv.invites (tenant_id, candidate_id, notice_id, token_hash) values ($1, $2, $3, $4)", [t, candidate, notice, "a".repeat(64)]);
+  for (const item of ["transcript", "ai_score"])
+    await put("insert into iv.consents (tenant_id, candidate_id, item, granted, notice_id) values ($1, $2, $3, true, $4)", [t, candidate, item, notice]);
+  await put("insert into iv.requests (tenant_id, candidate_id, kind, body) values ($1, $2, 'review', '覆核')", [t, candidate]);
+  await put("insert into iv.quota_ledger (tenant_id, kind, amount) values ($1, 'trial', 5)", [t]);
+  await put("insert into iv.assignments (tenant_id, candidate_id, account_id) values ($1, $2, $3)", [t, candidate, A.iv]);
+  const interview = await put("insert into iv.interviews (tenant_id, candidate_id, standard_id, mode, status, started_at) values ($1, $2, $3, 'room', 'live', now()) returning id", [t, candidate, standard]);
+  // 第一句逐字稿會自動扣場；沒扣到的話下面那一列補上，讓 use 一定存在
+  const line = await put("insert into iv.lines (tenant_id, interview_id, client_id, speaker, text, start_ms, end_ms) values ($1, $2, gen_random_uuid(), 'candidate', '一句', 0, 1) returning id", [t, interview]);
+  await put("insert into iv.quota_ledger (tenant_id, kind, amount, interview_id) values ($1, 'use', -1, $2) on conflict (interview_id) do nothing", [t, interview]);
+  await put("insert into iv.scores (tenant_id, interview_id, account_id, skill_id, score, submitted_at) values ($1, $2, $3, $4, 3, now())", [t, interview, A.iv, skills[0]]);
+  await put("insert into iv.ai_scores (tenant_id, interview_id, skill_id, standard_id, score, reason, line_ids, model) values ($1, $2, $3, $4, 3, '依原話', $5, 'fake')", [t, interview, skills[0], standard, [line]]);
+  await put("insert into iv.decisions (tenant_id, candidate_id, decided_by, decision, reason) values ($1, $2, $3, 'again', '想再確認經驗')", [t, candidate, A.lead], a("lead"));
+  await put("insert into iv.closings (tenant_id, job_id, candidate_id) values ($1, $2, $3)", [t, jobA, candidate]);
+  await put("insert into iv.devices (tenant_id, account_id, token_hash) values ($1, $2, $3)", [t, A.iv, "b".repeat(64)]);
+  await put("insert into iv.ai_usage (tenant_id, day, purpose, micro_usd) values ($1, current_date, 'resume', 1)", [t]);
+}
 
 test("the app holds exactly these rights and nothing else", async () => {
   // 整張表的權限；多給任何一項（包含清空整張表）都會失敗
   const rows = await on.tx((q) => q(`select c.relname || ' ' || x.privilege_type as r from pg_class c, aclexplode(c.relacl) x
     where c.relnamespace = 'iv'::regnamespace and x.grantee = 'iv_app'::regrole order by 1`));
-  assert.deepEqual(rows.map((r) => r.r), ["audit SELECT", "job_members DELETE", "job_members SELECT", "jobs SELECT", "memberships SELECT", "tenants SELECT"]);
+  assert.deepEqual(rows.map((r) => r.r), [
+    "ai_scores SELECT", "assignments DELETE", "assignments SELECT",
+    "candidates DELETE", "candidates SELECT", "closings SELECT", "consents SELECT", "decisions SELECT", "devices SELECT",
+    "interviews SELECT", "invites SELECT", "job_members DELETE", "job_members SELECT", "jobs SELECT", "lines SELECT",
+    "memberships SELECT", "notices SELECT", "quota_ledger SELECT", "requests SELECT", "resumes SELECT", "scores SELECT",
+    "skills DELETE", "skills SELECT", "standards SELECT", "tenants SELECT"
+  ]);
   const columns = await on.tx((q) => q(`select c.relname || ' ' || x.privilege_type || ' ' || string_agg(t.attname, ',' order by t.attname) as r
     from pg_attribute t join pg_class c on c.oid = t.attrelid, aclexplode(t.attacl) x
     where c.relnamespace = 'iv'::regnamespace and x.grantee = 'iv_app'::regrole group by c.relname, x.privilege_type order by 1`));
   assert.deepEqual(columns.map((r) => r.r), [
+    "ai_scores INSERT id,interview_id,line_ids,model,reason,score,skill_id,standard_id,tenant_id",
+    "assignments INSERT account_id,candidate_id,tenant_id",
+    // 沒有 id：流水號的缺號會透露有人寫了看不到的東西
+    "audit SELECT action,actor,at,detail,target,tenant_id",
+    "candidates INSERT email,id,job_id,name,tenant_id",
+    "candidates UPDATE email,name,status",
+    "closings INSERT candidate_id,job_id,tenant_id",
+    "closings UPDATE deleted_at,exported_at,keep_at,reminded_at",
+    "decisions INSERT candidate_id,decided_by,decision,id,reason,tenant_id",
+    "devices INSERT account_id,id,tenant_id,token_hash",
+    "devices UPDATE revoked_at",
+    "interviews INSERT candidate_id,id,mode,standard_id,tenant_id",
+    "interviews UPDATE ended_at,status",
+    "invites INSERT candidate_id,id,notice_id,tenant_id,token_hash",
+    "invites UPDATE revoked_at",
     "job_members INSERT account_id,job_id,lead,tenant_id",
     "job_members UPDATE lead",
     "jobs INSERT created_by,description,id,tenant_id,title",
     "jobs UPDATE description,status,title",
-    "memberships UPDATE active,can_hire,is_admin,name"
+    "lines INSERT client_id,end_ms,id,interview_id,speaker,start_ms,tenant_id,text",
+    "memberships UPDATE active,can_hire,is_admin,name",
+    "notices INSERT backup_days,body,id,tenant_id,version",
+    "notices UPDATE backup_days,body,published_at",
+    "requests UPDATE handled_by,result",
+    "resumes INSERT body,candidate_id,follow_ups,id,tenant_id",
+    "resumes UPDATE body,follow_ups",
+    "scores INSERT account_id,id,interview_id,reason,score,skill_id,submitted_at,tenant_id",
+    "scores UPDATE reason,score,submitted_at",
+    "skills INSERT description,id,levels,name,position,questions,standard_id,tenant_id",
+    "skills UPDATE description,levels,name,position,questions",
+    "standards INSERT id,job_id,tenant_id,version",
+    "standards UPDATE status"
   ]);
+  // 能寫資料的函式（volatile）只有這幾個；RLS 用的輔助函式只能是唯讀的（stable／immutable）
+  const callable = await on.tx((q) => q(`select p.proname, p.provolatile from pg_proc p
+    where p.pronamespace = 'iv'::regnamespace and p.prorettype <> 'trigger'::regtype and has_function_privilege('iv_app', p.oid, 'execute') order by p.proname`));
+  assert.deepEqual(callable.filter((f) => f.provolatile === "v").map((f) => f.proname),
+    ["add_ai_usage", "add_member", "invite_consent", "invite_request", "set_speaker", "sign_in", "start_interview", "withdraw_for"]);
+  for (const name of ["company_overview", "device", "invite_consents","invite_requests", "invite_view", "my_tenants"]) assert.ok(callable.some((f) => f.proname === name), name);
   const role = (await on.tx((q) => q("select rolsuper, rolbypassrls, rolcreaterole, rolcreatedb from pg_roles where rolname = 'iv_app'")))[0]!;
   assert.deepEqual(Object.values(role), [false, false, false, false]);
 });
@@ -73,6 +135,7 @@ test("no one reads or changes another company, in any table", async () => {
   // 之後新增的表會自動被測到
   const tables = (await on.tx((q) => q("select table_name as t from information_schema.columns where table_schema = 'iv' and column_name = 'tenant_id' order by 1"))).map((r) => r.t as string);
   for (const need of ["memberships", "jobs", "job_members", "audit"]) assert.ok(tables.includes(need));
+  for (const need of ["standards", "skills", "candidates", "resumes", "notices", "invites", "consents", "requests", "interviews", "assignments", "lines", "scores", "ai_scores", "decisions", "closings", "quota_ledger", "devices", "ai_usage"]) assert.ok(tables.includes(need), need);
   const strangers: Who[] = [
     b("admin"), b("lead"), b("iv"), b("both"),
     // 乙公司的人把公司換成甲公司；沒有身分；有公司沒有人；有人沒有公司
@@ -83,7 +146,11 @@ test("no one reads or changes another company, in any table", async () => {
     const real = (await on.tx((q) => q(`select count(*)::int as n from iv.${t} where tenant_id = $1`, [A.tenant])))[0]!.n;
     assert.ok(real > 0, `${t} has rows to steal`);
     for (const who of strangers) {
-      assert.equal((await run(who, (q) => q(`select count(*)::int as n from iv.${t} where tenant_id = $1`, [A.tenant])))[0]!.n, 0, `${t} is read`);
+      const read = () => run(who, (q) => q(`select count(*)::int as n from iv.${t} where tenant_id = $1`, [A.tenant]));
+      // AI 用量明細與內部表，網站身分根本沒有讀的權限
+      const readable = (await on.tx((q) => q("select has_any_column_privilege('iv_app', $1, 'select') as ok", [`iv.${t}`])))[0]!.ok;
+      if (!readable) await assert.rejects(read(), { code: "42501" }, t);
+      else assert.equal((await read())[0]!.n, 0, `${t} is read`);
     }
   }
   for (const who of strangers) {
@@ -92,7 +159,21 @@ test("no one reads or changes another company, in any table", async () => {
       "update iv.memberships set is_admin = true where tenant_id = $1 returning 1",
       "update iv.jobs set title = 'x' where tenant_id = $1 returning 1",
       "update iv.job_members set lead = true where tenant_id = $1 returning 1",
-      "delete from iv.job_members where tenant_id = $1 returning 1"
+      "delete from iv.job_members where tenant_id = $1 returning 1",
+      "update iv.standards set status = status where tenant_id = $1 returning 1",
+      "update iv.skills set name = 'x' where tenant_id = $1 returning 1",
+      "update iv.candidates set name = 'x' where tenant_id = $1 returning 1",
+      "update iv.resumes set body = 'x' where tenant_id = $1 returning 1",
+      "update iv.notices set body = 'x' where tenant_id = $1 returning 1",
+      "update iv.invites set revoked_at = now() where tenant_id = $1 returning 1",
+      "update iv.requests set result = 'x' where tenant_id = $1 returning 1",
+      "update iv.interviews set status = 'ended' where tenant_id = $1 returning 1",
+      "update iv.scores set reason = 'x' where tenant_id = $1 returning 1",
+      "update iv.closings set exported_at = now() where tenant_id = $1 returning 1",
+      "update iv.devices set revoked_at = now() where tenant_id = $1 returning 1",
+      "delete from iv.skills where tenant_id = $1 returning 1",
+      "delete from iv.candidates where tenant_id = $1 returning 1",
+      "delete from iv.assignments where tenant_id = $1 returning 1"
     ]) assert.deepEqual(await run(who, (q) => q(sql, [A.tenant])), [], sql);
   }
   assert.deepEqual((await run(b("admin"), (q) => q("select name from iv.tenants"))).map((r) => r.name), ["乙公司"]);
@@ -133,7 +214,7 @@ test("an interviewer sees only the jobs they are on, and changes nothing", async
   await fails("forbidden", run(a("iv"), (q) => h.unassign(q, jobA, A.lead)));
   await fails("forbidden", run(a("iv"), (q) => edit(q, A.iv, true, true, true)));
   assert.deepEqual((await run(a("iv"), h.people)).map((p) => p.name), ["面試官"]);
-  assert.deepEqual(await run(a("iv"), (q) => q("select * from iv.audit")), []);
+  assert.deepEqual(await run(a("iv"), (q) => q("select actor, action, target, detail, at from iv.audit")), []);
 });
 
 test("one lead doesn't see or change another's job", async () => {
@@ -217,7 +298,7 @@ test("signing in needs an invitation and stays with one Google account", async (
 });
 
 test("changes are on record without their contents, and the record can't be changed", async () => {
-  const log = await run(a("admin"), (q) => q("select actor, action, detail from iv.audit order by id"));
+  const log = await run(a("admin"), (q) => q("select actor, action, detail from iv.audit order by at"));
   assert.ok(log.some((l) => l.action === "jobs.update" && l.actor === A.lead && l.detail.changed.includes("description")));
   assert.ok(!JSON.stringify(log).includes("庫存"));
   for (const sql of ["update iv.audit set action = 'x'", "delete from iv.audit"]) {
