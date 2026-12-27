@@ -41,7 +41,7 @@ export default async function Pay() {
       </section>
       <section className="card">
         <h2>選擇方案</h2>
-        {config ? <div className="stack">
+        {config && !d.sales ? <p>暫停購買。購買紀錄和退款照常，剩下的場次也可以照常使用。</p> : config ? <div className="stack">
           {config.mode === "test" && <p className="note ok">這是測試環境，不會真的扣款，也不會開出真的發票。</p>}
           <Buy plans={(Object.keys(PLANS) as (keyof typeof PLANS)[]).map((id) => ({ id, credits: PLANS[id].credits, price: price(PLANS[id].amount) }))} taxId={to.tax_id} buyer={to.name} />
           <ul className={`${css.rules} ${css.small}`}>
@@ -60,6 +60,7 @@ export default async function Pay() {
             <li key={o.id} data-order={o.trade_no}>
               <div className={css.top}><strong>{o.credits} 場・{price(o.amount)}</strong><span className={`chip ${STATUS[o.status][1]}`}>{STATUS[o.status][0]}</span></div>
               <p className={css.small}>{o.paid_at ? "付款時間" : "下單時間"} {when(o.paid_at ?? o.created_at)}<br />訂單編號 {o.trade_no}{bill(o) && <><br />{bill(o)}</>}</p>
+              {o.moved && <p className={css.small}>手機條碼開不成發票，已改存綠界載具，通知寄到購買人的 Email。</p>}
               {ABOUT[o.status] && <p className={css.small}>{ABOUT[o.status]}</p>}
               {o.status === "paid" && (o.refund.ok ? <Refund id={o.id} credits={o.credits} price={price(o.amount)} /> : <p className={css.small}>{say(o.refund.code)}</p>)}
             </li>
