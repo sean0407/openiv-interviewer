@@ -1,4 +1,4 @@
--- 提案：逐台登出電腦；停用成員、停權公司時，電腦的憑證永遠作廢（CONTRACT.md「登入的電腦」）。
+-- 逐台登出電腦；停用成員、停權公司時，電腦的憑證永遠作廢（CONTRACT.md「登入的電腦」）。
 -- 和營運工具的 0011_ops.sql 的關係：沒有它也能套用，先後都可以，兩邊不互相呼叫。
 --   營運停用成員（iv.ops_set_member）、停用公司（iv.ops_set_company）改的是 memberships.active 與 tenants.status，
 --   這裡的觸發器看的就是這兩欄，所以公司管理員、營運、以後新增的路都一樣，不必各寫一次。
@@ -31,6 +31,14 @@ begin
 end $$;
 create trigger revoke_devices after update on iv.memberships for each row when (old.active and not new.active) execute function iv.revoke_devices();
 create trigger revoke_devices after update on iv.tenants for each row when (old.status = 'active' and new.status <> 'active') execute function iv.revoke_devices();
+-- 改成員之前先鎖公司，和營運工具的 iv.ops_set_member 同一個順序。不然一邊鎖了成員等公司、一邊鎖了公司等成員，會有一邊失敗。
+-- 營運那邊自己先鎖了，沒有設定目前公司，這裡什麼都不做
+create function iv.lock_company() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  perform 1 from iv.tenants where id = iv.tenant() for no key update;
+  return null;
+end $$;
+create trigger lock_company before update on iv.memberships for each statement execute function iv.lock_company();
 -- 換憑證的同時被停用：排在後面的要再看一次，不然會留下一張恢復後還能用的
 create function iv.check_device() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 begin
@@ -68,6 +76,6 @@ create function iv.device_seen(p_hash text) returns void language sql volatile s
 create function iv.device_revoked(p_token text) returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select exists (select 1 from iv.devices where token_hash = iv.hash(p_token) and revoked_at is not null) $$;
 
-revoke all on function iv.revoke_devices(), iv.check_device(), iv.company_devices(), iv.sign_out_device(uuid), iv.device_seen(text), iv.device_revoked(text) from public;
+revoke all on function iv.lock_company(), iv.revoke_devices(), iv.check_device(), iv.company_devices(), iv.sign_out_device(uuid), iv.device_seen(text), iv.device_revoked(text) from public;
 grant execute on function iv.company_devices(), iv.sign_out_device(uuid), iv.device_seen(text), iv.device_revoked(text) to iv_app;
 reset role;

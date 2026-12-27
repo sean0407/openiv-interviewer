@@ -230,7 +230,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 - 核對碼：App 等登入時和允許頁都顯示同一組 6 位數（寫成 `123 456`），允許頁請本人確認兩邊一樣才按，App 沒有顯示就不要按。算法：`challenge` 字串的 SHA-256，前 4 個位元組當大端整數，除以 1000000 的餘數，補滿 6 位。例：`E9Melhoa2OwvFrEMTJguCM0suHe9TGCo-dGC8wC5Y_w` → `964 404`。只用來讓人比對，伺服器不拿它當憑證。App 取消、逾時或登入完成就收掉。
 
 ### 登入的電腦
-電腦遺失或不用時，把那一台登出。資料庫提案 `tests/devices/0013_devices.sql` 與回復檔；檢查在 `tests/devices.test.ts`、`tests/devices-parallel.test.ts`、`tests/pages/devices.ts`、`desktop/live/tests/revoked.rs`。
+電腦遺失或不用時，把那一台登出。資料庫是 `db/0013_devices.sql` 與回復檔；檢查在 `tests/devices.test.ts`、`tests/devices-parallel.test.ts`、`tests/pages/devices.ts`、`desktop/live/tests/revoked.rs`。
 
 **誰能做**
 - 每個人看得到自己登入中的電腦，管理員另外看得到公司其他人的；都能登出其中一台。面試官與職缺負責人看不到、也登不出別人的。別家公司的、猜的編號、不是自己的，一律 `not_found`，不說有沒有這一台。
@@ -254,6 +254,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 - 瀏覽器的登入不是一張憑證，不在這裡：停用時馬上不能用，最晚 12 小時到期；到期前重新啟用的話，同一個瀏覽器登入又能用。
 
 **資料庫**（權限只開這些）
+- 改成員一律先鎖公司、再鎖成員（`iv.lock_company()`），和營運工具一樣；公司管理員和營運同時停用同一個人，不會互相卡住。
 - `devices` 加 `system`、`seen_at`；`iv_app` 只多了新增時寫 `system`，`seen_at` 不能直接寫。
 - `iv.device_seen(雜湊)`：App 每次核對憑證、App 裡的網頁每次開頁都叫；5 分鐘內記過就不寫。
 - `iv.device_revoked(憑證)`：回 401 之前問是不是被作廢的。
