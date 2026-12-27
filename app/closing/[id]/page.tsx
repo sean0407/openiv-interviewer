@@ -19,7 +19,7 @@ function Close({ p }: { p: Person }) {
     <section className="card stack" aria-labelledby="close">
       <h2 id="close" className={css.tight}>結案</h2>
       <ul className={css.facts}>
-        <li>{p.live[0] ? `${p.live.length} 場正在進行的面試會馬上結束。` : "目前沒有正在進行的面試。"}{p.planned > 0 && `${p.planned} 場排好的面試會取消。`}</li>
+        <li>{p.live[0] ? `${p.live.length} 場正在進行的面試會馬上結束，正在收音的電腦也會停下來；最後幾句如果還沒存到公司，會刪掉。` : "目前沒有正在進行的面試。"}{p.planned > 0 && `${p.planned} 場排好的面試會取消。`}</li>
         {p.owing[0] && <li>{p.locked ? `你自己還沒交評分，所以看不到別人交了沒有。可能還沒交的人：${names}。` : `還沒交評分的人：${names}。`}結案後不能再交。</li>}
         <li>{p.kept ? "本人同意留用資料，所以不會自動停用。如果本人撤回，結案 30 天後就會停用。" : "結案 30 天後，如果還沒處理，系統會停用這位應徵者，面試官就看不到了。系統不會自動刪除資料。"}</li>
         <li>結案後不能再面試、評分或決定，也不能改回進行中。</li>
@@ -34,7 +34,7 @@ function Close({ p }: { p: Person }) {
 }
 
 export default async function One({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params, { run } = await context();
+  const { id } = await params, { run, inApp } = await context();
   const p = await run((q) => person(q, id)).catch((e) => { if (e instanceof UserError) notFound(); throw e; });
   return (
     <Shell>
@@ -54,11 +54,12 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
       <section className="card stack" aria-labelledby="save">
         <h2 id="save" className={css.tight}>下載</h2>
         <p>給應徵者的副本有履歷、同意與要求的紀錄、逐字稿，沒有評分和決定。系統不會寄出，要由你交給本人。</p>
-        <Save id={p.id} kind="copy">下載給應徵者的副本</Save>
+        {!inApp && <Save id={p.id} kind="copy">下載給應徵者的副本</Save>}
         <p>公司留存檔另外有交過的評分、AI 評分和決定，可以用試算表打開。檔案裡有個人資料，請放在安全的地方。</p>
         {p.status === "disabled" ? <p className="note bad">這位應徵者已停用，公司不能再下載留存檔。</p>
           : p.locked ? <p className="note bad">{p.status === "active" ? <>你還沒交出自己的評分，不能下載公司留存檔。請先到<Link href="/scores">評分</Link>交出。</> : "你沒有交出自己的評分，結案後也不能再交，所以不能下載公司留存檔。"}</p>
-          : <Save id={p.id} kind="company">下載公司留存檔</Save>}
+          : !inApp && <Save id={p.id} kind="company">下載公司留存檔</Save>}
+        {inApp && <p>OpenSaid App 裡不能下載檔案。請打開電腦的瀏覽器，登入同一個網站再下載。</p>}
         {p.exported_at && <p>上次下載：{when(p.exported_at)}</p>}
       </section>
       <section className={`card stack ${css.wipe}`} aria-labelledby="wipe">
@@ -70,6 +71,7 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
               <li><strong>刪除後不能復原。</strong>要留存的檔案，請先下載。</li>
               <li>{p.backup_days === null ? "備份還會留幾天，公司還沒有發布告知頁，請問公司的管理員。" : `備份裡的資料最多還會留 ${p.backup_days} 天。`}</li>
               <li>會留下公司、職缺、時間與沒有姓名的操作紀錄。</li>
+              <li>面試官的電腦裡如果還有沒存到公司的句子，要等那位面試官打開 OpenSaid App、連上網路後才會刪掉。</li>
             </ul>
             <Wipe key={p.id} id={p.id} name={p.name} />
           </>

@@ -11,7 +11,7 @@ type One = { id: string; name: string; job: string; live: string[]; planned: num
 export function Many({ list }: { list: One[] }) {
   const [on, setOn] = useState<string[]>([]);
   const picked = list.filter((p) => on.includes(p.id)), live = picked.flatMap((p) => p.live);
-  const ask = `要結案 ${picked.length} 位應徵者。${live.length ? `其中 ${live.length} 場正在進行的面試會馬上結束。` : ""}排好的面試會取消，還沒交的評分不能再交，結案後不能改回進行中。確定結案？`;
+  const ask = `要結案 ${picked.length} 位應徵者。${live.length ? `其中 ${live.length} 場正在進行的面試會馬上結束，還沒存到公司的最後幾句會刪掉。` : ""}排好的面試會取消，還沒交的評分不能再交，結案後不能改回進行中。確定結案？`;
   return (
     <Form action={close} className="stack">
       <ul className={`people ${css.list}`}>

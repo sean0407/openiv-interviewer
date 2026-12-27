@@ -24,11 +24,11 @@ const SAY: Record<string, Said> = {
 };
 const OTHER: Said = { what: "發生沒有預期的狀況，收音可能已經停止。", next: "已經有的字都還在。請再試一次，還是不行就改用手動記錄。" };
 
-/** dropped：還沒存就刪掉的句數。撤回同意時會刪；送字時才發現這一場不在了（應徵者已刪除，或不再指派給我）也會刪。 */
+/** dropped：還沒存就刪掉的句數。撤回同意、結案時會刪；送字時才發現這一場不在了（應徵者已刪除，或不再指派給我）也會刪。 */
 export function say(code: string, dropped = 0): Said {
   const said = Object.hasOwn(SAY, code) ? SAY[code]! : OTHER;
   if (code === "not_found" && dropped > 0) return { what: `這一場的資料已經不在了，這台電腦上沒送出的 ${dropped} 句也刪了。`, next: "可能是應徵者的資料已經刪除，或這一場不再指派給你。有疑問請聯絡這個職缺的負責人。" };
-  return code === "no_consent" && dropped > 0 ? { ...said, what: `${said.what}還沒存的 ${dropped} 句已經刪掉。` } : said;
+  return (code === "no_consent" || code === "candidate_closed") && dropped > 0 ? { ...said, what: `${said.what}還沒存的 ${dropped} 句已經刪掉。` } : said;
 }
 
 /** 整台電腦的事，不分哪一場，也不說是誰、什麼內容。others 是別的帳號或公司留下的，要問怎麼處理；notes 只是告訴人。 */

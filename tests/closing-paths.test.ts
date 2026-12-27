@@ -145,11 +145,11 @@ describe("每天的排程", () => {
     const r = await k.ready(), key = randomBytes(24).toString("hex");
     await k.shut(r.lead, [r]); await k.aged(r, 31);
     login(r.lead); // 登入的人也不能叫
-    delete process.env.CRON_SECRET;
+    delete process.env.JOB_CRON_SECRET;
     for (const auth of [undefined, "", "Bearer ", "Bearer undefined", `Bearer ${key}`]) assert.equal((await call(auth)).status, 401);
-    process.env.CRON_SECRET = " ";
+    process.env.JOB_CRON_SECRET = " ";
     assert.equal((await call("Bearer ")).status, 401);
-    process.env.CRON_SECRET = key;
+    process.env.JOB_CRON_SECRET = key;
     for (const auth of [undefined, "", "Bearer ", key, `Bearer ${key}x`, `bearer ${key}`]) assert.equal((await call(auth)).status, 401, auth);
     assert.equal(await k.status(r), "closed");
     const res = await call(`Bearer ${key}`), text = await res.text();
@@ -164,7 +164,7 @@ describe("每天的排程", () => {
 
   test("還有沒做完的：回 500，數量照實說", LIMIT, async () => {
     const key = "m".repeat(40), was = fake.ivDb;
-    process.env.CRON_SECRET = key;
+    process.env.JOB_CRON_SECRET = key;
     const endless: Db = { tx: (run) => run(async () => [{ disabled: 1, reminded: 0, more: true }]), end: async () => {} };
     fake.ivDb = Promise.resolve(endless); fake.ivJob = undefined;
     try {
@@ -176,7 +176,7 @@ describe("每天的排程", () => {
 
   test("資料庫連不上：回 500，讓排程的人看得到；不外露錯誤內容", LIMIT, async () => {
     const key = "s".repeat(40), was = [fake.ivDb, fake.ivJob] as const, said: string[] = [], log = console.error;
-    process.env.CRON_SECRET = key;
+    process.env.JOB_CRON_SECRET = key;
     const broken: Db = { tx: async () => { throw Object.assign(new Error("secret-host 10.0.0.1"), { code: "ECONNREFUSED" }); }, end: async () => {} };
     fake.ivDb = Promise.resolve(broken); fake.ivJob = undefined;
     console.error = (...x) => { said.push(x.map(String).join(" ")); };

@@ -3,6 +3,7 @@
 // 重新整理伺服器資料時字不會被清掉，也不會拿到別的分頁的新 mark 去蓋掉那邊的修改。
 import { useState } from "react";
 import { Form } from "../../../components/form.tsx";
+import { sure } from "../../../components/sure.ts";
 import type { Result } from "../../../core/act.ts";
 import type { Item, Skill } from "../../../core/scores.ts";
 import { hand, store } from "../actions.ts";
@@ -94,7 +95,7 @@ export function Write({ id, skills, scores, mark: firstMark }: { id: string; ski
         {changed && <p>有修改還沒儲存。</p>}
         <div className="row">
           <button name="go" value="draft">存草稿</button>
-          <button name="go" value="hand" className="main" onClick={(e) => { if (!wrong(true) && !confirm("交分後就不能再改，也會看到其他面試官和 AI 的分數。確定交分？")) e.preventDefault(); }}>交分</button>
+          <button name="go" value="hand" className="main" onClick={(e) => { if (!wrong(true) && !sure("交分後就不能再改，也會看到其他面試官和 AI 的分數。確定交分？", e.currentTarget)) e.preventDefault(); }}>交分</button>
         </div>
       </Form>
     </section>

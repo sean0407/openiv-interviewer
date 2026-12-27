@@ -114,6 +114,9 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
 
   // App 開始或結束了這一場，重新拿公司的狀態
   useEffect(() => { if (own && (phase === "listening" || phase === "ended")) router.refresh(); }, [own, phase, router]);
+  // 收音被公司那邊停下來，也重新拿。not_found 不能拿：這一頁會變成找不到，就看不到刪了幾句
+  const stopped = own && ["no_consent", "candidate_closed", "interview_ended"].includes(live.problem ?? "");
+  useEffect(() => { if (stopped) router.refresh(); }, [stopped, router]);
   useEffect(() => {
     if (!busy) return;
     const press = (e: KeyboardEvent) => {
@@ -125,7 +128,8 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
     return () => window.removeEventListener("keydown", press);
   }, [busy, send]);
 
-  const problem = own ? live.problem : null, agreed = i.transcript && problem !== "no_consent";
+  // 結案時 App 只知道不能再記錄了，會說成沒有同意；這一頁重新拿過狀態，就知道是結案
+  const problem = own ? (live.problem === "no_consent" && !i.active ? "candidate_closed" : live.problem) : null, agreed = i.transcript && problem !== "no_consent";
   const canStart = i.mine && i.active && !over && i.mode !== "manual" && !running;
   const denied = canStart && agreed && check?.access === "denied";
   const signedOut = live?.sending === "signed_out", code = problem ?? (denied ? "no_permission" : signedOut ? "signed_out" : null);
@@ -135,7 +139,8 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
   // App 裡有這一場就由它結束；沒有的話（例如別台電腦開始的）直接跟公司說
   const end = i.mine && !over && (own || status === "live") && <End id={id} live={own && i.mode !== "manual" ? () => send("live_end") : undefined} />;
   const waiting = live && (own || !running) && live.waiting > 0 && (
-    live.sending === "offline" ? `連不上公司網站，${live.waiting} 句還沒存。連上後會自動補送，先不要關掉 App。`
+    own && !i.active ? `已經結案，還沒存的 ${live.waiting} 句不會再存，連上網路後 10 分鐘內會從這台電腦刪掉。`
+      : live.sending === "offline" ? `連不上公司網站，${live.waiting} 句還沒存。連上後會自動補送，先不要關掉 App。`
       : signedOut ? `${live.waiting} 句還沒存。` : busy ? `${live.waiting} 句等著存` : `${live.waiting} 句正在存，先不要關掉 App。`);
 
   return (

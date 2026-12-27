@@ -5,6 +5,7 @@ import { desk } from "../../desk.ts";
 // 還沒開始、結束、撤回的只看不佔：App 要看得到狀態才會停
 export const GET = desk(async ({ q, id, auth, listening }) => {
   const found = await look(q, id);
-  await hold(q, id, auth, listening && found.status === "live" && found.transcript);
+  // 結束了（包括結案）就沒有人佔著：另一台要馬上知道結束，才會刪掉沒存的字
+  if (found.status === "live") await hold(q, id, auth, listening && found.transcript);
   return found;
 }, ({ from, ...rest }) => ({ ...rest, terms: terms(from) }));

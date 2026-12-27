@@ -8,9 +8,12 @@ const say = (body: object, status: number) => Response.json(body, { status, head
 const hash = (s: string) => createHash("sha256").update(s).digest();
 /** 先算成一樣長再比，花的時間不會透露對了幾個字。 */
 function allowed(request: Request) {
-  const key = process.env.CRON_SECRET?.trim();
-  if (!key) console.error("[closing] CRON_SECRET is missing");
-  return !!key && timingSafeEqual(hash(request.headers.get("authorization") ?? ""), hash(`Bearer ${key}`));
+  const key = process.env.JOB_CRON_SECRET?.trim();
+  if (!key) console.error("[closing] JOB_CRON_SECRET is missing");
+  // 和收款排程的一樣就等於沒分開：一把外流，兩個都叫得動
+  const own = !!key && key !== process.env.CRON_SECRET?.trim();
+  if (key && !own) console.error("[closing] JOB_CRON_SECRET must differ from CRON_SECRET");
+  return own && timingSafeEqual(hash(request.headers.get("authorization") ?? ""), hash(`Bearer ${key}`));
 }
 
 export async function GET(request: Request): Promise<Response> {

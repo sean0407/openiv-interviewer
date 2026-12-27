@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { BrowserOnly } from "../../components/browser-only.tsx";
 import { Shell } from "../../components/shell.tsx";
 import { billTo, orders, PLANS, say, site, type Order } from "../../core/pay.ts";
 import { quota } from "../../core/quota.ts";
@@ -28,8 +29,9 @@ function bill({ status, invoice }: Order) {
 }
 
 export default async function Pay() {
-  const { here, who, run } = await context();
+  const { here, who, run, inApp } = await context();
   if (!here.is_admin) notFound();
+  if (inApp) return <BrowserOnly title="購買場次" />;
   const d = site(), config = d.config;
   const [all, { left, pending }, to] = [await orders(d, who), await run(quota), await run(billTo)];
   return (

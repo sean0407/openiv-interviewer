@@ -2,6 +2,7 @@
 // 做決定的表單。不預填、不預選；seen 和下面的紀錄是同一次讀到的，所以就是使用者看到的最後一筆。
 import { useState } from "react";
 import { Form } from "../../../../components/form.tsx";
+import { sure } from "../../../../components/sure.ts";
 import type { Result } from "../../../../core/act.ts";
 import { useUnsaved } from "../../../jobs/[id]/unsaved.ts";
 import { decide } from "../../actions.ts";
@@ -18,7 +19,7 @@ export function Decide({ id, name, seen }: { id: string; name: string; seen: str
     if (r.ok) setRow((now) => (now === row ? EMPTY : now));
     return r;
   };
-  const sure = () => confirm(`${name}：${CHOICE[row.decision as keyof typeof CHOICE]}。\n確定送出這個決定？送出後會留在紀錄裡，不能刪除；要改就再送一次新的決定。`);
+  const ask = `${name}：${CHOICE[row.decision as keyof typeof CHOICE]}。\n確定送出這個決定？送出後會留在紀錄裡，不能刪除；要改就再送一次新的決定。`;
   return (
     <section className="card stack" aria-labelledby="decide">
       <h2 id="decide" className={css.tight}>做決定</h2>
@@ -32,7 +33,7 @@ export function Decide({ id, name, seen }: { id: string; name: string; seen: str
         </label>
         <label>理由<textarea name="reason" rows={5} value={row.reason} autoComplete="off" aria-describedby="care" onChange={(e) => setRow({ ...row, reason: e.target.value })} /></label>
         <p id="care" className={css.by}>至少 5 個字，只寫和工作有關的事。不要寫年齡、婚育、健康等私人事項。</p>
-        <button className="main" onClick={(e) => { if (row.decision && row.reason.trim() && !sure()) e.preventDefault(); }}>送出決定</button>
+        <button className="main" onClick={(e) => { if (row.decision && row.reason.trim() && !sure(ask, e.currentTarget)) e.preventDefault(); }}>送出決定</button>
       </Form>
     </section>
   );
