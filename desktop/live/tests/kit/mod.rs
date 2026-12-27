@@ -65,6 +65,8 @@ pub struct Server {
     pub no_interviews_left: bool,
     /// 另一台電腦正在收：查詢與開始都不行，句子照收
     pub taken: bool,
+    /// 另一台接手過、現在停了：收音中的查詢不給延長，重新開始可以
+    pub took_over: bool,
     /// 查得到、開始得了，但存不進去也結束不了（503）
     pub shut: bool,
     /// 只有某一場的某件事一直不行（503 或逾時）：做什麼（look、save、end）、哪一場、過幾秒才回
@@ -164,6 +166,7 @@ impl Server {
         let (bad, terms, none_left) = (self.bad_text.clone(), self.terms.clone(), self.no_interviews_left);
         let Some(r) = self.rooms.get_mut(about(ask).1) else { return no("not_found") };
         if self.taken && matches!(ask, Ask::Look { .. } | Ask::Start { .. }) { return no("other_device"); }
+        if self.took_over && matches!(ask, Ask::Look { listening: true, .. }) { return no("taken_over"); }
         match ask {
             Ask::Look { .. } => Ok(Reply::Look(Look { status: r.status.clone(), transcript: !r.no_consent, terms, last_ms: r.lines.iter().map(|l| l.end_ms).max().unwrap_or(0) })),
             Ask::Start { .. } => {

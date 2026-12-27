@@ -493,8 +493,8 @@ impl Desk {
                 (self.opened, self.mic) = (self.now, Mic::Opening);
                 self.ears.open(self.want.take(), self.lang);
             }
-            // 另一台電腦在收：這一台停下來，已經說的照樣送
-            Err(Refused::Code(c)) if c == "other_device" => { self.problem = Some(c); self.close(); }
+            // 另一台電腦在收，或中途接手過：這一台停下來，已經說的照樣送；人再按才開始
+            Err(Refused::Code(c)) if elsewhere(&c) => { self.problem = Some(c); self.close(); }
             Err(Refused::Code(c)) => {
                 self.refused(&interview, &c);
                 if c == "not_found" { self.missing(&interview); }
@@ -585,7 +585,7 @@ impl Desk {
         self.stale = true;
         let here = self.interview.as_deref() == Some(interview);
         if r.is_ok() && here { self.lost = false; }
-        if r.is_ok() || matches!(&r, Err(Refused::Code(c)) if c != "not_found" && c != "other_device") { self.sends.clear(interview); }
+        if r.is_ok() || matches!(&r, Err(Refused::Code(c)) if c != "not_found" && !elsewhere(c)) { self.sends.clear(interview); }
         match (job, r) {
             (Job::Save(ids), Ok(Reply::Saved(saved))) => {
                 for i in self.items.iter_mut().filter(|i| saved.contains(&i.line.client_id)) { i.saved = true; }
@@ -597,7 +597,7 @@ impl Desk {
             }
             (Job::Speaker(id, who), Ok(_)) => for i in self.items.iter_mut().filter(|i| i.line.client_id == id && i.line.speaker == who) { i.patch = false; },
             // 改不了：畫面會標「還沒存」
-            (Job::Speaker(id, _), Err(Refused::Code(c))) if c != "no_consent" && c != "other_device" => {
+            (Job::Speaker(id, _), Err(Refused::Code(c))) if c != "no_consent" && !elsewhere(&c) => {
                 for i in self.items.iter_mut().filter(|i| i.line.client_id == id) { i.bad = true; }
                 if c == "not_found" { self.missing(interview); }
             }
@@ -607,7 +607,7 @@ impl Desk {
                 self.dead.insert(interview.into());
             }
             (_, Err(Refused::Code(c))) if c == "not_found" => self.missing(interview),
-            (_, Err(Refused::Code(c))) if c == "other_device" => self.sends.later(interview, self.now, false),
+            (_, Err(Refused::Code(c))) if elsewhere(&c) => self.sends.later(interview, self.now, false),
             (_, Err(Refused::Code(c))) => self.refused(interview, &c),
             (_, Err(Refused::SignedOut)) => self.signed_out = true,
             _ => self.sends.later(interview, self.now, true),
@@ -651,7 +651,7 @@ impl Desk {
         self.doubt.retain(|d| d != interview);
         match r {
             Err(Refused::Code(c)) if c == "not_found" => self.gone(interview),
-            Err(Refused::Code(c)) if c != "other_device" => self.refused(interview, &c),
+            Err(Refused::Code(c)) if !elsewhere(&c) => self.refused(interview, &c),
             Ok(Reply::Look(Look { transcript: false, .. })) => self.withdrawn(interview),
             Ok(Reply::Look(Look { status, .. })) if status == "ended" => self.refused(interview, "interview_ended"),
             // 還在：等一下再送
@@ -739,6 +739,8 @@ fn read(b: &[u8], now: u64) -> (Vec<Left>, bool) {
     for i in &mut items { i.at = now; }
     (vec![Left { who: None, items, ends: ends.into_iter().map(|interview| End { interview, at: now }).collect() }], true)
 }
+/// 這一場還在，只是輪不到這台收
+fn elsewhere(code: &str) -> bool { matches!(code, "other_device" | "taken_over") }
 fn code(why: &Why) -> &'static str {
     match why { Why::NoPermission => "no_permission", Why::NoDevice => "no_device", Why::NoModel => "no_model", Why::Failed(_) => "hearing_failed" }
 }

@@ -49,7 +49,7 @@ const calls = (page: Page, name: string) => page.evaluate((n) => (window as unkn
 const until = async (what: string, ok: () => Promise<boolean>) => { for (let i = 0; !(await ok()); i++) { assert.ok(i < 80, `等不到：${what}`); await new Promise((r) => setTimeout(r, 100)); } };
 const say = (text: string, start_ms: number, more = {}) => ({ client_id: randomUUID(), speaker: "unknown", text, start_ms, end_ms: start_ms + 900, saved: false, ...more });
 const LONG = "這一句特別長，中間沒有停下來，應徵者一口氣說完整個專案的來龍去脈以及每一個人負責的部分，".repeat(8) + "Averyveryverylongwordwithoutanyspaceswhatsoever".repeat(4);
-const PROBLEMS = ["no_permission", "no_device", "no_model", "hearing_failed", "missed", "slept", "lang_failed", "no_consent", "offline", "signed_out", "no_interviews_left", "interview_ended", "not_live", "candidate_closed", "already_started", "not_found", "other_device"];
+const PROBLEMS = ["no_permission", "no_device", "no_model", "hearing_failed", "missed", "slept", "lang_failed", "no_consent", "offline", "signed_out", "no_interviews_left", "interview_ended", "not_live", "candidate_closed", "already_started", "not_found", "other_device", "taken_over"];
 
 async function live(t: Pages) {
   const f = fixtures(t.db), tag = randomUUID().slice(0, 8), mail = (who: string) => `${who}.${tag}@live.test`;
