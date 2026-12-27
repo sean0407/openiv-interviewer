@@ -63,7 +63,7 @@ export default async function Device({ searchParams }: { searchParams: Promise<A
         <ul className={`card ${css.facts}`}>
           <li><strong>帳號</strong><span>{here.email}</span></li>
           <li><strong>公司</strong><span>{here.tenant_name}</span></li>
-          <li><strong>允許之後</strong><span>顯示這組數字的那個 App，30 天內可以用你的身分看和修改這家公司的職缺、應徵者與面試，也能收音、寫逐字稿。它不能管理成員、購買或退款、發布告知頁，也不能換公司。</span></li>
+          <li><strong>允許之後</strong><span>顯示這組數字的那個 App，30 天內可以用你的身分看和修改這家公司的職缺（包括指派）、應徵者與面試，也能收音、寫逐字稿。它不能管理成員、購買或退款、發布告知頁，也不能換公司。</span></li>
         </ul>
         <TenantProvider id={here.tenant_id}><Allow key={here.tenant_id}>{hidden}</Allow></TenantProvider>
         <p>不是這個帳號？<a href={login}>改用別的帳號登入</a></p>

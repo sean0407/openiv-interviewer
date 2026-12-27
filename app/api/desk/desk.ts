@@ -42,12 +42,12 @@ export async function read(request: Request): Promise<Record<string, unknown>> {
 
 /** 每個路徑的變數不同；沒有變數時 Next 給的 params 是 undefined */
 type At<P> = { params: Promise<P> };
-/** auth：這次帶來的裝置憑證，只用來問是哪一台 */
-type Asked = { q: Query; who: Staff; auth: string | null; id: string; line: string; body: Record<string, unknown> };
+/** auth：這次帶來的裝置憑證，只用來問是哪一台。listening：App 說麥克風正開著（?listening=1），其他值都不算 */
+type Asked = { q: Query; who: Staff; auth: string | null; listening: boolean; id: string; line: string; body: Record<string, unknown> };
 /** 先核對憑證再讀內容；f 在一個交易裡執行，回傳要給 App 的內容。after 在交易外整理回覆。 */
 export const desk = <R extends object, P extends { id?: string; line?: string } = object>(f: (a: Asked) => Promise<R>, after: (r: R) => object = (r) => r) => (request: Request, at: At<P>) =>
   reply(async () => {
-    const auth = request.headers.get("authorization"), who = await deviceOwner(auth);
+    const auth = request.headers.get("authorization"), who = await deviceOwner(auth), listening = new URL(request.url).searchParams.get("listening") === "1";
     const { id = "", line = "" }: { id?: string; line?: string } = (await at.params) ?? {}, body = request.method === "GET" ? {} : await read(request);
-    return say(after(await as(who, (q) => f({ q, who, auth, id, line, body }))));
+    return say(after(await as(who, (q) => f({ q, who, auth, listening, id, line, body }))));
   });

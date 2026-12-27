@@ -191,9 +191,9 @@ export async function deviceOwner(authorization: string | null): Promise<Staff> 
 }
 /** 這張憑證的雜湊，放進 App 的網頁登入（core/token.ts 的 device）。先用 deviceOwner 確認有效。 */
 export const deviceMark = (authorization: string | null) => hashed(bearer(authorization)!);
-/** 同一場只能一台電腦收音，規則在 db/0010_recorder.sql。start：佔住這一場；不是就只看，佔住的那台順便延長。會丟：other_device、not_found、signed_out。 */
-export const hold = async (q: Query, interview: string, authorization: string | null, start: boolean) =>
-  void (await q("select iv.hold_interview($1, $2, $3)", [interview, bearer(authorization), start]));
+/** 同一場只能一台電腦收音，規則在 db/0010_recorder.sql。claim：沒有別台佔著就由這台佔住（自己的過期了也算）；不是就只看，還沒過期的那台順便延長。會丟：other_device、not_found、signed_out。 */
+export const hold = async (q: Query, interview: string, authorization: string | null, claim: boolean) =>
+  void (await q("select iv.hold_interview($1, $2, $3)", [interview, bearer(authorization), claim]));
 /** 登出這台電腦：只作廢帶來的這一張。已經無效的都丟 signed_out；同時叫兩次，只有一次成功。 */
 export async function revokeDevice(authorization: string | null): Promise<void> {
   const who = await deviceOwner(authorization), hash = deviceMark(authorization);

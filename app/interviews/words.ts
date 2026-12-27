@@ -31,12 +31,11 @@ export function say(code: string, dropped = 0): Said {
   return code === "no_consent" && dropped > 0 ? { ...said, what: `${said.what}還沒存的 ${dropped} 句已經刪掉。` } : said;
 }
 
-/** 整台電腦的事，不分哪一場，也不說是誰、什麼內容。others 是別的帳號留下的，要問怎麼處理；notes 只是告訴人；discard 是捨棄之前再問的那一句，說清楚會刪掉什麼。 */
-export function onThisComputer(l: Pick<Live, "others" | "others_ending" | "unkept" | "expiring" | "expired">): { others: string[]; notes: string[]; discard: string } {
+/** 整台電腦的事，不分哪一場，也不說是誰、什麼內容。others 是別的帳號或公司留下的，要問怎麼處理；notes 只是告訴人。 */
+export function onThisComputer(l: Pick<Live, "others" | "others_ending" | "unkept" | "expiring" | "expired">): { others: string[]; notes: string[] } {
   const some = (list: (string | false)[]) => list.filter((s) => s !== false);
   return {
-    discard: `捨棄另一個帳號的${some([l.others > 0 && ` ${l.others} 句`, l.others_ending > 0 && `結束面試 ${l.others_ending} 場`]).join("和")}？刪掉就救不回來。`,
-    others: some([l.others > 0 && `有另一個帳號還沒送出的 ${l.others} 句。`, l.others_ending > 0 && `有另一個帳號還沒送出的結束面試 ${l.others_ending} 場。`]),
+    others: some([l.others > 0 && `有另一個帳號或公司還沒送出的 ${l.others} 句。`, l.others_ending > 0 && `有另一個帳號或公司還沒送出的結束面試 ${l.others_ending} 場。`]),
     notes: some([l.unkept && "這台電腦目前存不了未送出的字，請保持連線。", l.expiring > 0 && `${l.expiring} 句在 24 小時內滿 7 天，還沒送出就會刪掉。`, l.expired > 0 && `${l.expired} 句放了 7 天還沒送出，已經刪掉。`])
   };
 }
