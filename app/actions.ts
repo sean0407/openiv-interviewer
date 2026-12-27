@@ -1,25 +1,12 @@
 "use server";
 // 會改資料的動作。來源檢查由 Next 的 server action 處理；權限由資料庫規則決定。
-import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import type { Query } from "../core/db.ts";
+import { act, type Result } from "../core/act.ts";
 import { as } from "../core/db.ts";
-import { codeOf, messageOf } from "../core/errors.ts";
 import * as h from "../core/hiring.ts";
-import { begin, devLogin, finish, forForm, signedIn } from "../core/session.ts";
+import { begin, devLogin, finish, signedIn } from "../core/session.ts";
 
-export type Result = { error?: string; ok?: string };
-
-async function act(ok: string, form: FormData, f: (q: Query, who: { me: string; tenant: string }) => Promise<unknown>): Promise<Result> {
-  try {
-    const c = await forForm(form.get("tenant"));
-    await c.run((q) => f(q, c.who));
-  } catch (e) {
-    return { error: messageOf(codeOf(e))! };
-  }
-  revalidatePath("/", "layout");
-  return { ok };
-}
+export type { Result };
 
 export async function addJob(form: FormData): Promise<Result> {
   let made = "";
