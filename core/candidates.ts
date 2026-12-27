@@ -82,6 +82,8 @@ async function leading(q: Query, id: string) {
 }
 const agreed = async (q: Query, id: string) => (await q("select iv.consented($1, 'ai_score') as yes", [id]))[0]!.yes === true;
 
+const open = async (q: Query, id: string) => (await q("select status from iv.candidates where id = $1", [id]))[0]?.status === "active";
+
 /** 我看得到的應徵者；可以只看一個職缺。 */
 export const candidates = async (q: Query, jobId?: unknown): Promise<Listed[]> =>
   (await q(`${LISTED} where $1::uuid is null or c.job_id = $1 order by c.status <> 'active', c.created_at desc, c.id`, [jobId === undefined ? null : uuid(jobId)])) as Listed[];
@@ -114,13 +116,23 @@ export async function candidate(q: Query, id: unknown): Promise<Candidate> {
       where r.candidate_id = $1 order by r.handled_by is not null, r.created_at desc, r.id`, at)) as Asked[]
   };
 }
+/** 遮蔽靠這兩欄，所以新增與修改用同一套規則。 */
+const person = (name: unknown, address: unknown) => ({ name: text(name, 120, "bad_name").replace(/\s+/g, " "), email: email(address) });
 /** 回傳新應徵者的 id。 */
 export async function addCandidate(q: Query, who: Staff, jobId: unknown, name: unknown, address: unknown): Promise<string> {
-  const id = randomUUID();
-  await q("insert into iv.candidates (id, tenant_id, job_id, name, email) values ($1, $2, $3, $4, $5)", [
-    id, who.tenant, uuid(jobId), text(name, 120, "bad_name").replace(/\s+/g, " "), email(address)
-  ]);
+  const id = randomUUID(), p = person(name, address);
+  await q("insert into iv.candidates (id, tenant_id, job_id, name, email) values ($1, $2, $3, $4, $5)", [id, who.tenant, uuid(jobId), p.name, p.email]);
   return id;
+}
+/** 改姓名與 Email，回傳存好的樣子。seen 是畫面上看到的，和現在不同就丟 changed，不蓋掉別人改的；重送同一份不算錯。 */
+export async function renameCandidate(q: Query, id: unknown, seen: { name: unknown; email: unknown }, name: unknown, address: unknown): Promise<{ name: string; email: string }> {
+  const at = uuid(id), next = person(name, address);
+  await leading(q, at);
+  if ((await q("update iv.candidates set name = $2, email = $3 where id = $1 and name = $4 and email = $5 returning id", [at, next.name, next.email, String(seen.name), String(seen.email)]))[0]) return next;
+  const [now] = await q("select name, email from iv.candidates where id = $1", [at]);
+  if (!now) throw new UserError("not_found");
+  if (now.name !== next.name || now.email !== next.email) throw new UserError("changed");
+  return next;
 }
 
 /**
@@ -187,10 +199,13 @@ export async function unassignInterviewer(q: Query, id: unknown, account: unknow
 // ---- 請 AI 從履歷整理要追問的地方 ----
 /** 用途是 resume。AI 的回覆格式；IV_FAKE_AI 與 fakeAi 的劇本照這個寫。 */
 export type ResumeReply = { follow_ups: { ask: string; quote: string }[] };
-/** 送出前給人看的：遮蔽後的履歷，和送出時要帶回來的記號（就是 Resume.mark）。只有負責人可以。 */
-export async function previewResume(q: Query, id: unknown): Promise<{ text: string; mark: string }> {
-  const { person, body, mark } = await toSend(q, uuid(id));
-  return { text: redact(body, person), mark };
+/**
+ * 送出前給人看的：遮蔽後的履歷，和送出時要帶回來的記號（就是 Resume.mark）。只有負責人可以。
+ * seen 是這份遮蔽結果的記號：遮蔽還要看姓名與 Email，看過之後改了那兩欄，送出的就不是看過的那一份。
+ */
+export async function previewResume(q: Query, id: unknown): Promise<{ text: string; mark: string; seen: string }> {
+  const { person, body, mark } = await toSend(q, uuid(id)), shown = redact(body, person);
+  return { text: shown, mark, seen: sha(shown) };
 }
 async function toSend(q: Query, id: string) {
   await leading(q, id);
@@ -267,21 +282,24 @@ function usable(body: string, list: ResumeReply["follow_ups"]) {
 }
 /**
  * 只回傳草稿，不存。confirmed 是人看過、確認過的那個 mark；履歷已經不同就丟 changed，不送出。
+ * seen 是 previewResume 回傳的那一個，遮蔽結果已經不同也丟 changed；網站一定要帶，省略只給測試用。
  * 不在交易裡等 AI，signal 要傳給 ai.ask（取消就停，不算 AiOff）。等的時候使用者手動存了追問不影響結果，草稿照樣回傳。
- * 等回來後再確認一次同意，已撤回就丟 AiOff('no_consent')，結果丟掉。
+ * 等回來後再確認一次同意，已撤回就丟 AiOff('no_consent')，結果丟掉。等的時候結案或停用就不再重試，丟 candidate_closed。
  * 原句對不上履歷的、太長存不進去的、涉及年齡、婚育、性別、宗教等的，都不回傳；最多 30 筆，回傳的一定存得起來。
  */
-export async function suggestFollowUps({ who, ai, on, signal }: { who: Staff; ai: Ai; on?: Db; signal?: AbortSignal }, id: unknown, confirmed: unknown): Promise<FollowUp[]> {
+export async function suggestFollowUps({ who, ai, on, signal }: { who: Staff; ai: Ai; on?: Db; signal?: AbortSignal }, id: unknown, confirmed: unknown, seen?: unknown): Promise<FollowUp[]> {
   const at = uuid(id);
   const { person, body, mark } = await as(who, (q) => toSend(q, at), on);
-  if (confirmed !== mark) throw new UserError("changed");
+  if (confirmed !== mark || (seen !== undefined && seen !== sha(redact(body, person)))) throw new UserError("changed");
+  let closed = false;
   const reply = await ai.ask({
     who, purpose: "resume", system: SYSTEM, material: [{ label: "履歷", text: body }], schema: REPLY, person, signal,
-    // 等的時候不再是負責人了，也不能再送
-    consent: () => as(who, async (q) => { await leading(q, at); return agreed(q, at); }, on)
-  });
+    // 等的時候不再是負責人了，或應徵者已經結案，也不能再送
+    consent: () => as(who, async (q) => { await leading(q, at); closed = !(await open(q, at)); return !closed && agreed(q, at); }, on)
+  }).catch((e) => { throw closed ? new UserError("candidate_closed") : e; }); // 不是同意的問題，要說對原因
   await as(who, async (q) => {
     await leading(q, at);
+    if (!(await open(q, at))) throw new UserError("candidate_closed");
     if (!(await agreed(q, at))) throw new AiOff("no_consent");
     if ((await stored(q, at))?.body !== body) throw new UserError("changed");
   }, on);
@@ -296,8 +314,9 @@ export type Notice = { version: number; body: string; backup_days: number; conta
 /** 已發布的版本，新的在前。管理員與負責人可以看。 */
 export const notices = async (q: Query): Promise<Notice[]> =>
   (await q("select version, body, backup_days, contact_email, published_at from iv.notices where published_at is not null order by version desc")) as Notice[];
-/** 直接發布成新的版本，回傳版本號。contact 是公司的聯絡 Email，必填，應徵者看得到。和目前最新一版完全相同就回傳那一版，不另開（連點、重送）。 */
-export async function publishNotice(q: Query, who: Staff, body: unknown, backupDays: unknown, contact: unknown): Promise<number> {
+/** 直接發布成新的版本，回傳版本號。contact 是公司的聯絡 Email，必填，應徵者看得到。和目前最新一版完全相同就回傳那一版，不另開（連點、重送）。
+ * seen 是開始寫的時候最新的版本號（沒發布過是 0），和現在不同就丟 changed，舊分頁的內文不會變成最新版；網站一定要帶，省略只給測試用。 */
+export async function publishNotice(q: Query, who: Staff, body: unknown, backupDays: unknown, contact: unknown, seen?: unknown): Promise<number> {
   if (!(await q("select iv.is_admin() as yes"))[0]!.yes) throw new UserError("forbidden");
   const words = text(body, 40_000, "bad_notice"), given = String(backupDays ?? "").trim(), days = Number(given);
   // 沒填不能變成 0 天
@@ -308,6 +327,7 @@ export async function publishNotice(q: Query, who: Staff, body: unknown, backupD
   await q("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`iv.notices:${who.tenant}`]);
   const [last] = await notices(q);
   if (last && last.body === words && last.backup_days === days && last.contact_email === to) return last.version;
+  if (seen !== undefined && String(seen) !== String(last?.version ?? 0)) throw new UserError("changed");
   const [made] = await q(`insert into iv.notices (tenant_id, version, body, backup_days, contact_email)
     select $1, coalesce(max(version), 0) + 1, $2, $3, $4 from iv.notices where tenant_id = $1 returning id, version`, [who.tenant, words, days, to]);
   await q("update iv.notices set published_at = now() where id = $1", [made!.id]);
