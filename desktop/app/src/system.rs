@@ -23,7 +23,7 @@ pub fn browser(url: &Url) { open(url.as_str()) }
 pub fn microphone_settings() { open("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") }
 
 const ASK: &str = "捨棄還沒送出的內容？";
-/// 系統的確認視窗，等使用者按；預設是取消，跳不出來也當作取消。會等，不能在視窗的執行緒上叫。
+/// 系統的確認視窗，等使用者按；跳不出來也當作取消。會等，不能在視窗的執行緒上叫。
 /// 貼在視窗上、不佔住主執行緒：佔住的話，收音那一半要改標題時會跟著停
 #[cfg(target_os = "macos")]
 pub fn confirm(w: &WebviewWindow, words: &str) -> bool {
@@ -39,8 +39,8 @@ pub fn confirm(w: &WebviewWindow, words: &str) -> bool {
         alert.setAlertStyle(NSAlertStyle::Critical);
         alert.setMessageText(&NSString::from_str(ASK));
         alert.setInformativeText(&NSString::from_str(&words));
-        // 按 Return 是取消。系統看到「取消」會改成 Esc，變成沒有預設的按鈕，所以要自己指定
-        alert.addButtonWithTitle(&NSString::from_str("取消")).setKeyEquivalent(&NSString::from_str("\r"));
+        // 按 Esc 是取消；兩顆都不設 Return，正在打字時按到也不會有事
+        alert.addButtonWithTitle(&NSString::from_str("取消")).setKeyEquivalent(&NSString::from_str("\u{1b}"));
         let discard = alert.addButtonWithTitle(&NSString::from_str("捨棄"));
         discard.setHasDestructiveAction(true);
         discard.setKeyEquivalent(&NSString::new());

@@ -43,8 +43,9 @@ else if (page.has("unsent")) {
 }
 else if (page.has("out")) {
   const left = page.get("out"), why = [];
-  if (left === "token" || left === "both") why.push("連不上網站，所以網站上的憑證還沒作廢，最晚 30 天到期。");
+  const untold = left === "token" || left === "both";
+  if (untold) why.push("網站上的那張憑證最晚 30 天到期。不放心的話，請公司管理員在「成員」先停用這個帳號，停用後馬上不能用。到期前重新啟用的話，那張又能用，所以要停到到期為止。");
   if (left === "both") why.push("這個視窗裡的網頁登入也清不掉，最晚 12 小時到期；請先關掉 OpenSaid，再打開確認要重新登入。");
   if (left === "cookie") why.push("這個視窗裡的網頁登入清不掉，但是已經失效，不能再用。");
-  show(["已經登出這台電腦。", ...why].join(""), "in");
+  show([untold ? "已在這台電腦登出，但沒能通知公司網站。" : "已經登出這台電腦。", ...why].join(""), "in");
 } else open(location.search === "?failed" ? "這次登入沒有成功，連結可能過期了。請再登入一次。" : undefined);
