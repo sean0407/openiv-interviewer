@@ -1701,7 +1701,9 @@ describe("resumes.follow_ups：jsonb 的 [{ask, quote}]", () => {
     ["31 筆", Array(31).fill(item)], ["空的 ask", [{ ask: "", quote: null }]], ["沒有 ask", [{ quote: null }]], ["ask 是 null", [{ ask: null, quote: null }]],
     ["ask 是數字", [{ ask: 1, quote: null }]], ["ask 是陣列", [{ ask: ["問"], quote: null }]], ["ask 501 字", [{ ask: long(501), quote: null }]],
     ["quote 501 字", [{ ask: "問", quote: long(501) }]], ["quote 是數字", [{ ask: "問", quote: 1 }]], ["quote 是布林", [{ ask: "問", quote: false }]],
-    ["quote 是物件", [{ ask: "問", quote: {} }]], ["quote 是陣列", [{ ask: "問", quote: [] }]], ["多一個欄位", [{ ...item, note: "x" }]], ["第二筆不合格", [item, { ask: "", quote: null }]]
+    ["quote 是物件", [{ ask: "問", quote: {} }]], ["quote 是陣列", [{ ask: "問", quote: [] }]],
+    ["ask 只有半形空白", [{ ask: "   ", quote: null }]], ["ask 只有換行與 tab", [{ ask: "\n\t\r\n", quote: null }]], ["ask 只有全形空白", [{ ask: "\u3000\u3000", quote: null }]],
+    ["沒有 quote 這個 key", [{ ask: "問" }]], ["第二筆沒有 quote", [item, { ask: "問" }]], ["多一個欄位", [{ ...item, note: "x" }]], ["第二筆不合格", [item, { ask: "", quote: null }]]
   ];
   const insert = (v: unknown) => ins("resumes", { tenant_id: A.tenant, candidate_id: A.c4, body: "x", follow_ups: JSON.stringify(v) });
   const update = (v: unknown) => writes(A.who("lead"), "resumes", "update iv.resumes set follow_ups = $2 where candidate_id = $1", [A.c1, JSON.stringify(v)]).catch(() => false);
@@ -1761,16 +1763,16 @@ async function applicant(s?: Shop) {
 }
 
 describe("iv.invite_request：刪除要求與重複的要求", () => {
-  test("種類只有 correction、review、delete，回傳那一筆的 id", async () => {
+  test("種類只有 correct、review、delete，回傳那一筆的 id", async () => {
     const { x, token } = await applicant();
     const ids = [];
     for (const kind of ["correct", "review", "delete"]) ids.push(await request(token, kind, "內容"));
     assert.deepEqual((await rows(x.c)).map((r) => r.id).sort(), [...ids].sort());
-    for (const kind of ["correct", "complain", ""]) await assert.rejects(request(token, kind, "內容"), ruled, kind);
+    for (const kind of ["correction", "complain", ""]) await assert.rejects(request(token, kind, "內容"), ruled, kind);
     assert.equal((await rows(x.c)).length, 3);
   });
 
-  test("delete 可以不寫內容；correction、review 一定要寫", async () => {
+  test("delete 可以不寫內容；correct、review 一定要寫", async () => {
     const s = await shop(0);
     for (const body of ["", "  ", null]) {
       const { x, token } = await applicant(s);
@@ -1809,9 +1811,9 @@ describe("iv.invite_request：刪除要求與重複的要求", () => {
     const { s, x, token } = await applicant();
     const first = await request(token, "delete", "");
     assert.equal(await request(token, "delete", ""), first);
-    // 內容不同時回原本那一筆或拒絕都可以，只是不能多一筆
-    await request(token, "delete", "請全部刪掉").then((id) => assert.equal(id, first), (e) => assert.ok(ruled(e), `${e.code} ${e.message}`));
-    assert.equal((await rows(x.c)).length, 1);
+    // 內容不同也回原本那一筆：不多一筆，也不改原本的內容
+    for (const body of ["請全部刪掉", null]) assert.equal(await request(token, "delete", body), first, JSON.stringify(body));
+    assert.deepEqual((await rows(x.c)).map((r) => [r.id, r.body ?? ""]), [[first, ""]]);
     await handle(s, first);
     assert.notEqual(await request(token, "delete", ""), first);
     assert.equal((await rows(x.c)).length, 2);
@@ -1825,6 +1827,19 @@ describe("iv.invite_request：刪除要求與重複的要求", () => {
     assert.equal(await request(token, "correct", " 第 19 點 "), ids[19]);
     await assert.rejects(request(token, "correct", "第 20 點"), { code: "P0001", message: "too_many_requests" });
     assert.equal((await rows(x.c)).length, 20);
+  });
+
+  test("滿 20 筆時仍提得出 delete，之後其他種類照樣被擋", async () => {
+    const { x, token } = await applicant();
+    const ids = [];
+    for (let i = 0; i < 20; i++) ids.push(await request(token, "correct", `第 ${i} 點`));
+    const del = await request(token, "delete", "請刪除我的資料");
+    assert.ok(!ids.includes(del));
+    assert.equal((await rows(x.c)).length, 21);
+    for (const kind of ["correct", "review"]) await assert.rejects(request(token, kind, "再一件"), { code: "P0001", message: "too_many_requests" }, kind);
+    assert.equal(await request(token, "correct", "第 3 點"), ids[3]);
+    assert.equal(await request(token, "delete", "換個說法"), del);
+    assert.equal((await rows(x.c)).length, 21);
   });
 
   test("提出刪除、負責人標示處理完，都不會自動刪任何東西", async () => {

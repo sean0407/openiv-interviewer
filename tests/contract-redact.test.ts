@@ -218,6 +218,20 @@ describe("內部介面 core/redact.ts", () => {
     ] as const) keepsNext(first, secret);
   });
 
+  test("生日只寫到年月：年月整個遮掉，下一行的年份照樣留著", () => {
+    for (const [first, ...secrets] of [
+      ["生日：1990/03", "1990", "03"], ["生日：1990.03", "1990", "03"], ["生日：1990-03", "1990", "03"], ["生日：1990年3月", "1990", "3月"],
+      ["生日：民國79年3月", "79", "3月"], ["生日 79/03", "79", "03"], ["生日 79.03", "79", "03"], ["生日 79-03", "79", "03"],
+      ["出生年月：1990/03", "1990", "03"], ["DOB: 1990/03", "1990", "03"], ["1990/03出生", "1990", "03"], ["生日：１９９０／０３", "１９９０", "０３"]
+    ] as const)
+      for (const next of NEXT) for (const gap of ["\n", "\r\n"]) {
+        const text = `${first}${gap}${next}`, out = redact(text, zh);
+        assert.ok(out.endsWith(`${gap}${next}`), `「${JSON.stringify(text)}」動到下一行 →「${JSON.stringify(out)}」`);
+        const head = out.slice(0, -(gap + next).length);
+        for (const secret of secrets) assert.ok(!head.includes(secret), `「${JSON.stringify(text)}」留下 ${secret} →「${JSON.stringify(out)}」`);
+      }
+  });
+
   test("被斷行切開的同一支電話仍要遮，後面的年份照樣留著", () => {
     for (const [phone, parts] of [
       ["0912-345\n678", ["345", "678"]], ["0912-\n345-678", ["345", "678"]], ["0912\n345678", ["345678"]], ["0912 345\n678", ["345", "678"]],

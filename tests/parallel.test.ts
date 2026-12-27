@@ -690,13 +690,73 @@ describe("同時送出相同的要求", () => {
     assert.deepEqual(got, Array(8).fill(stored[0]));
   });
 
-  test("一起送內容不同的 delete：還是只有一筆", async () => {
+  test("一起送內容不同的 delete：只有一筆，全部拿到同一個 id", async () => {
     const s = await company(0);
-    const x = await s.planned();
-    const all = await together(Array.from({ length: 6 }, (_, i) => [NOBODY, ask(x.token, "delete", `理由 ${i}`)] as [Who, Step]));
-    noDeadlock(all);
-    assert.ok(all.some((r) => r.ok));
-    assert.equal((await ids(x.c)).length, 1);
+    const x = await s.planned(), got: string[] = [];
+    const all = await together(Array.from({ length: 6 }, (_, i) => [NOBODY, ask(x.token, "delete", `理由 ${i}`, got)] as [Who, Step]));
+    assert.deepEqual(all.filter((r) => !r.ok), []);
+    const stored = await ids(x.c);
+    assert.equal(stored.length, 1);
+    assert.deepEqual(got, Array(6).fill(stored[0]));
+  });
+});
+
+describe("0003 升級既有資料", () => {
+  const PLACEHOLDER = "no-contact@example.invalid";
+  // 全是虛構資料：一家有管理員與成員的公司、一家沒有任何成員的公司
+  const [shop, empty, account, other, job, candidate, bare] = Array.from({ length: 7 }, () => randomUUID()) as [string, string, string, string, string, string, string];
+  const asks = ["帶過幾個人？", "離職原因是什麼？", "Excel 用到什麼程度？"];
+  let sql: postgres.Sql, old: Db;
+  const q = (text: string, params?: unknown[]) => old.tx((run) => run(text, params));
+  const notice = (tenant: string, version: number, email: string, published = false) =>
+    q("insert into iv.notices (tenant_id, version, body, backup_days, contact_email, published_at) values ($1, $2, '告知', 7, $3, case when $4 then now() end)", [tenant, version, email, published]);
+
+  before(async () => {
+    await root.unsafe("create database iv_up owner iv_boss");
+    sql = connect("iv_boss", "iv_up", 2);
+    old = asDb(sql);
+    const folder = join(process.cwd(), "db");
+    const files = readdirSync(folder).filter((f) => /^\d+_.*\.sql$/.test(f)).sort();
+    const apply = async (list: string[]) => {
+      for (const name of list) await sql.begin((t) => t.unsafe(readFileSync(join(folder, name), "utf8")));
+    };
+    await apply(files.filter((f) => f < "0003"));
+    await q("insert into iv.tenants (id, name) values ($1, '虛構門市'), ($2, '沒有成員的公司')", [shop, empty]);
+    await q("insert into iv.accounts (id, email) values ($1, 'admin@example.com'), ($2, 'member@example.com')", [account, other]);
+    await q("insert into iv.memberships (tenant_id, account_id, email, name, is_admin, can_hire) values ($1, $2, 'admin@example.com', '管理員', true, true), ($1, $3, 'member@example.com', '成員', false, false)", [shop, account, other]);
+    // 開職缺會順手把建立者設為負責人，那個觸發器要知道是哪一家公司
+    await old.tx(async (run) => {
+      await run("select set_config('app.tenant', $1, true)", [shop]);
+      await run("insert into iv.jobs (id, tenant_id, title, created_by) values ($1, $2, '門市主管', $3)", [job, shop, account]);
+    });
+    for (const [id, email] of [[candidate, "a@example.com"], [bare, "b@example.com"]])
+      await q("insert into iv.candidates (id, tenant_id, job_id, name, email) values ($1, $2, $3, '虛構人', $4)", [id, shop, job, email]);
+    await q("insert into iv.resumes (tenant_id, candidate_id, body, follow_ups) values ($1, $2, '履歷', array[$3, $4, $5]), ($1, $6, '履歷', '{}')", [shop, candidate, ...asks, bare]);
+    await q("insert into iv.notices (tenant_id, version, body, backup_days, published_at) values ($1, 1, '舊告知', 7, now()), ($1, 2, '舊草稿', 7, null), ($2, 1, '舊告知', 7, now())", [shop, empty]);
+    await q("insert into iv.requests (tenant_id, candidate_id, kind, body, handled_by, result) values ($1, $2, 'correct', '年資寫錯', null, null), ($1, $2, 'review', '請覆核', $3, '已處理')", [shop, candidate, account]);
+    await apply(files.filter((f) => f >= "0003"));
+  }, { timeout: 25000 });
+  after(async () => { await sql?.end({ timeout: 2 }); });
+
+  test("舊告知頁（含草稿、沒有成員的公司）填佔位值，不拿任何成員的 Email", async () => {
+    const got = await q("select contact_email from iv.notices");
+    assert.deepEqual(got.map((r) => r.contact_email), Array(3).fill(PLACEHOLDER));
+  });
+
+  test("舊追問保留順序與內容，quote 是 null；舊要求原樣留著", async () => {
+    const f = async (c: string) => (await q("select follow_ups::text as f from iv.resumes where candidate_id = $1", [c]))[0]!.f as string;
+    assert.deepEqual(JSON.parse(await f(candidate)), asks.map((ask) => ({ ask, quote: null })));
+    assert.equal(await f(bare), "[]");
+    assert.deepEqual((await q("select kind, body, result from iv.requests order by kind")).map((r) => [r.kind, r.body, r.result]), [["correct", "年資寫錯", null], ["review", "請覆核", "已處理"]]);
+  });
+
+  test("新建的告知頁不能用佔位值，改草稿改成佔位值也不行", async () => {
+    await notice(shop, 10, "hr@example.com");
+    const refused = (p: Promise<unknown>) => assert.rejects(p, (e: any) => ["P0001", "23514"].includes(e.code));
+    await refused(notice(shop, 11, PLACEHOLDER));
+    await refused(notice(shop, 12, PLACEHOLDER, true));
+    await refused(q("update iv.notices set contact_email = $2 where tenant_id = $1 and version = 10", [shop, PLACEHOLDER]));
+    assert.deepEqual((await q("select version from iv.notices where tenant_id = $1 and version >= 10", [shop])).map((r) => r.version), [10]);
   });
 });
 
