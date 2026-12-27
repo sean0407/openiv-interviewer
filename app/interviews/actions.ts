@@ -17,7 +17,7 @@ export const manual = async (f: FormData): Promise<Result> => act("已改用手�
 export const finish = async (f: FormData): Promise<Result> => act("面試已結束。", f, async (q) => { await endInterview(q, await assigned(q, f.get("interview"))); });
 export const fixSpeaker = async (f: FormData): Promise<Result> => act("", f, (q) => setSpeaker(q, f.get("interview"), f.get("line"), f.get("speaker")));
 
-/** 本人按下「允許這台電腦」。data 是回到 App 的連結；憑證要等 App 用自己的祕密來換才會建立。 */
+/** 本人按下「數字一樣，允許登入」。data 是回到 App 的連結；憑證要等 App 用自己的祕密來換才會建立。 */
 export const allow = async (f: FormData): Promise<Result<string>> =>
   act("", f, async (_, who) => {
     const r = request(f.get("challenge"), f.get("state"));

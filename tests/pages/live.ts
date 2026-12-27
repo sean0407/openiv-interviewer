@@ -7,7 +7,7 @@
 //                        group「現在誰在說話」有按鈕「應徵者」「我」「不確定」（aria-pressed），鍵盤 1、2、0 也可以（正在打字或選單上時不算）
 //                        沒問過權限時有按鈕「允許使用麥克風」；狀況用 role=alert
 //     一般瀏覽器         說明要用 OpenSaid App，並有按鈕「改用手動記錄」；已存的句子照樣看得到、改得了說話者
-//   /interviews/device   系統瀏覽器裡的登入確認：按「允許這台電腦」後出現連結「打開 OpenSaid」
+//   /interviews/device   系統瀏覽器裡的登入確認：按「數字一樣，允許登入」後出現連結「打開 OpenSaid」
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import type { Page } from "playwright";
@@ -273,11 +273,11 @@ export default async function live(t: Pages) {
   await step("10 系統瀏覽器裡的登入：要人按才給；換得到憑證，叫得動 API", async () => {
     const verifier = "v".repeat(43), challenge = createHash("sha256").update(verifier).digest("base64url");
     await iv.goto(`${t.base}/interviews/device?challenge=${challenge}&state=st-1`);
-    await button(iv, "允許這台電腦").waitFor();
+    await button(iv, "數字一樣，允許登入").waitFor();
     const count = async () => (await t.db("select count(*)::int as n from iv.devices where account_id = $1", [ids[2]]))[0]!.n as number;
     assert.equal(await iv.locator('a[href^="opensaid:"]').count(), 0);
     await t.look(iv, "device");
-    await button(iv, "允許這台電腦").click();
+    await button(iv, "數字一樣，允許登入").click();
     const link = (await iv.getByRole("link", { name: "打開 OpenSaid" }).getAttribute("href"))!;
     const m = /^opensaid:\/\/login\?code=([\w.-]+)&state=st-1$/.exec(link);
     assert.ok(m, link.slice(0, 30));
@@ -291,7 +291,7 @@ export default async function live(t: Pages) {
     for (const bad of ["", "?challenge=x&state=y", `?challenge=${challenge}`, `?challenge=${challenge}&state=${encodeURIComponent('"><b>')}`]) {
       await iv.goto(`${t.base}/interviews/device${bad}`);
       await iv.locator("h1").waitFor();
-      assert.equal(await button(iv, "允許這台電腦").count(), 0, bad);
+      assert.equal(await button(iv, "數字一樣，允許登入").count(), 0, bad);
     }
   });
   assert.deepEqual(failed, []);

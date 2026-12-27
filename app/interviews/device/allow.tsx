@@ -26,7 +26,7 @@ export function Allow({ children }: { children: ReactNode }) {
     <Form action={go} className="stack">
       {children}
       {late && <p role="alert" className="note bad">剛才的連結過期了。還要登入的話，請再按一次。</p>}
-      <button className="main">允許這台電腦</button>
+      <button className="main">數字一樣，允許登入</button>
     </Form>
   );
 }
