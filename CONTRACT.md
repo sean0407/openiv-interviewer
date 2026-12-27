@@ -155,7 +155,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 事件 `live` 和 `live_state` 同一個形狀：`{seq, interview, phase, problem, dropped, sending, waiting, downloading, speaking, lang, partial, lines, gone, others, others_ending, expiring, expired, unkept}`。
 - 事件的 `lines` 只有新增或改過的句子，`gone` 是作廢的 `client_id`（換語言會重聽最後幾秒）。`seq` 每次加 1，跳號就重新叫 `live_state`。先聽事件再要狀態。
 - `lines` 是 `{client_id, speaker, text, start_ms, end_ms, saved}`；`phase` 是 `idle／starting／listening／stopping／ended`；`sending` 是 `ok／offline／signed_out`；`waiting` 是還沒存的句數。
-- `problem`：`no_permission`、`no_device`、`no_model`、`hearing_failed`、`missed`（停止時漏了一點）、`slept`、`lang_failed`、`no_consent`（`dropped` 是刪掉幾句）、`offline`（開始不了）、`signed_out`、`revoked`（這台被登出了）、`no_interviews_left`，或伺服器代碼原樣（`other_device` 是另一台電腦正在收這一場；`taken_over` 是中途有另一台接手過，現在沒有人在收）。每一種都要說發生什麼、接下來怎麼做，已有的字留在畫面上。
+- `problem`：`no_permission`、`no_device`、`no_model`、`hearing_failed`、`missed`（停止時漏了一點）、`slept`、`lang_failed`、`no_consent`（`dropped` 是刪掉幾句）、`offline`（開始不了）、`signed_out`、`revoked`（這台被登出了）、`still_open`（停下來再查，發現還能記錄）、`no_interviews_left`，或伺服器代碼原樣（`other_device` 是另一台電腦正在收這一場；`taken_over` 是中途有另一台接手過，現在沒有人在收）。每一種都要說發生什麼、接下來怎麼做，已有的字留在畫面上。
 
 - 最後五個欄位是整台電腦的，不分哪一場，也不帶任何內容：`others` 是別的帳號或公司還沒送出的句數、`others_ending` 是別的帳號或公司還沒送出的「結束面試」場數；`expiring` 是 24 小時內會因為滿 7 天被刪的句數、`expired` 是已經因此刪掉的句數（下次開始收音或登出後歸零），這兩個每個帳號的都算；`unkept` 是 `true` 時，這台電腦存不了未送出的字。
 - `/interviews` 與面試頁在 App 裡用 region「這台電腦」說這些事，每一件各一句，都沒有就不顯示：
@@ -437,7 +437,7 @@ AI 不替人決定：不排名、不算總分或平均、不預選、不寫「�
 **收音中被結案或刪除**（檢查在 `tests/company-join.test.ts`、`tests/company-parallel.test.ts`、`tests/pages/company-join.ts`）
 - 結案當下面試就結束：晚到的字一律 `candidate_closed`、不扣場；還沒存第一句的，場次放回來。App 停止收音並刪掉還沒存的字（檢查在 `desktop/live/tests/closed.rs`）。送字先知道、查詢先知道，**結果要一樣**：
   - 查詢（`GET`）看到 `transcript: false`：照撤回的流程，沒存的從畫面、記憶體與電腦上的檔案刪掉，之後才給的最後幾句也不要；`problem` 是 `no_consent`，`dropped` 是刪掉幾句，存好的還看得到，等著送的說話者更正不再送。待送的「結束面試」照送（公司回 200）。
-  - 送字或改說話者先收到 `candidate_closed`：馬上停止收音、這一場先不送，**不只憑代碼就刪，馬上再查一次這一場**（不等每 5 秒或每 10 分鐘的那一次）。查到不能再記錄就走上面的流程；查到 `not_found` 照它的規則；查到其實還能記錄，字留著、接著送，不自己再收音。
+  - 送字或改說話者先收到 `candidate_closed`：馬上停止收音、這一場先不送，**不只憑代碼就刪，馬上再查一次這一場**（不等每 5 秒或每 10 分鐘的那一次）。查到不能再記錄就走上面的流程；查到 `not_found` 照它的規則；查到其實還能記錄，字留著、接著送，不自己再收音；`problem` 改成 `still_open`，畫面說「收音剛才停了一下。這一場還能記錄，字都留著，按『開始收音』繼續」，不能再說已結案。按開始就清掉。
   - 再查的那一次連不上、5xx、401：字留著，照 1、2、4、8、15 秒再查（401 等登入），查到為止。這時關掉 App，重開後一查到就刪。
   - 只動這一場。別場的字、正在收音的別場都照常。
 - 結束了就沒有「另一台正在收」：`GET /api/desk/interviews/<id>` 只在 `live` 時看佔用，每台都問得到結束。`iv.recorders` 那一列等面試或裝置刪掉才會消失，不影響對錯。「當下就刪」的提案（`tests/join/0011_release.sql`）決定不套用：少一個觸發器比較好維護。編號 0011 留給營運工具。
