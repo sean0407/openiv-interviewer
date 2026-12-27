@@ -1,0 +1,101 @@
+//! 對公司網站的 HTTP。憑證只在記憶體，只給自己的網站；看不懂的回覆一律當成連不上，才不會因此丟掉句子。
+use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use ureq::http::{HeaderMap, Request, Response};
+use ureq::{Agent, Body};
+
+use crate::{Ask, Net, Refused, Reply};
+
+type Done = Vec<(u64, Result<Reply, Refused>)>;
+
+/// 複製出來的是同一個：共用憑證與回覆
+#[derive(Clone)]
+pub struct Http { base: String, agent: Agent, token: Arc<Mutex<Option<String>>>, done: Arc<Mutex<Done>> }
+
+#[derive(Deserialize)]
+pub struct Token { pub token: String, pub expires_at: String }
+
+impl fmt::Debug for Http { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "Http({})", self.base) } }
+impl fmt::Debug for Token { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "Token(expires {})", self.expires_at) } }
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
+fn is_id(s: &str) -> bool { s.len() == 36 && uuid::Uuid::try_parse(s).is_ok() }
+
+impl Http {
+    pub fn new(site: &str, token: Option<String>) -> Http {
+        let agent = Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).max_redirects(0).max_redirects_will_error(false).http_status_as_error(false).build().into();
+        Http { base: site.trim_end_matches('/').into(), agent, token: Arc::new(Mutex::new(token)), done: Arc::default() }
+    }
+    pub fn set_token(&self, token: Option<String>) { *lock(&self.token) = token; }
+
+    /// 用登入連結的代碼換憑證。會等
+    pub fn token(&self, code: &str, verifier: &str) -> Result<Token, Refused> {
+        let got = self.call("POST", "token", Some(json!({ "code": code, "verifier": verifier })), None)?;
+        serde_json::from_value(got.1).map_err(|_| Refused::Offline)
+    }
+    /// 給視窗用的 cookie（整段 Set-Cookie）。會等
+    pub fn web_session(&self) -> Result<String, Refused> {
+        let (headers, _) = self.call("POST", "session", None, Some(self.mine()?))?;
+        headers.get_all("set-cookie").iter().filter_map(|c| c.to_str().ok()).find(|c| c.starts_with("iv_session=")).map(String::from).ok_or(Refused::Offline)
+    }
+
+    fn mine(&self) -> Result<String, Refused> { lock(&self.token).clone().ok_or(Refused::SignedOut) }
+
+    fn ask(&self, ask: Ask) -> Result<Reply, Refused> {
+        let token = Some(self.mine()?);
+        let at = |i: &str, rest: &str| if is_id(i) { Ok(format!("interviews/{i}{rest}")) } else { Err(Refused::Code("not_found".into())) };
+        let read = |v: Option<Reply>| v.ok_or(Refused::Offline);
+        match ask {
+            Ask::Look { interview } => {
+                let v = self.call("GET", &at(&interview, "")?, None, token)?.1;
+                read(serde_json::from_value(v).ok().map(Reply::Look))
+            }
+            Ask::Start { interview } => {
+                let v = self.call("POST", &at(&interview, "/start")?, Some(json!({ "mode": "room" })), token)?.1;
+                read(v["started_at"].as_str().and_then(|t| OffsetDateTime::parse(t, &Rfc3339).ok()).map(|t| Reply::Started(t.into())))
+            }
+            Ask::Save { interview, lines } => {
+                let v = self.call("POST", &at(&interview, "/lines")?, Some(json!({ "lines": lines })), token)?.1;
+                read(serde_json::from_value(v["saved"].clone()).ok().map(Reply::Saved))
+            }
+            Ask::Speaker { interview, client_id, speaker } => {
+                if !is_id(&client_id) { return Err(Refused::Code("not_found".into())); }
+                self.call("PATCH", &at(&interview, &format!("/lines/{client_id}"))?, Some(json!({ "speaker": speaker })), token).map(|_| Reply::Done)
+            }
+            Ask::End { interview } => self.call("POST", &at(&interview, "/end")?, None, token).map(|_| Reply::Done),
+        }
+    }
+
+    fn call(&self, method: &str, path: &str, body: Option<Value>, token: Option<String>) -> Result<(HeaderMap, Value), Refused> {
+        let mut r = Request::builder().method(method).uri(format!("{}/api/desk/{path}", self.base));
+        if let Some(t) = token { r = r.header("authorization", format!("Bearer {t}")); }
+        let sent = match body {
+            Some(b) => r.header("content-type", "application/json").body(b.to_string()).map(|r| self.agent.run(r)),
+            None if method == "GET" => r.body(()).map(|r| self.agent.run(r)),
+            None => r.body("").map(|r| self.agent.run(r)),
+        };
+        let mut res: Response<Body> = sent.map_err(|_| Refused::Offline)?.map_err(|_| Refused::Offline)?;
+        let v: Option<Value> = res.body_mut().read_to_vec().ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(Value::is_object);
+        match (res.status().as_u16(), v) {
+            (200..300, Some(v)) => Ok((res.headers().clone(), v)),
+            // 太多次（429）等一下就好，也算暫時的
+            (n @ 400..500, Some(v)) if n != 429 => Err(match v["error"]["code"].as_str() { Some("signed_out") => Refused::SignedOut, Some(c) => Refused::Code(c.into()), None => Refused::Offline }),
+            _ => Err(Refused::Offline),
+        }
+    }
+}
+
+impl Net for Http {
+    fn send(&mut self, id: u64, ask: Ask) {
+        let me = self.clone();
+        // 一定要有回覆，不然那一批會一直等下去
+        std::thread::spawn(move || { let r = catch_unwind(AssertUnwindSafe(|| me.ask(ask))).unwrap_or(Err(Refused::Offline)); lock(&me.done).push((id, r)); });
+    }
+    fn poll(&mut self) -> Done { std::mem::take(&mut lock(&self.done)) }
+}

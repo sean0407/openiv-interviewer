@@ -1,0 +1,266 @@
+//! OpenSaid 面試官桌面 App 的外殼。畫面是公司網站的網頁，規則在 opensaid-live；這裡只管視窗、指令、登入與系統。
+mod commands;
+mod system;
+
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use interview_audio::Device;
+use opensaid_live::ears::Listener;
+use opensaid_live::http::Http;
+use opensaid_live::login::Login;
+use opensaid_live::{Access, Desk, Lang, Refused, Speaker, SystemClock};
+use serde_json::{Value, json};
+use tauri::ipc::CapabilityBuilder;
+use tauri::menu::{Menu, MenuItem, Submenu};
+use tauri::webview::{Cookie, NewWindowResponse, WebviewWindowBuilder};
+use tauri::{App, AppHandle, Builder, Emitter, Manager, RunEvent, Runtime, Url, WebviewWindow};
+
+pub use commands::COMMANDS;
+
+const LOCAL_PAGE: &str = "tauri://localhost/";
+/// 等瀏覽器登入最多這麼久；ui/main.js 也是 10 分鐘
+const WAIT: Duration = Duration::from_secs(600);
+
+/// 放憑證的地方
+pub trait Vault: Send {
+    fn get(&self) -> Option<String>;
+    fn set(&mut self, secret: &str) -> anyhow::Result<()>;
+    fn clear(&mut self);
+}
+pub struct Parts { pub desk: Desk, pub http: Http, pub vault: Box<dyn Vault> }
+
+struct Shell {
+    home: Url,
+    desk: Mutex<Desk>,
+    http: Http,
+    vault: Mutex<Box<dyn Vault>>,
+    /// 正在等瀏覽器回來的那一次登入
+    login: Mutex<Option<(Login, Instant)>>,
+    /// 去登入之前在網站的哪一頁
+    back: Mutex<Option<Url>>,
+    /// 上次把網站的 cookie 放進視窗
+    entered: Mutex<Option<Instant>>,
+}
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
+fn window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> { app.get_webview_window("main") }
+
+// ───── 網址
+
+/// 這個 App 是哪個網站的外殼：只收 https 的 origin；開發版另外可以連本機
+pub fn site(s: &str, debug: bool) -> Result<Url, String> {
+    let url = Url::parse(s).map_err(|e| e.to_string())?;
+    let host = url.host_str().unwrap_or("");
+    let near = debug && url.scheme() == "http" && ["127.0.0.1", "localhost"].contains(&host);
+    // 網址會放進權限的規則，* 之類的不能混進去
+    let plain = !host.is_empty() && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b));
+    let origin = url.as_str().strip_suffix('/') == Some(&url.origin().ascii_serialization());
+    if (url.scheme() == "https" || near) && plain && origin { Ok(url) } else { Err(format!("not an https origin: {s}")) }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Go { Here, SignIn, Browser, No }
+pub fn guard(url: &Url, home: &Url) -> Go {
+    if !url.username().is_empty() || url.password().is_some() { return Go::No; }
+    if url.origin() == home.origin() {
+        let p = url.path();
+        return if p == "/login" || p.starts_with("/login/") || p.starts_with("/api/google/") { Go::SignIn } else { Go::Here };
+    }
+    match (url.scheme(), url.host_str()) {
+        ("tauri", Some("localhost")) | ("http", Some("tauri.localhost")) => Go::Here,
+        ("https" | "mailto", _) => Go::Browser,
+        _ => Go::No,
+    }
+}
+/// 可以在視窗裡打開嗎；不行的話，該去哪就去哪
+fn may<R: Runtime>(app: &AppHandle<R>, url: &Url) -> bool {
+    match guard(url, &app.state::<Shell>().home) {
+        Go::Here => return true,
+        Go::Browser => system::browser(url),
+        Go::SignIn => { let app = app.clone(); std::thread::spawn(move || expired(&app)); }
+        Go::No => {}
+    }
+    false
+}
+
+// ───── 登入；以下都會等，不能在視窗的執行緒上叫
+
+/// 本機頁顯示核對碼，再打開系統瀏覽器
+fn sign_in<R: Runtime>(app: &AppHandle<R>) {
+    let (shell, Some(w)) = (app.state::<Shell>(), window(app)) else { return };
+    let login = Login::new();
+    let Ok(url) = login.url(shell.home.as_str()).parse() else { return };
+    if let Some(here) = site_page(&w, &shell) { *lock(&shell.back) = Some(here); }
+    local_page(&w, &format!("wait={}", login.check().replace(' ', "")));
+    *lock(&shell.login) = Some((login, Instant::now()));
+    system::browser(&url);
+}
+/// 用這台電腦的憑證進網站，回到原來那一頁
+fn enter<R: Runtime>(app: &AppHandle<R>) -> Result<(), Refused> {
+    let shell = app.state::<Shell>();
+    let set = shell.http.web_session()?;
+    let (Ok(mut cookie), Some(w)) = (Cookie::parse(set), window(app)) else { return Err(Refused::Offline) };
+    cookie.set_domain(shell.home.host_str().unwrap_or("").to_string());
+    // 沒有期限的 cookie 只在記憶體，關掉 App 就沒了
+    cookie.unset_expires();
+    cookie.set_max_age(None);
+    w.set_cookie(cookie).map_err(|_| Refused::Offline)?;
+    *lock(&shell.entered) = Some(Instant::now());
+    let back = lock(&shell.back).take();
+    let to = site_page(&w, &shell).or(back).or(shell.home.join("interviews").ok()).ok_or(Refused::Offline)?;
+    w.navigate(to).map_err(|_| Refused::Offline)
+}
+/// 網站要人登入：先用憑證再進一次；剛進過還這樣，就請人用瀏覽器登入
+fn expired<R: Runtime>(app: &AppHandle<R>) {
+    let just = lock(&app.state::<Shell>().entered).is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+    if just || enter(app) == Err(Refused::SignedOut) { sign_in(app); }
+}
+/// 瀏覽器用連結回來了
+fn came_back<R: Runtime>(app: &AppHandle<R>, link: &Url) {
+    let (shell, Some(w)) = (app.state::<Shell>(), window(app)) else { return };
+    let mut waiting = lock(&shell.login);
+    let Some(code) = waiting.as_ref().filter(|l| l.1.elapsed() < WAIT).and_then(|l| l.0.code(link.as_str())) else { return };
+    let Some((login, _)) = waiting.take() else { return };
+    drop(waiting);
+    let done = shell.http.token(&code, login.verifier()).and_then(|t| {
+        // 鑰匙圈寫不進去也能用，只是下次打開要再登入
+        let _ = lock(&shell.vault).set(&t.token);
+        shell.http.set_token(Some(t.token));
+        lock(&shell.desk).signed_in();
+        enter(app)
+    });
+    let _ = w.set_focus();
+    if done.is_err() && !still_listening(&w, &shell) { local_page(&w, "failed"); }
+}
+/// 收音中不能把人留在本機頁，那裡沒有停止鈕：回到原來那一頁
+fn still_listening<R: Runtime>(w: &WebviewWindow<R>, shell: &Shell) -> bool {
+    if !lock(&shell.desk).listening() { return false; }
+    lock(&shell.back).take().is_some_and(|to| w.navigate(to).is_ok())
+}
+/// 沒存完的句子留在加密檔，再登入就會接著送
+fn sign_out<R: Runtime>(app: &AppHandle<R>) {
+    let (shell, Some(w)) = (app.state::<Shell>(), window(app)) else { return };
+    lock(&shell.desk).stop();
+    lock(&shell.vault).clear();
+    shell.http.set_token(None);
+    (*lock(&shell.login), *lock(&shell.back)) = (None, None);
+    let _ = w.clear_all_browsing_data();
+    local_page(&w, "");
+}
+fn site_page<R: Runtime>(w: &WebviewWindow<R>, shell: &Shell) -> Option<Url> { w.url().ok().filter(|u| u.origin() == shell.home.origin()) }
+fn local_page<R: Runtime>(w: &WebviewWindow<R>, say: &str) { let _ = Url::parse(&format!("{LOCAL_PAGE}?{say}")).map(|u| w.navigate(u)); }
+
+// ───── 指令；叫不叫得動由權限決定。(async) 的會等，不能佔住視窗
+
+type Shared<'a> = tauri::State<'a, Shell>;
+
+#[tauri::command]
+fn live_state(shell: Shared) -> opensaid_live::State { lock(&shell.desk).state() }
+#[tauri::command(async)]
+fn live_check() -> Value {
+    let all: Vec<Value> = interview_audio::microphones().into_iter().map(|m| json!({ "id": m.id, "name": m.name, "is_default": m.is_default })).collect();
+    json!({ "access": word(interview_audio::access(Device::Microphone)), "microphones": all })
+}
+/// 會跳出系統視窗，最多等 60 秒
+#[tauri::command(async)]
+fn live_ask() -> &'static str { word(interview_audio::ask(Device::Microphone)) }
+fn word(a: Access) -> &'static str { match a { Access::Granted => "granted", Access::Denied => "denied", Access::NotAsked => "not_asked" } }
+fn language(s: &str) -> Result<Lang, String> { match s { "zh-TW" => Ok(Lang::ZhTw), "en-US" => Ok(Lang::EnUs), _ => Err("unknown language".into()) } }
+#[tauri::command]
+fn live_start(shell: Shared, interview: String, mic: Option<String>, lang: String) -> Result<(), String> {
+    let (id, lang) = (uuid::Uuid::try_parse(&interview).map_err(|e| e.to_string())?, language(&lang)?);
+    lock(&shell.desk).start(&id.to_string(), mic, lang);
+    Ok(())
+}
+#[tauri::command]
+fn live_stop(shell: Shared) { lock(&shell.desk).stop() }
+#[tauri::command]
+fn live_end(shell: Shared) { lock(&shell.desk).end() }
+#[tauri::command]
+fn live_speaking(shell: Shared, speaker: Speaker) { lock(&shell.desk).speaking(speaker) }
+#[tauri::command]
+fn live_fix(shell: Shared, client_id: String, speaker: Speaker) { lock(&shell.desk).fix(&client_id, speaker) }
+#[tauri::command]
+fn live_lang(shell: Shared, lang: String) -> Result<(), String> { lock(&shell.desk).set_lang(language(&lang)?); Ok(()) }
+#[tauri::command(async)]
+fn desk_sign_in<R: Runtime>(app: AppHandle<R>) { sign_in(&app) }
+#[tauri::command]
+fn desk_settings() { system::microphone_settings() }
+/// 進網站。正在等登入時就是取消那一次
+#[tauri::command(async)]
+fn desk_open<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    let shell = app.state::<Shell>();
+    let cancelled = lock(&shell.login).take().is_some();
+    if cancelled && window(&app).is_some_and(|w| still_listening(&w, &shell)) { return Ok(()); }
+    enter(&app).map_err(|e| match e { Refused::SignedOut => "signed_out".into(), Refused::Offline => "offline".into(), Refused::Code(c) => c })
+}
+#[tauri::command(async)]
+fn desk_sign_out<R: Runtime>(app: AppHandle<R>) { sign_out(&app) }
+
+// ───── 組起來
+
+pub fn make<R: Runtime>(builder: Builder<R>, home: &Url, parts: Parts) -> tauri::Result<App<R>> {
+    let shell = Shell { home: home.clone(), desk: Mutex::new(parts.desk), http: parts.http, vault: Mutex::new(parts.vault), login: Mutex::default(), back: Mutex::default(), entered: Mutex::default() };
+    let app = builder.manage(shell).invoke_handler(tauri::generate_handler![
+        live_state, live_check, live_ask, live_start, live_stop, live_end, live_speaking, live_fix, live_lang, desk_sign_in, desk_settings, desk_open, desk_sign_out
+    ]).build(tauri::generate_context!())?;
+
+    let allow = |to: CapabilityBuilder, list: &[&str]| list.iter().fold(to.window("main"), |to, name| to.permission(format!("allow-{}", name.replace('_', "-"))));
+    let ours = allow(CapabilityBuilder::new("site").local(false).remote(format!("{home}*")), &commands::SITE);
+    app.add_capability(ours.permission("core:event:allow-listen").permission("core:event:allow-unlisten"))?;
+    app.add_capability(allow(CapabilityBuilder::new("local"), &commands::LOCAL))?;
+
+    let config = app.config().app.windows[0].clone();
+    let (a, b) = (app.handle().clone(), app.handle().clone());
+    WebviewWindowBuilder::from_config(&app, &config)?
+        .on_navigation(move |url| may(&a, url))
+        .on_new_window(move |url, _| {
+            // 只有一個視窗：自己的網頁就在原地打開
+            if may(&b, &url) { let _ = window(&b).map(|w| w.navigate(url)); }
+            NewWindowResponse::Deny
+        })
+        .on_download(|_, _| false)
+        .build()?;
+
+    let handle = app.handle().clone();
+    std::thread::spawn(move || run_desk(&handle));
+    Ok(app)
+}
+/// 規則那一半要一直有人叫；有變就告訴畫面
+fn run_desk<R: Runtime>(app: &AppHandle<R>) {
+    let (shell, mut awake) = (app.state::<Shell>(), None);
+    loop {
+        let (change, on) = { let mut d = lock(&shell.desk); (d.step(), d.listening()) };
+        if let Some(s) = change { let _ = app.emit_to("main", "live", s); }
+        if on != awake.is_some() { awake = on.then(system::Awake::new); }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+const SITE: Option<&str> = option_env!("OPENSAID_SITE");
+const _: () = assert!(SITE.is_some() || cfg!(debug_assertions), "set OPENSAID_SITE to the site this app is for, such as https://opensaid.example.com");
+
+pub fn run() {
+    let home = site(SITE.unwrap_or("http://127.0.0.1:3210"), cfg!(debug_assertions)).expect("OPENSAID_SITE");
+    let vault = system::Keychain::token(&home);
+    let http = Http::new(home.as_str(), vault.get());
+    let ears = Listener::new(interview_audio::engine::apple());
+    let desk = Desk::new(Box::new(ears), Box::new(http.clone()), system::unsent(&home), Arc::new(SystemClock));
+    let builder = Builder::default()
+        .menu(|app| {
+            let menu = Menu::default(app)?;
+            menu.insert(&Submenu::with_items(app, "帳號", true, &[&MenuItem::with_id(app, "sign_out", "登出這台電腦", true, None::<&str>)?])?, 1)?;
+            Ok(menu)
+        })
+        .on_menu_event(|app, e| if e.id() == "sign_out" { let app = app.clone(); std::thread::spawn(move || sign_out(&app)); });
+    make(builder, &home, Parts { desk, http, vault: Box::new(vault) }).expect("OpenSaid could not start").run(|app, e| match e {
+        RunEvent::Opened { urls } => for url in urls { let app = app.clone(); std::thread::spawn(move || came_back(&app, &url)); },
+        // 關掉 App 前把最後幾句收好，最多等 6 秒
+        RunEvent::Exit => {
+            let (shell, t) = (app.state::<Shell>(), Instant::now());
+            lock(&shell.desk).stop();
+            while lock(&shell.desk).listening() && t.elapsed() < Duration::from_secs(6) { std::thread::sleep(Duration::from_millis(50)); }
+        }
+        _ => {}
+    });
+}
