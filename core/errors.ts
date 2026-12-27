@@ -68,6 +68,7 @@ export const MESSAGES: Record<string, string> = {
   bad_signup_email: "請填公司 Email，不要加「+」標籤。中文網域請改用英文寫法。",
   free_email: "請用公司 Email，不能用 Gmail、Yahoo 這類個人信箱。",
   signup_wait: "驗證碼寄得太頻繁，請一小時後再試。",
+  signup_wait_day: "這個 Email 今天寄太多次驗證碼了，請明天再試。",
   signup_busy: "現在申請的人太多，請明天再試，或直接聯絡我們。",
   signup_expired: "驗證碼已失效，請重新寄一次。",
   signup_tries: "輸入錯誤太多次，這組驗證碼已失效，請重新寄一次。",

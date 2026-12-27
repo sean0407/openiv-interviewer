@@ -17,18 +17,19 @@ create unique index quota_ledger_one_trial on iv.quota_ledger (tenant_id) where 
 -- 全形轉半形、去頭尾空白。\u00a0 與 \u3000 會被 NFKC 變成一般空白；中文句號打成的點也算點
 create function iv.plain(p text) returns text language sql immutable set search_path = pg_catalog, pg_temp as $$
   select btrim(normalize(coalesce(p, ''), NFKC), E' \t\r\n') $$;
--- 只收英文網域（國際化網域由程式先轉成 xn--）、不收 + 標籤：用 Google 登入時拿到的是沒有標籤的那個。看不懂的回 null
+-- 只收英文網域（國際化網域由程式先轉成 xn--）、不收 + 標籤：用 Google 登入時拿到的是沒有標籤的那個。看不懂的回 null。
+-- 轉換前就只收英數符號與它的全形（中文句號當作點）：İ、ﬁ、① 這類字會被 NFKC 或小寫變成英文字母，資料庫存的和寄信程式解出來的就可能是兩個不同的網域
 create function iv.signup_email(p text) returns text language sql immutable set search_path = pg_catalog, pg_temp as $$
-  select case when length(e) <= 254 and length(split_part(e, '@', 1)) <= 64
+  select case when p !~ '^[ \t\r\n\u00a0\u3000]*[!-~\uff01-\uff5e\u3002\uff61]+[ \t\r\n\u00a0\u3000]*$' then null when length(e) <= 254 and length(split_part(e, '@', 1)) <= 64
       and e ~ '^[a-z0-9_''&-]+(\.[a-z0-9_''&-]+)*@([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])$' then e end
-    from (select regexp_replace(lower(replace(iv.plain(p), U&'\3002', '.')), '\.$', '') as e) x $$;
+    from (select regexp_replace(lower(replace(iv.plain(p), U&'\3002', '.') collate "C"), '\.$', '') as e) x $$;
 -- 免費、電信業者與拋棄式信箱，子網域也算。寫在函式裡而不是資料表：每次改都有版本、測試與正式一致，代價是加一個網域要新的 SQL 檔。
 -- 不可能列完，擋的是隨手用個人信箱的人
 create function iv.free_email(p_email text) returns boolean language sql immutable set search_path = pg_catalog, pg_temp as $$
   select d ~ '(^|\.)(yahoo|hotmail|outlook)\.[a-z]{2,3}(\.[a-z]{2})?$' or exists (select 1 from unnest(array[
       'gmail.com', 'googlemail.com', 'icloud.com', 'me.com', 'mac.com', 'privaterelay.appleid.com', 'ymail.com', 'rocketmail.com', 'aol.com',
-      'live.com', 'live.com.tw', 'msn.com', 'windowslive.com', 'passport.com',
-      'hinet.net', 'pchome.com.tw', 'seed.net.tw', 'so-net.net.tw', 'giga.net.tw', 'apol.com.tw', 'url.com.tw', 'xuite.net', 'yam.com', 'kimo.com', 'kimo.com.tw',
+      'live.com', 'live.com.tw', 'livemail.tw', 'live.cn', 'live.jp', 'live.hk', 'live.co.uk', 'msn.com', 'msn.cn', 'windowslive.com', 'passport.com',
+      'hinet.net', 'pchome.com.tw', 'mail2000.com.tw', 'ethome.net.tw', 'kbronet.com.tw', 'tfn.net.tw', 'tisnet.net.tw', 'gigigaga.com', 'sinamail.com', 'seed.net.tw', 'so-net.net.tw', 'giga.net.tw', 'apol.com.tw', 'url.com.tw', 'xuite.net', 'yam.com', 'kimo.com', 'kimo.com.tw',
       'qq.com', 'foxmail.com', '163.com', '126.com', 'yeah.net', '139.com', 'sina.com', 'sina.cn', 'sina.com.tw', 'sohu.com', 'naver.com', 'hanmail.net', 'daum.net',
       'proton.me', 'protonmail.com', 'pm.me', 'gmx.com', 'gmx.net', 'gmx.de', 'mail.com', 'zohomail.com', 'yandex.com', 'yandex.ru', 'mail.ru',
       'tutanota.com', 'tuta.com', 'tuta.io', 'fastmail.com', 'hey.com', 'duck.com',
@@ -70,8 +71,8 @@ begin
 end $$;
 
 -- 申請與重寄都是這一個：同一個 Email 再送一次，舊的就失效。統編或 Email 有沒有註冊過，回答都一樣。
--- 程式要等交易提交之後才寄信；token 給瀏覽器，code 只能放進信裡
-create function iv.signup_start(p_company text, p_tax_id text, p_email text, p_name text) returns table (token text, code text)
+-- 程式要等交易提交之後才寄信，而且只能寄到這裡回傳的 email，不能用使用者填的原文；token 給瀏覽器，code 只能放進信裡
+create function iv.signup_start(p_company text, p_tax_id text, p_email text, p_name text) returns table (token text, code text, email text)
 language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare
   v_company text := iv.plain(p_company);
@@ -90,12 +91,15 @@ begin
   lock table iv.signup_sends in share row exclusive mode;
   perform iv.signup_purge();
   v_now := clock_timestamp();
+  -- 每寄一次就多 5 次猜碼的機會，所以一天也要有上限；紀錄只留 24 小時，全部都算
+  if (select count(*) from iv.signup_sends where email_hash = iv.hash(v_email)) >= 10 then raise exception 'signup_wait_day'; end if;
   if (select count(*) from iv.signup_sends where email_hash = iv.hash(v_email) and at > v_now - interval '1 hour') >= 5
     or (select count(*) from iv.signup_sends where tax_id = v_tax and at > v_now - interval '1 hour') >= 10 then raise exception 'signup_wait'; end if;
   if (select count(*) from iv.signup_sends) >= 500 then raise exception 'signup_busy'; end if;
   insert into iv.signup_sends (email_hash, tax_id, at) values (iv.hash(v_email), v_tax, v_now);
-  delete from iv.signups where email = v_email;
+  delete from iv.signups s where s.email = v_email;
   token := gen_random_uuid()::text;
+  email := v_email;
   code := lpad((('x' || encode(substr(sha256(uuid_send(gen_random_uuid())), 1, 7), 'hex'))::bit(56)::bigint % 1000000)::text, 6, '0');
   insert into iv.signups (token_hash, code_hash, company, tax_id, email, name, created_at)
     values (iv.hash(token), iv.hash(token || ':' || code), v_company, v_tax, v_email, v_name, v_now);

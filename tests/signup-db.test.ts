@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
+import { domainToASCII } from "node:url";
 import { as, localDb, type Db, type Query, type Row, type Who } from "../core/db.ts";
 import { openCompany } from "../core/tenants.ts";
 import { openPostgres, refused, settle, type Outcome, type Step } from "./quota-kit.ts";
@@ -26,7 +27,7 @@ function taxId(): string {
 const mail = () => `boss@c${randomUUID().slice(0, 8)}.example.com`;
 type Form = { company: string; tax: string; email: string; name: string };
 const form = (more: Partial<Form> = {}): Form => ({ company: "虛構公司", tax: taxId(), email: mail(), name: "王測試", ...more });
-type Sent = { token: string; code: string };
+type Sent = { token: string; code: string; email: string };
 const start = (f: Form): Step<Sent> => async (q) => (await q("select * from iv.signup_start($1, $2, $3, $4)", [f.company, f.tax, f.email, f.name]))[0] as Sent;
 const check = (token: string, code: string): Step => (q) => q("select iv.signup_check($1, $2)", [token, code]);
 const open = (token: string): Step => (q) => q("select iv.signup_open($1)", [token]);
@@ -64,6 +65,7 @@ for (const kind of ["PGlite", "Postgres"] as const) describe(kind, () => {
     const tax = taxId(), email = mail();
     const s = await run(start(form({ company: "　虛構　門市 ", tax: ` ${tax.slice(0, 4)}-${tax.slice(4)} `.replace(/\d/g, (d) => String.fromCharCode(0xff10 + Number(d))), email: ` ${email.toUpperCase()}. ` })));
     assert.match(s.code, /^\d{6}$/);
+    assert.equal(s.email, email, "信只能寄到正規化後的這一個");
     assert.deepEqual(await companies(tax), [], "還沒驗證，什麼都沒有");
     const raw = JSON.stringify(await sys("select * from iv.signups where email = $1", [email]));
     assert.ok(!raw.includes(s.token) && !raw.includes(s.code), "只存雜湊");
@@ -110,7 +112,7 @@ for (const kind of ["PGlite", "Postgres"] as const) describe(kind, () => {
     await signUp(f);
     for (const x of [f, form({ tax: f.tax }), form({ email: f.email }), form()]) {
       const s = await run(start(x));
-      assert.deepEqual(Object.keys(s).sort(), ["code", "token"]);
+      assert.deepEqual(Object.keys(s).sort(), ["code", "email", "token"]);
       assert.deepEqual(await run(check(s.token, wrong(s.code))), await run(check(s.token, s.code)));
     }
   });
@@ -128,13 +130,32 @@ for (const kind of ["PGlite", "Postgres"] as const) describe(kind, () => {
   test("公司 Email：免費信箱與看不懂的網域不收，寫法不同也一樣", T, async () => {
     await forget();
     const free = ["a@gmail.com", "A@GMAIL.COM", "a@gmail.com.", "ａ@ｇｍａｉｌ．ｃｏｍ", "a＠gmail。com", "a@googlemail.com", "a@yahoo.com.tw", "a@yahoo.co.jp", "a@ms1.hinet.net", "a@msa.hinet.net",
-      "a@pchome.com.tw", "a@hotmail.com", "a@outlook.com", "a@outlook.com.tw", "a@icloud.com", "a@me.com", "a@live.com", "a@qq.com", "a@proton.me", "a@mailinator.com", "\u3000a@gmail.com\u00a0"];
+      "a@pchome.com.tw", "a@hotmail.com", "a@outlook.com", "a@outlook.com.tw", "a@icloud.com", "a@me.com", "a@live.com", "a@qq.com", "a@proton.me", "a@mailinator.com", "a@mail2000.com.tw", "a@livemail.tw", "a@live.cn", "a@live.jp", "a@msn.cn", "a@vip.163.com", "\u3000a@gmail.com\u00a0"];
     for (const email of free) await refused(run(start(form({ email }))), "free_email");
     const bad = ["a+b@corp.example.com", "a+b@gmail.com", "a@公司.台灣", "a@gmаil.com", "a@corp", "a@@corp.example.com", "a@corp.example.com@gmail.com", "a b@corp.example.com", "a@corp..example.com", "a@-corp.example.com",
       ".a@corp.example.com", "a..b@corp.example.com", "a@127.0.0.1", "a@[127.0.0.1]", "a\n@corp.example.com", "a@corp.example.com\nbcc:b@corp.example.com", "a\u200b@corp.example.com", "<a@corp.example.com>", `${"a".repeat(65)}@corp.example.com`, "", null as unknown as string];
     for (const email of bad) await refused(run(start(form({ email }))), "bad_signup_email");
     for (const email of ["a@notgmail.com", "a@gmail.com.example.com", "a@xn--55qx5d.xn--kpry57d", "first.last@corp.com.tw"]) await run(start(form({ email })));
     assert.equal((await sys("select count(*)::int as n from iv.signup_sends"))[0]!.n, 4, "沒過檢查的不算寄過");
+  });
+
+  test("像英文字母的字不能變成別人的網域：boss@vİctim.com 不收", T, async () => {
+    for (const email of ["boss@vİctim.com", "bİss@victim.com", "boss@victim.com\u0307", "boss@\u212Aeep.com", "boss@ﬁrm.com", "boss@①.com", "boss@x㏂com"]) await refused(run(start(form({ email }))), "bad_signup_email");
+  });
+
+  test("掃過全部 Unicode 字元：除了英數符號與它的全形，放在帳號或網域都不收；網域和 Node 解出來的一致", { timeout: 120000 }, async () => {
+    // 分段查，單一句不會碰到連線的時間上限
+    const got: Row[] = [];
+    for (let from = 1; from <= 0x10ffff; from += 100000) got.push(...await sys(`select cp, iv.signup_email('bo' || chr(cp) || 'ss@victim.com') as l, iv.signup_email('boss@vi' || chr(cp) || 'ctim.com') as d
+      from generate_series($1::int, least($1::int + 99999, 1114111)) cp where cp not between 55296 and 57343 and coalesce(iv.signup_email('bo' || chr(cp) || 'ss@victim.com'), iv.signup_email('boss@vi' || chr(cp) || 'ctim.com')) is not null`, [from]));
+    // 全形的 ！到 ～ 和半形差 0xfee0；中文句號、半形句號當作點
+    const half = (cp: number) => (cp === 0x3002 || cp === 0xff61 ? "." : String.fromCodePoint(cp >= 0xff01 && cp <= 0xff5e ? cp - 0xfee0 : cp)).toLowerCase();
+    assert.deepEqual(got.filter((r) => half(r.cp) > "~"), []);
+    for (const r of got) {
+      if (r.l) assert.equal(r.l, `bo${half(r.cp)}ss@victim.com`);
+      if (r.d) assert.deepEqual([r.d, r.d], [`boss@vi${half(r.cp)}ctim.com`, `boss@${domainToASCII(`vi${String.fromCodePoint(r.cp)}ctim.com`)}`]);
+    }
+    assert.ok(got.length > 100);
   });
 
   test("名稱、姓名、統編亂填", T, async () => {
@@ -192,11 +213,29 @@ for (const kind of ["PGlite", "Postgres"] as const) describe(kind, () => {
     await refused(run(check(null as unknown as string, "123456")), "signup_expired");
   });
 
-  test("寄送上限：同一 Email 每小時 5 次、同一統編 10 次、全站 24 小時 500 次；過了時間就恢復", T, async () => {
+  test("猜對之後要在申請後 1 小時內開通", T, async () => {
+    await forget();
+    const f = form(), s = await run(start(f)), late = form(), l = await run(start(late));
+    await run(check(s.token, s.code));
+    await run(check(l.token, l.code));
+    await older(s.token, 59);
+    await older(l.token, 60);
+    await run(open(s.token));
+    await refused(run(open(l.token)), "signup_expired");
+    assert.deepEqual([(await companies(f.tax)).length, (await companies(late.tax)).length], [1, 0]);
+  });
+
+  test("寄送上限：同一 Email 每小時 5 次、24 小時 10 次、同一統編 10 次、全站 24 小時 500 次；過了時間就恢復", T, async () => {
     await forget();
     const f = form();
     for (let i = 0; i < 5; i++) await run(start({ ...f, tax: taxId() }));
     await refused(run(start({ ...f, tax: taxId(), email: f.email.toUpperCase() })), "signup_wait");
+    // 猜碼的上限跟著寄送次數走，所以一天也要有上限
+    await sys("update iv.signup_sends set at = at - interval '61 minutes'");
+    for (let i = 0; i < 5; i++) await run(start({ ...f, tax: taxId() }));
+    await sys("update iv.signup_sends set at = at - interval '61 minutes'");
+    await refused(run(start({ ...f, tax: taxId() })), "signup_wait_day");
+    await forget();
     const tax = taxId();
     for (let i = 0; i < 10; i++) await run(start(form({ tax })));
     await refused(run(start(form({ tax }))), "signup_wait");
