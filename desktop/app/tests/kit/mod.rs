@@ -2,8 +2,8 @@
 #![allow(dead_code)]
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, SystemTime};
 
 use opensaid_live::http::Http;
 use opensaid_live::{Access, Ask, Desk, Ears, Event, Keep, Lang, Look, Net, Refused, Reply, Sound, SystemClock, Who};
@@ -22,7 +22,18 @@ pub const OLD_FILE: &str = r#"[[{"interview":"22222222-2222-4222-8222-2222222222
 #[derive(Clone, Default)]
 pub struct Busy { sounds: Arc<Mutex<Vec<Sound>>>, replies: Arc<Mutex<Vec<(u64, Result<Reply, Refused>)>>>, pub disk: Arc<Mutex<Option<Vec<u8>>>>, pub key: Arc<Mutex<Option<String>>>, takes: bool,
     /// 關了麥克風，最後幾句一直沒收完
-    pub stuck: Arc<Mutex<bool>> }
+    pub stuck: Arc<Mutex<bool>>,
+    /// 確認視窗：問過哪些話、按不按確定、開著的時候發生什麼事
+    pub asked: Arc<Mutex<Vec<String>>>, pub yes: Arc<Mutex<bool>>, pub meanwhile: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>> }
+impl Busy {
+    pub fn unstick(&self) { *self.stuck.lock().unwrap() = false; self.sounds.lock().unwrap().push(Sound::Event(Event::Stopped)); }
+    fn confirm(&self, words: &str) -> bool {
+        self.asked.lock().unwrap().push(words.into());
+        let f = self.meanwhile.lock().unwrap().take();
+        if let Some(f) = f { f() }
+        *self.yes.lock().unwrap()
+    }
+}
 impl Ears for Busy {
     fn access(&self) -> Access { Access::Granted }
     fn open(&mut self, _: Option<String>, _: Lang) {
@@ -71,6 +82,30 @@ pub fn site_that(status: Option<&str>) -> (String, Arc<Mutex<Vec<String>>>) {
     });
     (base, log)
 }
+/// 換憑證給 new-token、作廢回 204 的假網站。hold 扣著的要求先不回，release 才回；都記在 log
+pub struct Slow { pub base: String, pub log: Arc<Mutex<Vec<String>>>, held: Arc<(Mutex<Vec<String>>, Condvar)> }
+impl Slow {
+    pub fn new(hold: &[&str]) -> Slow {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = Slow { base: format!("http://{}", l.local_addr().unwrap()), log: Arc::default(), held: Arc::new((Mutex::new(hold.iter().map(|h| h.to_string()).collect()), Condvar::new())) };
+        let (log, held) = (s.log.clone(), s.held.clone());
+        std::thread::spawn(move || for c in l.incoming() {
+            let (mut c, log, held) = (c.unwrap(), log.clone(), held.clone());
+            std::thread::spawn(move || {
+                let head: Vec<String> = BufReader::new(c.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+                let who = head.iter().find(|h| h.to_lowercase().starts_with("authorization:")).map_or("", |h| h.split_once(':').unwrap().1.trim());
+                let what = format!("{} {who}", head[0].trim_end_matches(" HTTP/1.1")).trim_end().to_string();
+                log.lock().unwrap().push(what.clone());
+                drop(held.1.wait_timeout_while(held.0.lock().unwrap(), Duration::from_secs(9), |h| h.contains(&what)).unwrap());
+                let body = if what.contains("/token") { format!(r#"{{"token":"new-token","expires_at":"2027-01-01T00:00:00.000Z","me":"{}","tenant":"{}"}}"#, them().me, them().tenant) } else { "{}".into() };
+                let _ = c.write_all(if what.starts_with("DELETE") { "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".into() } else { format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nSet-Cookie: iv_session=a.b; Path=/\r\nConnection: close\r\n\r\n{body}", body.len()) }.as_bytes());
+            });
+        });
+        s
+    }
+    pub fn release(&self, what: &str) { self.held.0.lock().unwrap().retain(|h| h != what); self.held.1.notify_all(); }
+    pub fn saw(&self, what: &str) -> usize { self.log.lock().unwrap().iter().filter(|l| *l == what).count() }
+}
 /// 收音中、有一句還沒送
 pub fn busy(base: &str, takes: bool) -> (tauri::App<MockRuntime>, Busy) { busy_with(base, takes, None) }
 /// file 是打開 App 之前就在的檔案
@@ -83,5 +118,5 @@ pub fn busy_with(base: &str, takes: bool, file: Option<&str>) -> (tauri::App<Moc
     desk.start("11111111-1111-4111-8111-111111111111", None, Lang::ZhTw);
     for _ in 0..6 { desk.step(); }
     assert_eq!((desk.unsent(), desk.listening()), (1, true));
-    (make(mock_builder(), &"https://opensaid.example.com".parse().unwrap(), Parts { desk, http: Http::new(base, Some("old-token".into())), vault: Box::new(b.clone()) }).unwrap(), b)
+    (make(mock_builder(), &"https://opensaid.example.com".parse().unwrap(), Parts { desk, http: Http::new(base, Some("old-token".into())), vault: Box::new(b.clone()), confirm: { let b = b.clone(); Box::new(move |words: &str| b.confirm(words)) } }).unwrap(), b)
 }

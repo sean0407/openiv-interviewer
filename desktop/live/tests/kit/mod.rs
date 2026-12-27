@@ -67,6 +67,8 @@ pub struct Server {
     pub taken: bool,
     /// 查得到、開始得了，但存不進去也結束不了（503）
     pub shut: bool,
+    /// 只有某一場的某件事一直不行（503 或逾時）：做什麼（look、save、end）、哪一場、過幾秒才回
+    pub broken: Vec<(&'static str, String, f64)>,
     /// 接下來幾次先照這裡回，用完才照規則
     pub once: VecDeque<Refused>,
     /// 任何動作都回這個代碼
@@ -123,15 +125,24 @@ impl Ears for Part {
         m.out.push_back(Sound::Event(Event::Stopped));
     }
 }
+/// 做什麼、哪一場
+pub fn about(ask: &Ask) -> (&'static str, &str) {
+    match ask {
+        Ask::Look { interview, .. } => ("look", interview), Ask::Start { interview, .. } => ("start", interview), Ask::Save { interview, .. } => ("save", interview),
+        Ask::Speaker { interview, .. } => ("speaker", interview), Ask::End { interview, .. } => ("end", interview),
+    }
+}
 impl Net for Part {
     fn send(&mut self, id: u64, ask: Ask) {
         let now = *self.0.now.lock().unwrap();
         let mut s = self.0.server.lock().unwrap();
         s.asks.push((now, ask.clone()));
         if matches!(ask, Ask::Save { .. }) { s.saving += 1; s.most_saving = s.most_saving.max(s.saving); }
-        let answer = if s.offline { Err(Refused::Offline) } else { s.answer(&ask, epoch() + Duration::from_secs_f64(now)) };
+        let answer = if s.offline || s.broken.iter().any(|b| (b.0, b.1.as_str()) == about(&ask)) { Err(Refused::Offline) } else { s.answer(&ask, epoch() + Duration::from_secs_f64(now)) };
         let answer = if s.lose_replies { Err(Refused::Offline) } else { answer };
-        let at = now + s.slow;
+        let (what, room) = about(&ask);
+        let broken = s.broken.iter().find(|b| b.0 == what && b.1 == room).map(|b| b.2);
+        let at = now + s.slow + broken.unwrap_or(0.0);
         if matches!(ask, Ask::Save { .. }) { s.out.push((at, id | 1 << 63, answer)) } else { s.out.push((at, id, answer)) }
     }
     fn poll(&mut self) -> Vec<(u64, Result<Reply, Refused>)> {
@@ -151,8 +162,7 @@ impl Server {
         if self.shut && matches!(ask, Ask::Save { .. } | Ask::End { .. }) { return Err(Refused::Offline); }
         if let Some(c) = &self.refuse { return no(c); }
         let (bad, terms, none_left) = (self.bad_text.clone(), self.terms.clone(), self.no_interviews_left);
-        let (Ask::Look { interview } | Ask::Start { interview } | Ask::Save { interview, .. } | Ask::Speaker { interview, .. } | Ask::End { interview }) = ask;
-        let Some(r) = self.rooms.get_mut(interview) else { return no("not_found") };
+        let Some(r) = self.rooms.get_mut(about(ask).1) else { return no("not_found") };
         if self.taken && matches!(ask, Ask::Look { .. } | Ask::Start { .. }) { return no("other_device"); }
         match ask {
             Ask::Look { .. } => Ok(Reply::Look(Look { status: r.status.clone(), transcript: !r.no_consent, terms, last_ms: r.lines.iter().map(|l| l.end_ms).max().unwrap_or(0) })),

@@ -16,7 +16,7 @@ fn left(n: usize) -> World {
     w
 }
 fn about(w: &World, id: &str) -> usize {
-    w.count(|a| { let (Ask::Look { interview } | Ask::Start { interview } | Ask::Save { interview, .. } | Ask::Speaker { interview, .. } | Ask::End { interview }) = a; interview == id })
+    w.count(|a| kit::about(a).1 == id)
 }
 /// 舊版 App 留下的檔案：沒有寫是誰的
 fn old_file() -> Vec<u8> {
@@ -202,7 +202,7 @@ fn whatever_is_left_is_asked_about_at_the_start_and_every_ten_minutes() {
             w.desk.start(OTHER, None, Lang::ZhTw);
             w.run(2.0);
             { let mut s = w.server(); if gone { s.rooms.remove(ROOM); } else { s.room(ROOM).no_consent = true; } }
-            let (looks, from) = (|w: &World| w.count(|a| matches!(a, Ask::Look { interview } if interview == ROOM)), w.now());
+            let (looks, from) = (|w: &World| w.count(|a| matches!(a, Ask::Look { interview, .. } if interview == ROOM)), w.now());
             let before = looks(&w);
             if restart { w.crash(); }
             w.until(if restart { 10.0 } else { 610.0 }, "刪掉", |w| w.desk.unsent() == 0);
@@ -406,4 +406,146 @@ fn a_question_that_meets_another_computer_is_not_a_reason_to_stop_sending() {
     w.run(60.0);
     w.all_once(&texts(3));
     assert_eq!((w.desk.unsent(), w.page.dropped), (0, 0));
+}
+
+// ───── 一場不行，不擋別的
+
+/// 在 OTHER 收音、說兩句、結束；中途不能說連不上
+fn another_interview_goes_as_usual(w: &mut World, why: &str) {
+    w.desk.start(OTHER, None, Lang::ZhTw);
+    w.until(10.0, "開始收音", |w| w.page.phase == Phase::Listening);
+    for t in ["別場的第一句", "別場的第二句"] {
+        w.say(t, 2.0);
+        for _ in 0..100 { w.step(); assert!(w.online(), "{why}：別場的查詢或存字不行，這一場卻說連不上"); }
+    }
+    w.desk.end();
+    w.until(60.0, why, |w| w.page.phase == Phase::Ended);
+    let s = w.server();
+    let r = &s.rooms[OTHER];
+    assert_eq!((r.lines.len(), r.ended), (2, 1), "{why}");
+}
+
+#[test]
+fn a_check_that_never_works_holds_up_no_words_and_no_ending() {
+    // 馬上 503；一直沒有回覆，過 10 秒才放棄
+    for slow in [0.0, 10.0] {
+        let mut w = left(60);
+        w.desk.end();
+        { let mut s = w.server(); s.offline = false; s.broken = vec![("look", ROOM.into(), slow)]; }
+        w.crash();
+        w.until(30.0, "這一場自己的字與結束", |w| w.server().rooms[ROOM].ended == 1);
+        w.all_once(&texts(60));
+        another_interview_goes_as_usual(&mut w, "別場的字與結束");
+        w.run(5.0);
+        assert!(w.disk().bytes.is_none());
+    }
+}
+
+#[test]
+fn a_check_that_failed_is_tried_again_but_not_all_the_time() {
+    let mut w = refused(3);
+    // 字公司不收，只剩固定的查詢會碰到這一場
+    { let mut s = w.server(); s.refuse = Some("candidate_closed".into()); s.broken = vec![("look", ROOM.into(), 0.0)]; }
+    w.crash();
+    let looks = |w: &World| w.count(|a| kit::about(a) == ("look", ROOM));
+    let from = looks(&w);
+    w.run(1800.0);
+    let n = looks(&w) - from;
+    assert!((3..=200).contains(&n), "半小時問了 {n} 次");
+    assert_eq!((w.desk.unsent(), w.page.dropped), (3, 0), "沒問到就刪了");
+    { let mut s = w.server(); s.broken.clear(); s.refuse = None; s.room(ROOM).no_consent = true; }
+    w.until(610.0, "好了之後查得到撤回", |w| w.desk.unsent() == 0);
+}
+
+#[test]
+fn one_interview_that_cannot_be_saved_or_ended_holds_up_no_other() {
+    for what in ["save", "end"] {
+        for slow in [0.0, 10.0] {
+            let mut w = left(3);
+            w.desk.end();
+            { let mut s = w.server(); s.offline = false; s.broken = vec![(what, ROOM.into(), slow)]; }
+            w.crash();
+            w.run(30.0);
+            another_interview_goes_as_usual(&mut w, what);
+            assert_eq!((w.server().rooms[ROOM].ended, w.desk.ending()), (0, 1));
+            assert_eq!(w.server().most_saving, 1, "同時送了兩批");
+            // 不行的那一場照 1、2、4、8、15 秒，不能因為別場成功就一直猛送
+            let n = w.count(|a| kit::about(a) == (what, ROOM));
+            w.run(300.0);
+            let more = w.count(|a| kit::about(a) == (what, ROOM)) - n;
+            assert!((10..=22).contains(&more), "{what}：5 分鐘試了 {more} 次");
+            w.server().broken.clear();
+            w.until(30.0, "好了就接著送", |w| w.server().rooms[ROOM].ended == 1);
+            w.all_once(&texts(3));
+            w.run(1.0);
+            assert!(w.disk().bytes.is_none());
+        }
+    }
+}
+
+#[test]
+fn an_interview_in_doubt_waits_alone() {
+    let mut w = left(3);
+    let gone = w.server().rooms.remove(ROOM).unwrap();
+    { let mut s = w.server(); s.offline = false; s.broken = vec![("look", ROOM.into(), 0.0)]; }
+    w.run(60.0);
+    another_interview_goes_as_usual(&mut w, "別場等著再問");
+    assert_eq!(w.desk.unsent(), 3, "還沒問到第二次就刪了");
+    // 其實還在：接著送
+    { let mut s = w.server(); s.broken.clear(); s.rooms.insert(ROOM.into(), gone); }
+    w.until(60.0, "接著送", |w| w.desk.unsent() == 0);
+    w.all_once(&texts(3));
+}
+
+// ───── 這台還在收嗎
+
+#[test]
+fn only_a_question_asked_with_the_microphone_on_says_so() {
+    let says = |a: &Ask| format!("{a:?}").contains("listening: true");
+    let mut w = refused(3);
+    w.server().rooms.get_mut(ROOM).unwrap().status = "live".into();
+    let from = w.server().asks.len();
+    w.desk.start(OTHER, None, Lang::ZhTw);
+    w.run(1300.0);
+    let asks: Vec<Ask> = w.server().asks[from..].iter().map(|a| a.1.clone()).filter(|a| kit::about(a).0 == "look").collect();
+    let (on, off): (Vec<_>, Vec<_>) = asks.iter().partition(|a| says(a));
+    assert!(on.len() > 200 && on.iter().all(|a| kit::about(a).1 == OTHER), "收音中的查詢要說麥克風開著：{}", on.len());
+    // 開始前那一次，與固定來查別場的
+    assert_eq!(off.iter().filter(|a| kit::about(a).1 == OTHER).count(), 1);
+    assert!(off.iter().filter(|a| kit::about(a).1 == ROOM).count() >= 2);
+    // 停了就不能再說
+    w.desk.stop();
+    w.run(1.0);
+    let n = w.count(says);
+    w.run(1300.0);
+    assert_eq!(w.count(says), n, "已經停止收音，還說在收");
+}
+
+#[test]
+fn coming_back_after_a_long_break_stops_only_if_another_computer_took_over() {
+    for taken in [false, true] {
+        let mut w = World::live();
+        w.say("第 0 句", 2.0);
+        w.run(20.0);
+        w.server().offline = true;
+        for i in 1..4 { w.say(&format!("第 {i} 句"), 2.0); }
+        w.run(180.0);
+        assert!(w.mic().on, "斷線不能停止收音");
+        { let mut s = w.server(); s.offline = false; s.taken = taken; }
+        w.run(20.0);
+        w.run(20.0);
+        w.all_once(&texts(4));
+        assert_eq!((w.mic().on, w.problem()), (!taken, taken.then_some("other_device")));
+        if !taken { assert!(format!("{:?}", w.server().asks.iter().rev().find(|a| kit::about(&a.1).0 == "look").unwrap().1).contains("listening: true")); }
+    }
+}
+
+#[test]
+fn words_do_not_wait_for_a_check_that_is_still_out() {
+    let mut w = left(60);
+    w.desk.end();
+    { let mut s = w.server(); s.offline = false; s.broken = vec![("look", ROOM.into(), 60.0)]; }
+    w.crash();
+    w.until(10.0, "查詢還沒回，字與結束就要送完", |w| w.server().rooms[ROOM].ended == 1);
+    w.all_once(&texts(60));
 }

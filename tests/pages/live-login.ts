@@ -230,11 +230,14 @@ export default async function liveLogin(t: Pages) {
     await page.goto(`${home}?unsent=12`);
     await page.getByRole("button", { name: "取消" }).click();
     assert.doesNotMatch(JSON.stringify(await asked()), /sign_out/);
+    // 刪掉待送的結束，公司那邊就一直是進行中，要說
+    const STAYS = /一直顯示「進行中」.*按「結束面試」/;
+    assert.doesNotMatch(await words(page), STAYS);
     // 沒有的事不用說：待送的結束面試、別的帳號的、還沒收完
     for (const [at, has, not] of [
-      ["?unsent=0&ending=1", [/1 場.*結束|結束.*1 場/], /0 句|另一個帳號/], ["?unsent=12&ending=2", [/12 句/, /2 場/], /另一個帳號/],
-      ["?unsent=0&others=7", [/另一個帳號.*7 句/], /0 句|場/], ["?unsent=0&others_ending=4", [/另一個帳號.*4 場/], /0 句/],
-      ["?unsent=0&closing", [/還沒收完/], /0 句|另一個帳號/], [FULL, [/1234 句/, /5 場/, /另一個帳號.*6789 句/, /3 場/, /還沒收完/], /(?<!\d)0 句/]
+      ["?unsent=0&ending=1", [/1 場.*結束|結束.*1 場/, STAYS], /0 句|另一個帳號/], ["?unsent=12&ending=2", [/12 句/, /2 場/, STAYS], /另一個帳號/],
+      ["?unsent=0&others=7", [/另一個帳號或公司.*7 句/], /0 句|場|進行中/], ["?unsent=0&others_ending=4", [/另一個帳號或公司.*4 場/, STAYS], /0 句/],
+      ["?unsent=0&closing", [/還沒收完/], /0 句|另一個帳號/], [FULL, [/1234 句/, /5 場/, /另一個帳號或公司.*6789 句/, /3 場/, STAYS, /還沒收完/], /(?<!\d)0 句/]
     ] as const) {
       await page.goto(home + at);
       const s = await words(page);
@@ -242,6 +245,19 @@ export default async function liveLogin(t: Pages) {
       assert.doesNotMatch(s, not, at);
       for (const n of ["取消", "還是要登出"]) await page.getByRole("button", { name: n, exact: true }).waitFor();
       assert.deepEqual(await asked(), [], at);
+    }
+    // 要說的最多時：放得下，捲得到最下面的按鈕
+    await page.goto(home + FULL);
+    for (const [width, height] of [[320, 560], [375, 667]] as const) {
+      await page.setViewportSize({ width, height });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `登出詢問 ${width}：可以橫向捲動`);
+      await page.evaluate(() => scrollTo(0, 0));
+      assert.ok((await page.getByRole("heading").first().boundingBox())!.y >= 0, `登出詢問 ${width}：捲到頂還看不到標題`);
+      const last = page.getByRole("button", { name: "還是要登出" });
+      await last.scrollIntoViewIfNeeded();
+      const box = (await last.boundingBox())!;
+      assert.ok(box.y >= 0 && box.y + box.height <= height, `登出詢問 ${width}：捲不到按鈕`);
+      await page.screenshot({ path: `shots/app-sign-out-${width}.png`, fullPage: true });
     }
     for (const [at, has] of [["?out", null], ["?out=token", /30 天/], ["?out=cookie", /失效/], ["?out=both", /30 天.*12 小時/s]] as const) {
       await page.goto(home + at);

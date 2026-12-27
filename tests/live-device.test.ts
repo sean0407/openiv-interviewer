@@ -170,3 +170,14 @@ test("只有明確說不存在或沒指派才是 404；資料庫自己的權限�
     assert.equal((await call("GET", "interviews/[id]", { id }, token)).status, 503);
   } finally { fake.ivDb = Promise.resolve(on); console.error = log; }
 });
+
+test("App 的網頁登入：職缺層級的指派是日常工作，照樣可以做", async () => {
+  const a = await load("../app/actions.ts"), n = await load("../app/candidates/actions.ts"), mate = await c.person(), { candidate } = await c.planned([]);
+  const count = async () => (await c.sys("select (select count(*)::int from iv.job_members where job_id = $1 and account_id = $3) as job, (select count(*)::int from iv.assignments where candidate_id = $2 and account_id = $3) as interviewer", [c.job, candidate, mate.me]))[0];
+  await enter(await device(c.lead));
+  const member = form({ tenant: c.tenant, job: c.job, account: mate.me }), interviewer = form({ tenant: c.tenant, candidate, account: mate.me });
+  for (const go of [() => a.assign(member), () => n.assign(interviewer)]) assert.equal(((await go()) as Result).error, undefined);
+  assert.deepEqual(await count(), { job: 1, interviewer: 1 });
+  for (const go of [() => n.unassign(interviewer), () => a.unassign(member)]) assert.equal(((await go()) as Result).error, undefined);
+  assert.deepEqual(await count(), { job: 0, interviewer: 0 });
+});

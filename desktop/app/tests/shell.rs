@@ -41,7 +41,7 @@ fn app() -> tauri::App<MockRuntime> {
     let n = || Box::new(Nothing);
     let desk = Desk::new(n(), n(), n(), Arc::new(SystemClock));
     // 連不到的位址：外殼測試不碰網路
-    make(mock_builder(), &HOME.parse().unwrap(), Parts { desk, http: Http::new("http://127.0.0.1:9", None), vault: n() }).unwrap()
+    make(mock_builder(), &HOME.parse().unwrap(), Parts { desk, http: Http::new("http://127.0.0.1:9", None), vault: n(), confirm: Box::new(|_| panic!("沒有東西可以捨棄，不該問")) }).unwrap()
 }
 fn call(app: &tauri::App<MockRuntime>, cmd: &str, from: &str, args: Value) -> Result<Value, String> {
     let w = app.get_webview_window("main").expect("要有名叫 main 的視窗");
@@ -168,12 +168,6 @@ fn what_others_left_is_asked_about_and_then_deleted_too() {
     assert!(b.disk.lock().unwrap().is_some());
     call(&app, "desk_sign_out", "tauri://localhost/", json!({ "anyway": true })).unwrap();
     assert_eq!((shown(&app).as_str(), b.disk.lock().unwrap().is_none()), ("out", true));
-    // 網頁上按捨棄
-    let (app, b) = busy_with(&base, true, Some(OLD_FILE));
-    call(&app, "desk_discard", &format!("{HOME}/interviews"), json!({})).unwrap();
-    let s = call(&app, "live_state", &format!("{HOME}/interviews"), json!({})).unwrap();
-    assert_eq!((&s["others"], &s["others_ending"], &s["phase"]), (&json!(0), &json!(0), &json!("listening")));
-    assert!(!b.disk.lock().unwrap().as_ref().is_some_and(|d| String::from_utf8_lossy(d).contains("舊版留下")));
 }
 
 #[test]

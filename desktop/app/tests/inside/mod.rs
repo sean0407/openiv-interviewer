@@ -4,8 +4,8 @@
 mod kit;
 
 use super::*;
-use kit::{busy, me, site_that, them};
-use tauri::test::MockRuntime;
+use kit::{Busy, OLD_FILE, Slow, busy, busy_with, me, site_that, them};
+use tauri::test::{INVOKE_KEY, MockRuntime, get_ipc_response};
 
 const PAGE: &str = "https://opensaid.example.com/interviews/11111111-1111-4111-8111-111111111111";
 fn on(app: &App<MockRuntime>) -> bool { lock(&app.state::<Shell>().desk).listening() }
@@ -98,4 +98,176 @@ fn signing_in_as_someone_else_stops_and_hides_what_the_first_one_said() {
         assert_eq!((&kept["token"], &kept["me"], &kept["tenant"]), (&json!("new-token"), &json!(them().me), &json!(them().tenant)));
         assert_ne!(me(), them());
     }
+}
+
+// ───── 登出途中，另一次登入剛好完成
+
+const TOKEN: &str = "POST /api/desk/token";
+const OLD: &str = "DELETE /api/desk/session Bearer old-token";
+const NEW: &str = "DELETE /api/desk/session Bearer new-token";
+/// 已經按了允許、正在換憑證，伺服器還沒回
+fn half_signed_in(app: &App<MockRuntime>, site: &Slow) -> std::thread::JoinHandle<()> {
+    let shell = app.state::<Shell>();
+    let login = Login::new();
+    let link: Url = format!("opensaid://login?code=abc&state={}", login.url("https://x").split_once("state=").unwrap().1).parse().unwrap();
+    *lock(&shell.login) = Some((login, Instant::now()));
+    let handle = app.handle().clone();
+    let back = std::thread::spawn(move || came_back(&handle, &link));
+    assert!(until(Duration::from_secs(5), || site.saw(TOKEN) == 1));
+    back
+}
+/// 登出了，重開也是沒有登入；兩張憑證都作廢
+fn really_out(app: &App<MockRuntime>, b: &Busy, site: &Slow, how: &str) {
+    let shell = app.state::<Shell>();
+    let seen = site.log.lock().unwrap().clone();
+    assert!(b.key.lock().unwrap().is_none() && remembered(b).is_none(), "{how}：鑰匙圈留著憑證，重開會自己登入");
+    assert_eq!(shell.http.mine(), Err(Refused::SignedOut), "{how}：還拿著憑證");
+    assert_eq!((site.saw(OLD), site.saw(NEW)), (1, 1), "{how}：兩張都要作廢，各一次。{seen:?}");
+    assert!(!seen.iter().any(|l| l.starts_with("POST /api/desk/session")), "{how}：又進了網站");
+    assert_eq!(at(app), "tauri://localhost/?out", "{how}");
+    assert!(b.disk.lock().unwrap().is_none());
+    // 晚到的登入也不能變成「現在是這個人」
+    lock(&shell.desk).start("11111111-1111-4111-8111-111111111111", None, Lang::ZhTw);
+    assert_eq!(lock(&shell.desk).state().problem.as_deref(), Some("signed_out"), "{how}");
+}
+
+#[test]
+fn a_sign_in_that_finishes_after_signing_out_is_thrown_away() {
+    let site = Slow::new(&[TOKEN]);
+    let (app, b) = busy(&site.base, true);
+    let back = half_signed_in(&app, &site);
+    sign_out(app.handle(), false);
+    assert_eq!(at(&app), "tauri://localhost/?out");
+    site.release(TOKEN);
+    back.join().unwrap();
+    really_out(&app, &b, &site, "登出完才回來");
+}
+
+#[test]
+fn a_sign_in_that_finishes_in_the_middle_of_signing_out_is_thrown_away() {
+    // 正在請伺服器作廢舊的時候回來
+    let site = Slow::new(&[TOKEN, OLD]);
+    let (app, b) = busy(&site.base, true);
+    let (back, handle) = (half_signed_in(&app, &site), app.handle().clone());
+    let out = std::thread::spawn(move || sign_out(&handle, false));
+    assert!(until(Duration::from_secs(8), || site.saw(OLD) == 1));
+    site.release(TOKEN);
+    std::thread::sleep(Duration::from_millis(500));
+    site.release(OLD);
+    (back.join().unwrap(), out.join().unwrap());
+    really_out(&app, &b, &site, "作廢舊的那一刻回來");
+
+    // 還在等最後幾句的時候回來：不能變成作廢新的、留下舊的
+    let site = Slow::new(&[TOKEN]);
+    let (app, b) = busy(&site.base, true);
+    *b.stuck.lock().unwrap() = true;
+    let (back, handle) = (half_signed_in(&app, &site), app.handle().clone());
+    let out = std::thread::spawn(move || sign_out(&handle, true));
+    assert!(until(Duration::from_secs(5), || at(&app).ends_with("?leaving")));
+    site.release(TOKEN);
+    std::thread::sleep(Duration::from_millis(500));
+    b.unstick();
+    (back.join().unwrap(), out.join().unwrap());
+    really_out(&app, &b, &site, "等最後幾句時回來");
+}
+
+#[test]
+fn pressing_sign_out_cancels_a_sign_in_even_if_the_answer_is_no() {
+    let site = Slow::new(&[TOKEN]);
+    let (app, b) = busy(&site.base, false);
+    let back = half_signed_in(&app, &site);
+    sign_out(app.handle(), false);
+    assert_eq!(at(&app), "tauri://localhost/?unsent=1");
+    site.release(TOKEN);
+    back.join().unwrap();
+    assert_eq!((site.saw(OLD), site.saw(NEW)), (0, 1), "晚到的那張要作廢，現在用的不能動");
+    assert_eq!((at(&app).as_str(), b.key.lock().unwrap().as_deref()), ("tauri://localhost/?unsent=1", Some("old-token")), "問到一半，畫面或憑證被換掉");
+    assert!(app.state::<Shell>().http.has("old-token") && lock(&app.state::<Shell>().desk).unsent() == 1);
+    // 之後重新登入照常
+    let back = { let site = &site; site.log.lock().unwrap().clear(); half_signed_in(&app, site) };
+    back.join().unwrap();
+    assert!(app.state::<Shell>().http.has("new-token") && site.saw(NEW) == 0, "取消過一次，之後就登入不了");
+}
+
+// ───── 捨棄別人的字：App 自己問
+
+fn discard(app: &AppHandle<MockRuntime>, args: Value) {
+    let r = tauri::webview::InvokeRequest { cmd: "desk_discard".into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1), url: PAGE.parse().unwrap(), body: tauri::ipc::InvokeBody::Json(args), headers: Default::default(), invoke_key: INVOKE_KEY.into() };
+    get_ipc_response(&window(app).unwrap(), r).unwrap();
+}
+fn others(app: &App<MockRuntime>) -> (usize, usize) { let s = lock(&app.state::<Shell>().desk).state(); (s.others, s.others_ending) }
+fn kept(b: &Busy) -> bool { b.disk.lock().unwrap().as_ref().is_some_and(|d| String::from_utf8_lossy(d).contains("舊版留下")) }
+
+#[test]
+fn discarding_asks_in_a_window_the_page_cannot_skip() {
+    let (app, b) = busy_with("http://127.0.0.1:9", true, Some(OLD_FILE));
+    // 網頁帶什麼參數都一樣要問；取消就什麼都不動
+    for (n, args) in [json!({}), json!({ "anyway": true }), json!({ "sure": true, "confirmed": true, "force": true })].into_iter().enumerate() {
+        discard(app.handle(), args);
+        assert_eq!((b.asked.lock().unwrap().len(), others(&app), kept(&b)), (n + 1, (1, 1), true), "沒有問，或取消了還是刪");
+    }
+    let words = b.asked.lock().unwrap()[0].clone();
+    for w in ["另一個帳號或公司", "1 句", "1 場", "進行中", "救不回來"] { assert!(words.contains(w), "沒說「{w}」：{words}"); }
+    assert!(!words.contains("舊版留下") && !words.contains("2222"), "露出內容或哪一場：{words}");
+    *b.yes.lock().unwrap() = true;
+    discard(app.handle(), json!({}));
+    assert_eq!((others(&app), kept(&b), on(&app)), ((0, 0), false, true));
+    // 沒有了就不問
+    discard(app.handle(), json!({}));
+    assert_eq!(b.asked.lock().unwrap().len(), 4);
+    // 只有字、沒有待送的結束：不提場數
+    let file = OLD_FILE.replace(r#"["22222222-2222-4222-8222-222222222222"]]"#, "[]]");
+    let (app, b) = busy_with("http://127.0.0.1:9", true, Some(&file));
+    discard(app.handle(), json!({}));
+    let words = b.asked.lock().unwrap()[0].clone();
+    assert!(words.contains("1 句") && !words.contains('場') && !words.contains("進行中") && !words.contains("0 "), "{words}");
+}
+
+#[test]
+fn while_it_asks_the_app_goes_on_and_a_changed_answer_deletes_nothing() {
+    // 問的時候：狀態問得到、再叫一次不會再跳一個
+    let (app, b) = busy_with("http://127.0.0.1:9", true, Some(OLD_FILE));
+    *b.yes.lock().unwrap() = true;
+    let (handle, free) = (app.handle().clone(), Arc::new(Mutex::new(false)));
+    let ok = free.clone();
+    *b.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        *ok.lock().unwrap() = until(Duration::from_secs(2), || handle.state::<Shell>().desk.try_lock().is_ok());
+        if !*ok.lock().unwrap() { return; }
+        // 換一條執行緒叫，和網頁再按一次一樣；不能等第一次答完才回
+        let (done, back) = std::sync::mpsc::channel();
+        std::thread::spawn(move || { discard(&handle, json!({})); let _ = done.send(()); });
+        *ok.lock().unwrap() = back.recv_timeout(Duration::from_secs(5)).is_ok();
+    }));
+    discard(app.handle(), json!({}));
+    assert!(*free.lock().unwrap(), "問的時候整個 App 停住了，收音會斷；或再按一次就卡住");
+    assert_eq!((b.asked.lock().unwrap().len(), others(&app)), (1, (0, 0)));
+
+    // 問到一半換人：原本自己的一句變成別人的，句數不同，那一句沒問過
+    let (app, b) = busy_with("http://127.0.0.1:9", false, Some(OLD_FILE));
+    *b.yes.lock().unwrap() = true;
+    let handle = app.handle().clone();
+    *b.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        let shell = handle.state::<Shell>();
+        lock(&shell.desk).signed_in(them());
+        assert!(until(Duration::from_secs(5), || lock(&shell.desk).state().others == 2));
+    }));
+    discard(app.handle(), json!({}));
+    assert_eq!((others(&app), kept(&b)), ((2, 1), true), "刪了沒問過的");
+
+    // 換人之後句數剛好一樣，也不是問的那些
+    let (app, b) = busy("http://127.0.0.1:9", false);
+    let shell = app.state::<Shell>();
+    lock(&shell.desk).signed_in(them());
+    assert!(until(Duration::from_secs(5), || !on(&app) && others(&app) == (1, 0)));
+    lock(&shell.desk).start("11111111-1111-4111-8111-111111111111", None, Lang::ZhTw);
+    assert!(until(Duration::from_secs(5), || lock(&shell.desk).unsent() == 1));
+    *b.yes.lock().unwrap() = true;
+    let handle = app.handle().clone();
+    *b.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        let shell = handle.state::<Shell>();
+        lock(&shell.desk).signed_in(me());
+        assert!(until(Duration::from_secs(5), || { let d = lock(&shell.desk); !d.listening() && d.unsent() == 1 && d.state().others == 1 }));
+    }));
+    discard(app.handle(), json!({}));
+    assert_eq!((others(&app), lock(&shell.desk).unsent()), ((1, 0), 1), "刪了另一個人的");
 }

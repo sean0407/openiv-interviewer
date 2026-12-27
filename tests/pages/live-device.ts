@@ -94,13 +94,13 @@ export default async function liveDevice(t: Pages) {
     assert.match(said, /30天/);
     // 能做的在「不能」前面，不能做的在後面
     const about = said.slice(said.indexOf("30天")), at = about.indexOf("不能"), can = about.slice(0, at), cannot = at < 0 ? "" : about.slice(at, at + 60);
-    for (const w of ["職缺", "應徵者", "面試", "收音", "逐字稿"]) assert.ok(can.includes(w), `沒說能做：${w}`);
+    for (const w of ["職缺", "指派", "應徵者", "面試", "收音", "逐字稿"]) assert.ok(can.includes(w), `沒說能做：${w}`);
     for (const w of ["成員", "購買", "退款", "告知頁", "公司"]) assert.ok(cannot.includes(w), `沒說不能做：${w}`);
     await t.look(page, "device-honest");
     await page.context().close();
   });
 
-  await step("這台電腦：別的帳號留下的、存不了、快到期、到期刪掉的，都說清楚；捨棄要再確認一次", async () => {
+  await step("這台電腦：別的帳號留下的、存不了、快到期、到期刪掉的，都說清楚；捨棄交給 App 問", async () => {
     const { page } = await inApp(), box = page.getByRole("region", { name: "這台電腦", exact: true });
     const flat = async () => (await box.innerText()).replace(/\s+/g, "");
     for (const path of ["/interviews", `/interviews/${room}`]) {
@@ -110,7 +110,7 @@ export default async function liveDevice(t: Pages) {
       await page.waitForTimeout(300);
       assert.equal(await box.count(), 0, `${path}：沒有事也佔位子`);
       const cases: [object, RegExp, boolean][] = [
-        [{ others: 12 }, /有另一個帳號還沒送出的12句/, true], [{ others_ending: 2 }, /有另一個帳號還沒送出的結束面試2場/, true],
+        [{ others: 12 }, /有另一個帳號或公司還沒送出的12句/, true], [{ others_ending: 2 }, /有另一個帳號或公司還沒送出的結束面試2場/, true],
         [{ unkept: true }, /這台電腦目前存不了未送出的字，請保持連線/, false], [{ expiring: 7 }, /7句在24小時內滿7天，還沒送出就會刪掉/, false], [{ expired: 5 }, /5句放了7天還沒送出，已經刪掉/, false]
       ];
       const none = { others: 0, others_ending: 0, unkept: false, expiring: 0, expired: 0 };
@@ -130,17 +130,14 @@ export default async function liveDevice(t: Pages) {
       await page.setViewportSize({ width: 360, height: 528 });
       await box.getByRole("button", { name: "請原本的人登入" }).click();
       assert.deepEqual(await calls(page), ["desk_sign_in"]);
-      // 按一次捨棄還不會刪；取消就回到原樣
-      await box.getByRole("button", { name: "捨棄", exact: true }).click();
-      const sure = box.getByRole("button", { name: "確定捨棄" });
-      await sure.waitFor();
+      // 確認視窗是 App 自己跳的（desktop/app/tests/inside），網頁不再問第二次
       await page.screenshot({ path: `shots/device-discard-${path === "/interviews" ? "list" : "room"}-360.png`, fullPage: true });
-      await box.getByRole("button", { name: "取消" }).click();
-      await sure.waitFor({ state: "detached" });
-      assert.deepEqual(await calls(page), ["desk_sign_in"], "還沒確認就刪了");
       await box.getByRole("button", { name: "捨棄", exact: true }).click();
-      await sure.click();
       assert.deepEqual(await calls(page), ["desk_sign_in", "desk_discard"]);
+      assert.equal(await box.getByRole("button", { name: "確定捨棄" }).count(), 0, "問了兩次");
+      // 在 App 按了取消：東西還在，還能再按
+      await box.getByRole("button", { name: "捨棄", exact: true }).waitFor();
+      assert.match(await flat(), /123句/);
       await push(page, none);
       await box.waitFor({ state: "detached" });
     }

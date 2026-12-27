@@ -19,7 +19,7 @@ fn asks_about_consent_first_then_starts_then_opens_the_microphone() {
     assert!(w.mic().opens.is_empty(), "還不知道有沒有同意就開了麥克風");
     w.run(3.0);
     let asks: Vec<Ask> = w.server().asks.iter().map(|a| a.1.clone()).collect();
-    assert_eq!(asks[..2], [Ask::Look { interview: ROOM.into() }, Ask::Start { interview: ROOM.into() }]);
+    assert_eq!(asks[..2].iter().map(kit::about).collect::<Vec<_>>(), [("look", ROOM), ("start", ROOM)]);
     let opens = w.mic().opens.clone();
     assert_eq!(opens.len(), 1);
     assert_eq!((opens[0].0.as_deref(), opens[0].1), (Some("usb"), Lang::EnUs));
