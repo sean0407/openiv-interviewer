@@ -37,7 +37,9 @@ export function remote(url: string) {
 async function remoteDb(raw: string): Promise<Db> {
   const { default: postgres } = await import("postgres");
   const { url, ssl } = remote(raw);
-  const sql = postgres(url, { ssl, prepare: false, max: 5, idle_timeout: 20 });
+  // 這個套件會把字串再轉一次，JSON.stringify 過的就變成一個 JSON 字串；改成和本機資料庫一樣：字串當作已經是 JSON，照原樣送
+  const json = { to: 114, from: [114, 3802], serialize: (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v)), parse: (v: string) => JSON.parse(v) as unknown };
+  const sql = postgres(url, { ssl, prepare: false, max: 5, idle_timeout: 20, types: { json } });
   // 連線帳號權限太大時 RLS 會失效，所以不對就不啟動
   const [r] = await sql`select rolsuper or rolbypassrls or rolcreaterole or rolreplication or rolinherit
       or exists (select 1 from pg_auth_members m where m.member = r.oid and m.admin_option) as wide,

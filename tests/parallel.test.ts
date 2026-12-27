@@ -12,7 +12,7 @@ import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import EmbeddedPostgres from "embedded-postgres";
 import postgres from "postgres";
-import { as, db as siteDb, type Db, type Query, type Row, type Who } from "../core/db.ts";
+import { as, db as siteDb, localDb, type Db, type Query, type Row, type Who } from "../core/db.ts";
 import * as h from "../core/hiring.ts";
 import { openCompany } from "../core/tenants.ts";
 
@@ -186,6 +186,31 @@ describe("環境", () => {
       delete process.env.DATABASE_URL;
     }
   });
+});
+
+test("jsonb 參數：正式連線和本機資料庫一樣，JSON 字串與物件都不會被多轉一次", async () => {
+  process.env.DATABASE_URL = `postgres://iv_login:test-only@127.0.0.1:${port}/iv`;
+  delete (globalThis as { ivDb?: unknown }).ivDb; // 上一個測試的連線已經關了
+  const local = await localDb();
+  let site: Db | undefined;
+  try {
+    site = await siteDb();
+    const list = [{ ask: '帶過幾個人？"引號"與\\n', quote: null }];
+    for (const [name, on] of [["正式連線", site], ["本機", local]] as const) {
+      const kept = (type: string, v: unknown) => as(NOBODY, async (q) => (await q(`select $1::${type} as v, ${type}_typeof($1::${type}) as t`, [v]))[0]!, on);
+      for (const type of ["jsonb", "json"]) for (const v of [JSON.stringify(list), list]) assert.deepEqual(await kept(type, v), { v: list, t: "array" }, `${name} ${type} ${typeof v}`);
+      assert.deepEqual(await kept("jsonb", '"字"'), { v: "字", t: "string" }, name);
+      assert.deepEqual(await kept("jsonb", null), { v: null, t: null }, name);
+    }
+    // 真的寫進追問（資料庫會檢查是不是陣列）
+    const s = await company(1), x = await s.planned();
+    const [r] = await as(s.lead, (q) => q("insert into iv.resumes (tenant_id, candidate_id, body, follow_ups) values ($1, $2, '履歷', $3) returning follow_ups", [s.tenant, x.c, JSON.stringify(list)]), site);
+    assert.deepEqual(r!.follow_ups, list);
+  } finally {
+    delete process.env.DATABASE_URL;
+    await site?.end();
+    await local.end();
+  }
 });
 
 describe("扣場", () => {

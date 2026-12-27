@@ -67,6 +67,8 @@ button:disabled { opacity: .55; cursor: default; }
 .note.ok { background: var(--ok-soft); border-color: var(--ok); }
 .note.bad { background: var(--bad-soft); border-color: var(--bad); }
 
+.asking { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3); }
+
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
 .stack > button { justify-self: start; }
 .login .stack > button { justify-self: stretch; white-space: normal; padding-block: var(--s2); }
@@ -91,4 +93,11 @@ button:disabled { opacity: .55; cursor: default; }
   .list a, .people li:has(.checks) { flex-direction: column; align-items: stretch; }
   .people .checks button { margin-left: auto; }
   .row > button { flex: 1 0 100%; }
+  .asking .row { flex: 1 0 100%; }
+}
+/* 窄畫面放不下三個以上的項目：公司名和選單一行，項目自己一行 */
+@media (max-width: 520px) {
+  .bar:has(nav a:nth-child(3)) { flex-wrap: wrap; row-gap: 0; }
+  .bar:has(nav a:nth-child(3)) .brand { flex: 1 1 0; }
+  .bar:has(nav a:nth-child(3)) nav { order: 1; flex: 1 0 100%; margin-inline: calc(-1 * var(--s2)); }
 }
