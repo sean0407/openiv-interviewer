@@ -1,4 +1,6 @@
 // 收音時每一種狀況的說法：發生什麼、接下來怎麼做。不直接用 core/errors.ts：那邊寫的是「這次沒有儲存」，這裡的句子都還在 App 裡。
+import type { Live } from "./state.ts";
+
 type Said = { what: string; next: string };
 
 const SAY: Record<string, Said> = {
@@ -17,7 +19,8 @@ const SAY: Record<string, Said> = {
   not_live: { what: "這場面試現在不在收音的狀態，新的句子存不進公司。", next: "請重新整理，確認這一場還沒結束，也沒有改成手動記錄。" },
   candidate_closed: { what: "這位應徵者已經結案或停用，不能再收音。", next: "如果還要面試，請先聯絡這個職缺的負責人。" },
   already_started: { what: "這場面試已經用別的方式開始了，不能改成收音。", next: "請重新整理，看現在是用哪一種方式進行。" },
-  not_found: { what: "找不到這場面試，或你已經沒有被指派。", next: "請聯絡這個職缺的負責人，確認有指派給你。" }
+  not_found: { what: "找不到這場面試，或你已經沒有被指派。", next: "請聯絡這個職缺的負責人，確認有指派給你。" },
+  other_device: { what: "另一台電腦正在收這場面試的聲音，所以這台沒有在收音。", next: "要改用這台，請先在那台按「停止收音」，等 2 分鐘再按「開始收音」。這台已經有的字會照樣存到公司。" }
 };
 const OTHER: Said = { what: "發生沒有預期的狀況，收音可能已經停止。", next: "已經有的字都還在。請再試一次，還是不行就改用手動記錄。" };
 
@@ -26,6 +29,16 @@ export function say(code: string, dropped = 0): Said {
   const said = Object.hasOwn(SAY, code) ? SAY[code]! : OTHER;
   if (code === "not_found" && dropped > 0) return { what: `這一場的資料已經不在了，這台電腦上沒送出的 ${dropped} 句也刪了。`, next: "可能是應徵者的資料已經刪除，或這一場不再指派給你。有疑問請聯絡這個職缺的負責人。" };
   return code === "no_consent" && dropped > 0 ? { ...said, what: `${said.what}還沒存的 ${dropped} 句已經刪掉。` } : said;
+}
+
+/** 整台電腦的事，不分哪一場，也不說是誰、什麼內容。others 是別的帳號留下的，要問怎麼處理；notes 只是告訴人；discard 是捨棄之前再問的那一句，說清楚會刪掉什麼。 */
+export function onThisComputer(l: Pick<Live, "others" | "others_ending" | "unkept" | "expiring" | "expired">): { others: string[]; notes: string[]; discard: string } {
+  const some = (list: (string | false)[]) => list.filter((s) => s !== false);
+  return {
+    discard: `捨棄另一個帳號的${some([l.others > 0 && ` ${l.others} 句`, l.others_ending > 0 && `結束面試 ${l.others_ending} 場`]).join("和")}？刪掉就救不回來。`,
+    others: some([l.others > 0 && `有另一個帳號還沒送出的 ${l.others} 句。`, l.others_ending > 0 && `有另一個帳號還沒送出的結束面試 ${l.others_ending} 場。`]),
+    notes: some([l.unkept && "這台電腦目前存不了未送出的字，請保持連線。", l.expiring > 0 && `${l.expiring} 句在 24 小時內滿 7 天，還沒送出就會刪掉。`, l.expired > 0 && `${l.expired} 句放了 7 天還沒送出，已經刪掉。`])
+  };
 }
 
 export const SPEAKER = { candidate: "應徵者", interviewer: "面試官", unknown: "不確定" } as const;

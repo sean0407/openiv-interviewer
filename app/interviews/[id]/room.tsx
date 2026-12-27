@@ -174,7 +174,7 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
   function controls() {
     // 只要 App 正在收這一場就要停得了，不管公司那邊是什麼狀態
     if (busy) return <>
-      <p className={css.now}><strong className={phase === "listening" ? css.on : undefined}>{PHASE[phase as keyof typeof PHASE]}</strong>{live.downloading && <span>第一次要下載語音資料，請稍等。</span>}{waiting && <span>{waiting}</span>}</p>
+      <p className={css.now}><strong className={phase === "listening" ? css.on : undefined}>{PHASE[phase as keyof typeof PHASE]}</strong>{live.downloading && <span>第一次要下載語音資料，請稍等。</span>}{waiting && <span>{waiting}</span>}{live.unkept && <span>這台電腦存不了字，請保持連線。</span>}</p>
       <div role="group" aria-label="現在誰在說話" className={css.who}>
         {NOW.map(([who, name, key]) => <button key={who} type="button" aria-pressed={live.speaking === who} onClick={() => send("live_speaking", { speaker: who })}>{name}<kbd aria-hidden="true">{key}</kbd></button>)}
       </div>

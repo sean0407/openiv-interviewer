@@ -157,8 +157,8 @@ export function deskCode(who: Staff, challenge: string, now = Date.now()): strin
   return `${body}.${sign("desk-code", body).toString("base64url")}`;
 }
 
-/** 用代碼換裝置憑證；資料庫只存雜湊。任何不對都丟 state。 */
-export async function deskToken(code: unknown, verifier: unknown): Promise<{ token: string; expires_at: Date }> {
+/** 用代碼換裝置憑證；資料庫只存雜湊。任何不對都丟 state。me、tenant 讓 App 知道留在電腦裡的字是誰的。 */
+export async function deskToken(code: unknown, verifier: unknown): Promise<{ token: string; expires_at: Date } & Staff> {
   const bad = () => new UserError("state");
   if (typeof code !== "string" || code.length > 1000 || typeof verifier !== "string" || !/^[\w.~-]{43,128}$/.test(verifier)) throw bad();
   const [body, given, more] = code.split(".");
@@ -170,15 +170,17 @@ export async function deskToken(code: unknown, verifier: unknown): Promise<{ tok
   // 憑證由代碼算出來，雜湊在資料庫是唯一的：同一個代碼再換一次會撞到，所以只能用一次，好幾台伺服器也一樣
   const token = sign("desk-token", `${body}\0${verifier}`).toString("base64url");
   try {
-    const [row] = await as({ me, tenant }, (q) => q("insert into iv.devices (tenant_id, account_id, token_hash) values ($1, $2, $3) returning expires_at", [tenant, me, createHash("sha256").update(token).digest("hex")]));
-    return { token, expires_at: row!.expires_at as Date };
+    const [row] = await as({ me, tenant }, (q) => q("insert into iv.devices (tenant_id, account_id, token_hash) values ($1, $2, $3) returning expires_at", [tenant, me, hashed(token)]));
+    return { token, expires_at: row!.expires_at as Date, me, tenant };
   } catch (e) {
-    // 用過了（23505），或這段時間裡被停用（42501）；資料庫連不上照原樣丟，App 才會說暫時不行
-    if (["23505", "42501"].includes((e as { code?: string }).code ?? "")) throw bad();
+    // 用過了，或這段時間裡被停用（資料列規則不准）；其他照原樣丟，App 才會說暫時不行
+    const { code: why, message } = e as { code?: string; message?: string };
+    if (why === "23505" || (why === "42501" && message?.includes("row-level security"))) throw bad();
     throw e;
   }
 }
 
+const hashed = (token: string) => createHash("sha256").update(token).digest("hex");
 const bearer = (authorization: string | null) => /^Bearer ([\w-]{43,200})$/i.exec(authorization ?? "")?.[1];
 /** 裝置憑證是誰的。作廢、過期、停用、停權都丟 signed_out。 */
 export async function deviceOwner(authorization: string | null): Promise<Staff> {
@@ -187,9 +189,14 @@ export async function deviceOwner(authorization: string | null): Promise<Staff> 
   if (!row) throw new UserError("signed_out");
   return { me: row.account_id as string, tenant: row.tenant_id as string };
 }
+/** 這張憑證的雜湊，放進 App 的網頁登入（core/token.ts 的 device）。先用 deviceOwner 確認有效。 */
+export const deviceMark = (authorization: string | null) => hashed(bearer(authorization)!);
+/** 同一場只能一台電腦收音，規則在 db/0010_recorder.sql。start：佔住這一場；不是就只看，佔住的那台順便延長。會丟：other_device、not_found、signed_out。 */
+export const hold = async (q: Query, interview: string, authorization: string | null, start: boolean) =>
+  void (await q("select iv.hold_interview($1, $2, $3)", [interview, bearer(authorization), start]));
 /** 登出這台電腦：只作廢帶來的這一張。已經無效的都丟 signed_out；同時叫兩次，只有一次成功。 */
 export async function revokeDevice(authorization: string | null): Promise<void> {
-  const who = await deviceOwner(authorization), hash = createHash("sha256").update(bearer(authorization)!).digest("hex");
+  const who = await deviceOwner(authorization), hash = deviceMark(authorization);
   const done = await as(who, (q) => q("update iv.devices set revoked_at = now() where token_hash = $1 and revoked_at is null and expires_at > now() returning id", [hash]));
   if (!done.length) throw new UserError("signed_out");
 }

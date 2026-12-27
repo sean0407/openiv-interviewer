@@ -21,6 +21,14 @@ export type Live = {
   lines: Said[];
   /** 通知裡作廢的句子；完整狀態裡是空的 */
   gone: string[];
+  /** 以下是整台電腦的，不分哪一場。別的帳號還沒送出的句數、「結束面試」場數 */
+  others: number;
+  others_ending: number;
+  /** 24 小時內會因為滿 7 天被刪的句數、已經因此刪掉的句數 */
+  expiring: number;
+  expired: number;
+  /** 這台電腦存不了未送出的字 */
+  unkept: boolean;
 };
 
 /** 套用一則通知，不改原本的物件。漏了一則回 null，要重新要完整狀態；舊的通知不理。 */

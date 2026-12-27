@@ -13,8 +13,10 @@ export async function reply(f: () => Promise<Response>): Promise<Response> {
   try {
     return await f();
   } catch (e) {
-    // 沒有權限和不存在說的一樣，才問不出有沒有這一場
-    const was = codeOf(e), code = was === "forbidden" ? "not_found" : was;
+    // 沒有權限和不存在說的一樣，才問不出有沒有這一場。App 收到 not_found 會刪掉字，所以只有明確丟出這兩個字才算；
+    // 資料庫自己的權限錯誤（42501，例如少了 grant）codeOf 也說是 forbidden，那是我們的錯，不是這一場不在了
+    const was = codeOf(e), denied = was === "forbidden" && (e as Error).message !== "forbidden", code = denied ? "unavailable" : was === "forbidden" ? "not_found" : was;
+    if (denied) console.error("[desk]", (e as { code?: unknown }).code);
     return say({ error: { code, message: messageOf(code) } }, STATUS[code] ?? 409);
   }
 }
@@ -40,11 +42,12 @@ export async function read(request: Request): Promise<Record<string, unknown>> {
 
 /** 每個路徑的變數不同；沒有變數時 Next 給的 params 是 undefined */
 type At<P> = { params: Promise<P> };
-type Asked = { q: Query; who: Staff; id: string; line: string; body: Record<string, unknown> };
+/** auth：這次帶來的裝置憑證，只用來問是哪一台 */
+type Asked = { q: Query; who: Staff; auth: string | null; id: string; line: string; body: Record<string, unknown> };
 /** 先核對憑證再讀內容；f 在一個交易裡執行，回傳要給 App 的內容。after 在交易外整理回覆。 */
 export const desk = <R extends object, P extends { id?: string; line?: string } = object>(f: (a: Asked) => Promise<R>, after: (r: R) => object = (r) => r) => (request: Request, at: At<P>) =>
   reply(async () => {
-    const who = await deviceOwner(request.headers.get("authorization"));
+    const auth = request.headers.get("authorization"), who = await deviceOwner(auth);
     const { id = "", line = "" }: { id?: string; line?: string } = (await at.params) ?? {}, body = request.method === "GET" ? {} : await read(request);
-    return say(after(await as(who, (q) => f({ q, who, id, line, body }))));
+    return say(after(await as(who, (q) => f({ q, who, auth, id, line, body }))));
   });

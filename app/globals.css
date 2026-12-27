@@ -59,8 +59,8 @@ textarea { height: auto; padding: var(--s3); resize: vertical; }
 input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: var(--main); }
 button, .button { font-family: inherit; font-size: var(--fs-base); font-weight: 500; line-height: 1.2; color: var(--ink); background: transparent; border: 1px solid var(--edge); border-radius: 999px; min-height: var(--control); padding: 0 var(--s4); display: inline-flex; align-items: center; justify-content: center; text-decoration: none; cursor: pointer; white-space: nowrap; }
 button.main, .button.main { background: var(--main); border-color: var(--main); color: var(--on-main); }
-button.quiet { border-color: transparent; justify-content: flex-start; padding: 0 var(--s2); width: 100%; border-radius: var(--radius); white-space: normal; text-align: left; }
-button:hover:not(.main, :disabled) { background: var(--soft); }
+button.quiet, .button.quiet { border-color: transparent; justify-content: flex-start; padding: 0 var(--s2); width: 100%; border-radius: var(--radius); white-space: normal; text-align: left; }
+button:hover:not(.main, :disabled), .button.quiet:hover { background: var(--soft); }
 button:disabled { opacity: .55; cursor: default; }
 [aria-busy="true"] button { opacity: .55; }
 .note { padding: var(--s2) var(--s3); border-left: 4px solid; border-radius: var(--radius); font-size: var(--fs-sm); }

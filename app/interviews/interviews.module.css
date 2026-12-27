@@ -6,6 +6,11 @@
 .code { font-size: 40px; line-height: 1.2; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: .04em; text-align: center; }
 .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
+.kept { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s4); padding: 6px var(--s3); font-size: var(--fs-sm); background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--warn); border-radius: var(--radius); }
+.kept ul { position: relative; }
+.kept ul, .kept > p { flex: 1 1 280px; min-width: 0; }
+.kept button { padding-inline: var(--s3); font-size: var(--fs-sm); }
+
 /* 逐字稿往下長，整頁一起捲；控制鈕貼在視窗底部。不用格線：格線裡的 sticky 只能在自己那一格移動 */
 .room, .talk { display: flex; flex-direction: column; gap: var(--s4); min-width: 0; }
 .room .talk { flex: 1; }
@@ -36,4 +41,4 @@
 .buttons > select { flex: 0 1 100px; width: auto; }
 .sure { flex: 1 0 100%; display: grid; gap: var(--s2); }
 .setup { display: grid; grid-template-columns: minmax(0, 1fr) 96px; gap: var(--s2); }
-@media (max-width: 520px) { .panel button { padding-inline: var(--s3); } }
+@media (max-width: 520px) { .panel button { padding-inline: var(--s3); } .kept button { padding-inline: var(--s2); } }

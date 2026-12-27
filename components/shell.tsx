@@ -5,7 +5,7 @@ import { context } from "../core/session.ts";
 import { TenantProvider, Theme } from "./form.tsx";
 
 export async function Shell({ children }: { children: ReactNode }) {
-  const { here, all, run } = await context();
+  const { here, all, run, inApp } = await context();
   // 負責職缺的人看得到告知頁，和資料庫規則一樣；管理員要自己參與某個職缺，或被指派了應徵者，才有應徵者可看
   const [on] = await run((q) => q("select iv.leads_any() as lead, exists (select 1 from iv.job_members where account_id = iv.me()) or exists (select 1 from iv.assignments where account_id = iv.me()) as meets"));
   return (
@@ -31,7 +31,8 @@ export async function Shell({ children }: { children: ReactNode }) {
                 </form>
               )}
               <Theme />
-              <form action={signOut}><button className="quiet">登出</button></form>
+              {/* App 攔下這個連結，走它自己的登出：還有字沒送出會先問 */}
+              {inApp ? <a href="tauri://localhost/sign-out" className="button quiet">登出</a> : <form action={signOut}><button className="quiet">登出</button></form>}
             </div>
           </details>
         </div>

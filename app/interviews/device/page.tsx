@@ -45,7 +45,15 @@ export default async function Device({ searchParams }: { searchParams: Promise<A
       </main>
     );
   }
-  const { all, here } = await signedIn();
+  const { all, here, device } = await signedIn();
+  // App 不能替別的 App 登入；動作（allow）自己也會擋
+  if (device) return (
+    <main className="login">
+      <h1>允許 App 登入</h1>
+      <p>請在瀏覽器操作。這一頁在 OpenSaid App 裡不能用。</p>
+      <a href="/" className="button">回到首頁</a>
+    </main>
+  );
   const others = all.filter((c) => c !== here);
   return (
     <main className="login">
@@ -55,7 +63,7 @@ export default async function Device({ searchParams }: { searchParams: Promise<A
         <ul className={`card ${css.facts}`}>
           <li><strong>帳號</strong><span>{here.email}</span></li>
           <li><strong>公司</strong><span>{here.tenant_name}</span></li>
-          <li><strong>允許之後</strong><span>顯示這組數字的那個 App，30 天內可以用你的身分看面試、收音和寫逐字稿。</span></li>
+          <li><strong>允許之後</strong><span>顯示這組數字的那個 App，30 天內可以用你的身分看和修改這家公司的職缺、應徵者與面試，也能收音、寫逐字稿。它不能管理成員、購買或退款、發布告知頁，也不能換公司。</span></li>
         </ul>
         <TenantProvider id={here.tenant_id}><Allow key={here.tenant_id}>{hidden}</Allow></TenantProvider>
         <p>不是這個帳號？<a href={login}>改用別的帳號登入</a></p>

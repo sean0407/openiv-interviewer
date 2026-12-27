@@ -4,6 +4,7 @@ import { Shell } from "../../components/shell.tsx";
 import { ENDED, interviews, ready } from "../../core/live.ts";
 import { context } from "../../core/session.ts";
 import { schedule } from "./actions.ts";
+import { Kept } from "./kept.tsx";
 import { STATUS, TONE } from "./words.ts";
 
 export default async function Interviews() {
@@ -14,6 +15,7 @@ export default async function Interviews() {
   return (
     <Shell>
       <h1>面試</h1>
+      <Kept />
       {people.length > 0 && (
         <Form action={schedule} className="card row">
           <label>應徵者

@@ -5,6 +5,7 @@ import { UserError } from "../../../core/errors.ts";
 import { page } from "../../../core/live.ts";
 import { context } from "../../../core/session.ts";
 import css from "../interviews.module.css";
+import { Kept } from "../kept.tsx";
 import { Room } from "./room.tsx";
 
 export default async function Interview({ params }: { params: Promise<{ id: string }> }) {
@@ -13,6 +14,7 @@ export default async function Interview({ params }: { params: Promise<{ id: stri
   const { lines, candidate, name, job, lead, ...i } = await run((q) => page(q, id)).catch((e) => { if (e instanceof UserError) notFound(); throw e; });
   return (
     <Shell>
+      <Kept />
       {/* 控制鈕要一直貼在視窗底部，所以整頁放在同一個區塊裡 */}
       <div className={css.room}>
         <Room key={i.id} interview={i} name={name} stored={lines}>

@@ -1,7 +1,7 @@
 "use server";
 // 面試頁會改資料的動作。權限由資料庫規則決定；桌面 App 走 app/api/desk/。
 import { redirect } from "next/navigation";
-import { act, type Result } from "../../core/act.ts";
+import { act, actInBrowser, type Result } from "../../core/act.ts";
 import { assigned, deskCode, plan, request, setSpeaker } from "../../core/live.ts";
 import { endInterview, startInterview } from "../../core/quota.ts";
 import { begin, signedIn } from "../../core/session.ts";
@@ -19,7 +19,7 @@ export const fixSpeaker = async (f: FormData): Promise<Result> => act("", f, (q)
 
 /** 本人按下「數字一樣，允許登入」。data 是回到 App 的連結；憑證要等 App 用自己的祕密來換才會建立。 */
 export const allow = async (f: FormData): Promise<Result<string>> =>
-  act("", f, async (_, who) => {
+  actInBrowser("", f, async (_, who) => {
     const r = request(f.get("challenge"), f.get("state"));
     if (!r) return { ok: false, message: "這個登入連結不完整。請回到 OpenSaid App 重新按「登入」。" };
     return { ok: true, data: `opensaid://login?code=${deskCode(who, r.challenge)}&state=${r.state}` };
@@ -28,6 +28,6 @@ export const allow = async (f: FormData): Promise<Result<string>> =>
 export async function choose(f: FormData) {
   const s = await signedIn(), r = request(f.get("challenge"), f.get("state")), to = s.all.find((c) => c.tenant_id === f.get("tenant"));
   if (!r) redirect("/");
-  if (to) await begin({ me: s.me, tenant: to.tenant_id }, s.exp);
+  if (to) await begin({ me: s.me, tenant: to.tenant_id, device: s.device }, s.exp);
   redirect(`/interviews/device?challenge=${r.challenge}&state=${r.state}`);
 }
