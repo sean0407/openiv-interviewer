@@ -58,7 +58,7 @@ function Machine({ x, why }: { x: Sheet; why: string | null }) {
             if (a.moved) return <Line key={s.id} name={name} score="引用已變動" reason="AI 引用的句子後來改成不是應徵者說的，所以這個分數不再顯示。" />;
             return (
               <Line key={s.id} name={name} score={points(a.score)} reason={a.reason || (a.score === null ? "AI 沒有給出能用的依據，所以沒有分數。" : undefined)}>
-                {a.quotes.map((y) => <blockquote key={y.line_id} className={css.quote}><span>應徵者說：</span>{y.text}</blockquote>)}
+                {a.quotes.map((y, n) => <blockquote key={n} className={css.quote}><span>應徵者說：</span>{y.text}</blockquote>)}
               </Line>
             );
           })}
