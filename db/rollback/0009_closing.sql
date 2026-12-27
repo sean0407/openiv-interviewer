@@ -1,6 +1,7 @@
 -- 回復 db/0009_closing.sql，在單一交易裡執行。不會自動套用。
--- 先換回沒有結案功能的網站版本，並停掉每天的排程。已經結案、停用、刪除的不會變回來；只少了停用的時間，網站又可以直接改狀態。
--- 最後把 public.migrations 裡 0009_closing.sql 那一列拿掉。iv_job 這個身分還有登入帳號掛著時會刪不掉，先移除那個帳號。
+-- 先換回沒有結案功能的網站版本，並停掉每天的排程。已經結案、停用、刪除的不會變回來；停用的時間會不見，網站又可以直接改狀態。
+-- 注意：回復後，面試官又看得到「已停用」的人的履歷、逐字稿與分數。有已停用的人時，先由負責人刪除，或確認可以接受再執行。
+-- 最後把 public.migrations 裡 0009_closing.sql 那一列拿掉。iv_job 這個身分會留著，已經沒有任何權限；確定不再用、也沒有別的資料庫用到時，再自己執行 drop role iv_job（登入帳號會直接失去這個身分）。
 set local role iv_owner;
 drop policy see on iv.candidates;
 create policy see on iv.candidates for select to iv_app using (tenant_id = iv.tenant() and (iv.leads(job_id) or iv.assigned(id)));
@@ -30,6 +31,13 @@ begin
   if exists (select 1 from iv.quota_ledger where interview_id = new.id) then raise exception 'interview_used'; end if;
   return null;
 end $$;
+create or replace function iv.check_interview() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  if iv.from_site() and not iv.leads_candidate(new.candidate_id) then raise exception 'forbidden'; end if;
+  if not exists (select 1 from iv.candidates c join iv.standards s on s.tenant_id = c.tenant_id and s.job_id = c.job_id
+      where c.tenant_id = new.tenant_id and c.id = new.candidate_id and s.id = new.standard_id and s.status = 'final') then raise exception 'bad_standard'; end if;
+  return new;
+end $$;
 drop index iv.audit_deleted_interviews;
 drop trigger note_keep on iv.consents;
 drop function iv.note_keep(), iv.close_candidates(uuid[], uuid[]), iv.note_export(uuid, text), iv.delete_candidate(uuid, text), iv.closing_run(integer), iv.closing_counts(),
@@ -37,4 +45,3 @@ drop function iv.note_keep(), iv.close_candidates(uuid[], uuid[]), iv.note_expor
 alter table iv.closings drop column disabled_at;
 revoke usage on schema iv from iv_job;
 reset role;
-drop role iv_job;

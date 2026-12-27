@@ -37,7 +37,7 @@ begin
     if not found or not iv.leads_candidate(v_id) then raise exception 'not_found'; end if;
     -- 重送或別人先結案了：不重算 30 天
     if v_status <> 'active' then continue; end if;
-    if exists (select 1 from iv.interviews where candidate_id = v_id and status = 'live' and id <> all (coalesce(p_live, '{}'))) then raise exception 'changed'; end if;
+    if exists (select 1 from iv.interviews where candidate_id = v_id and status = 'live' and id <> all (coalesce(array_remove(p_live, null), '{}'))) then raise exception 'changed'; end if;
     -- 結束時間由 stamp_end 給。一句都沒有的不會扣場，佔用的那一場放回來
     update iv.interviews set status = 'ended' where candidate_id = v_id and status <> 'ended';
     update iv.candidates set status = 'closed' where id = v_id;
@@ -49,13 +49,13 @@ begin
   return v_count;
 end $$;
 
--- ---- 匯出：先叫這個，再在同一個交易裡讀。共用鎖擋住刪除與修改，讀到的是同一刻的內容；稽核只記誰、何時、哪一種 ----
+-- ---- 匯出：先叫這個，再在同一個交易裡讀。鎖住應徵者，逐字稿、分數、AI 分數、決定、結案與刪除都要等；草稿交分與回覆要求不鎖應徵者，讀的人要用一次查詢讀完；稽核只記誰、何時、哪一種 ----
 create function iv.note_export(p_candidate uuid, p_kind text) returns timestamptz language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare v_status text; v_at timestamptz;
 begin
   if p_kind is null or p_kind not in ('copy', 'company') then raise exception 'refused'; end if;
   if not iv.leads_candidate(p_candidate) then raise exception 'not_found'; end if;
-  select status into v_status from iv.candidates where id = p_candidate for share;
+  select status into v_status from iv.candidates where id = p_candidate for no key update;
   if not found or not iv.leads_candidate(p_candidate) then raise exception 'not_found'; end if;
   -- 停用後公司不能再利用；應徵者本人還是可以要一份副本
   if v_status = 'disabled' and p_kind = 'company' then raise exception 'candidate_disabled'; end if;
@@ -75,6 +75,19 @@ begin
   if c.status = 'active' then raise exception 'close_first'; end if;
   if btrim(p_name) is distinct from btrim(c.name) then raise exception 'bad_confirm'; end if;
   delete from iv.candidates where id = p_candidate;
+end $$;
+
+-- ---- 結案後不能再排面試。先鎖應徵者，才不會和結案擦身而過，在已結案的人身上留下一場 ----
+create or replace function iv.check_interview() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  if iv.from_site() and not iv.leads_candidate(new.candidate_id) then raise exception 'forbidden'; end if;
+  if tg_op = 'INSERT' then
+    perform 1 from iv.candidates where id = new.candidate_id and tenant_id = new.tenant_id for share;
+    if exists (select 1 from iv.candidates where id = new.candidate_id and tenant_id = new.tenant_id and status <> 'active') then raise exception 'candidate_closed'; end if;
+  end if;
+  if not exists (select 1 from iv.candidates c join iv.standards s on s.tenant_id = c.tenant_id and s.job_id = c.job_id
+      where c.tenant_id = new.tenant_id and c.id = new.candidate_id and s.id = new.standard_id and s.status = 'final') then raise exception 'bad_standard'; end if;
+  return new;
 end $$;
 
 -- 刪掉的面試，id 一律不能再用：帳本只有扣過場的，手動與沒扣場的要看稽核
@@ -101,7 +114,7 @@ begin
     if exists (select 1 from iv.closings k join iv.candidates c on c.id = k.candidate_id
         where c.id = v_id and c.status = 'closed' and iv.closing_due(k.closed_at, v_now) and iv.keep_time(c.id) is null) then
       update iv.candidates set status = 'disabled' where id = v_id;
-      update iv.closings set disabled_at = clock_timestamp(), reminded_at = clock_timestamp() where candidate_id = v_id;
+      update iv.closings set disabled_at = clock_timestamp(), reminded_at = coalesce(reminded_at, clock_timestamp()) where candidate_id = v_id;
       disabled := disabled + 1;
     end if;
   end loop;
@@ -149,7 +162,8 @@ create policy see on iv.ai_scores for select to iv_app
 
 -- ---- 既有資料：已結案、停用卻沒有紀錄的補一筆，30 天從套用這一刻起算 ----
 insert into iv.closings (tenant_id, job_id, candidate_id, keep_at, disabled_at)
-  select tenant_id, job_id, id, iv.keep_time(id), case status when 'disabled' then now() end from iv.candidates where status <> 'active' on conflict (candidate_id) do nothing;
+  select tenant_id, job_id, id, iv.keep_time(id), case status when 'disabled' then now() end from iv.candidates where status <> 'active'
+  on conflict (candidate_id) do update set keep_at = excluded.keep_at, disabled_at = excluded.disabled_at;
 
 -- ---- 權限：只留函式這一條路 ----
 drop policy remove on iv.candidates;
