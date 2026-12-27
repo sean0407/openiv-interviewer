@@ -3,10 +3,12 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNod
 import { flushSync } from "react-dom";
 import { AskNote, useAsk } from "../../../components/ask.tsx";
 import { Tenant } from "../../../components/form.tsx";
+import { messageOf } from "../../../core/errors.ts";
 import type { Board, Problem, Skill } from "../../../core/standards.ts";
 import { nextStandard, saveStandard, settleStandard } from "../actions.ts";
 import { SkillList } from "./skill-list.tsx";
 import css from "./standard.module.css";
+import { useUnsaved } from "./unsaved.ts";
 
 type Said = { ok?: string; error?: string };
 type Send = (action: typeof saveStandard, rev: string, skills?: Skill[]) => Promise<{ said: Said; board?: Board; problems: Problem[] }>;
@@ -73,6 +75,12 @@ const plain = (items: Item[]): Skill[] => items.map(({ name, description, questi
 const items = (skills: Skill[], from = 0): Item[] => skills.map((s, i) => ({ ...s, key: from + i, open: true }));
 /** 刪掉的東西原本在哪裡：key 是哪一項能力的題目，null 是整項能力 */
 type Undo = { key: number | null; at: number; say: string; back: () => void };
+/** AI 填入之後留著另一份，兩份可以來回換。ai：畫面上是 AI 那份；other 是沒在畫面上的，原本是空的就沒有 */
+type Filled = { ai: boolean; outdated: boolean; other: Item[] | null };
+/** 貼到哪裡都看得懂的純文字 */
+const words = (skills: Skill[]) => skills.map((s, i) => [
+  `能力 ${i + 1}：${s.name.trim()}`, `說明：${s.description.trim()}`, ...s.questions.map((x, k) => `題目 ${k + 1}：${x.trim()}`), ...s.levels.map((x, k) => `${k + 1} 分：${x.trim()}`)
+].join("\n")).join("\n\n");
 const spot = (key: number, part: Problem["part"], index: number | null) => `skill-${key}-${part}-${index ?? 0}`;
 
 function Editor({ job, board, setBoard, send, once, turn, said, say, hasAi }: {
@@ -82,17 +90,13 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, hasAi }: {
   const [list, setList] = useState(() => items(board.versions[0]?.skills ?? []));
   const [saved, setSaved] = useState(() => JSON.stringify(plain(list)));
   const [problems, setProblems] = useState<Problem[]>([]), [undo, setUndo] = useState<Undo | null>(null);
-  const [filled, setFilled] = useState<{ outdated: boolean; back: Item[] | null } | null>(null);
+  const [filled, setFilled] = useState<Filled | null>(null);
+  const [copied, setCopied] = useState<"yes" | "no" | null>(null);
   const [settling, setSettling] = useState(false), [moved, setMoved] = useState("");
   const keys = useRef(list.length), skills = plain(list), text = JSON.stringify(skills), dirty = text !== saved;
   const latest = useRef(text);
   useLayoutEffect(() => { latest.current = text; });
-  useEffect(() => {
-    if (!dirty) return;
-    const stay = (e: BeforeUnloadEvent) => e.preventDefault();
-    addEventListener("beforeunload", stay);
-    return () => removeEventListener("beforeunload", stay);
-  }, [dirty]);
+  useUnsaved(dirty);
 
   // 按鈕列只在看得到編輯區時才固定在畫面底部，才不會蓋住前面的說明
   const work = useRef<HTMLDivElement>(null), [stuck, setStuck] = useState(false);
@@ -105,17 +109,22 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, hasAi }: {
   const ask = useAsk<{ skills: Skill[]; outdated: boolean }>("/jobs/ask", {
     value: skills,
     fill: (d) => {
-      setFilled({ outdated: d.outdated, back: list.length ? list : null });
+      setFilled({ ai: true, outdated: d.outdated, other: list.length ? list : null });
       setList(items(d.skills, keys.current));
       keys.current += d.skills.length;
       setProblems([]); setUndo(null); say({});
     }
   });
+  // 按過的按鈕會跟著說明一起消失，下一次畫好後把焦點接到相關的按鈕，才不會掉回頁首
+  const next = useRef<string[]>([]);
+  useLayoutEffect(() => { focus(...next.current.splice(0)); });
+  const then = (work: () => void, ...ids: string[]) => () => { next.current = ids; work(); };
+  const note = { ...ask, take: then(ask.take, "swap", "store"), keep: then(ask.keep, "store", "ask-ai"), cancel: then(ask.cancel, "ask-ai") };
   const askAi = () => {
     if (ask.busy || settling) return;
     const some = skills.some((s) => [s.name, s.description, ...s.questions, ...s.levels].some((x) => x.trim()));
     if (some && !confirm("AI 寫好後會換掉畫面上現在的內容；等待時你又改過的話，會先問你要用哪一份。確定要請 AI 寫嗎？")) return;
-    setFilled(null); say({});
+    say({});
     void ask.go({ job });
   };
 
@@ -166,6 +175,8 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, hasAi }: {
       setUndo({ key: s.key, at: k, say: `已刪除題目 ${k + 1}。`, back });
     }, "undo");
   };
+  /** 兩份對調；焦點留在同一顆按鈕上 */
+  const swap = (f: Filled) => reshape(() => { setList(f.other!); setFilled({ ...f, ai: !f.ai, other: list }); }, "swap");
   const undone = (key: number | null, at: number) => undo?.key === key && undo.at === at &&
     <div className="note ok asking"><p>{undo.say}</p><button type="button" id="undo" onClick={undo.back}>復原</button></div>;
 
@@ -173,6 +184,7 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, hasAi }: {
   const store = async () => {
     const r = await send(saveStandard, board.rev, skills);
     say(r.said);
+    setCopied(null);
     setProblems(r.problems);
     if (!r.board) return null;
     setBoard(r.board); setSaved(text); setFilled(null); setUndo(null);
@@ -185,7 +197,7 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, hasAi }: {
     try {
       const now = dirty ? await store() : board;
       if (!now) return;
-      const odd = now.warnings.length ? `目前有 ${now.warnings.length} 處提到和工作無關的個人事項，建議先改。\n` : "";
+      const odd = now.warnings.length ? `目前有 ${now.warnings.length} 處提到和工作無關的個人事項，建議先改。\n` : "沒有自動提醒不代表沒問題，請確認已經有人看過每一題。\n";
       // 沒填完的一定定不了，不用先問，直接讓伺服器指出是哪一格
       if (!left && !confirm(`${odd}定案後這一版就不能再改，要調整得開新版本。確定要定案嗎？`)) return;
       if (latest.current !== text) return say({ error: "剛才內容又有變動，還沒有定案。請看過後再按一次定案。" });
@@ -202,7 +214,7 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, hasAi }: {
   // ---- 標示 ----
   const wrong = (i: number, part: Problem["part"], index: number | null) => problems.filter((p) => p.skill === i && p.part === part && (p.index ?? 0) === (index ?? 0));
   /** 提醒是針對存進去的那段文字：改掉就不再顯示，搬到別的位置也跟著走 */
-  const odd = (part: Problem["part"], value: string) => board.warnings.find((w) => w.part === part && w.text === value);
+  const odd = (part: Problem["part"], value: string) => board.warnings.find((w) => w.part === part && w.text.trim() === value.trim());
   const marked = list.flatMap((s, i) => {
     const here = (part: Problem["part"], index: number | null, value: string) => (wrong(i, part, index).length || odd(part, value) ? [{ key: s.key, id: spot(s.key, part, index) }] : []);
     return [...here("name", null, s.name), ...here("description", null, s.description), ...s.questions.flatMap((x, k) => here("question", k, x)), ...s.levels.flatMap((x, k) => here("level", k, x))];
@@ -233,20 +245,26 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, hasAi }: {
   };
   // 改過之後，「已儲存」就不再是真的
   const status: Said = said.error ? said : dirty ? {} : said.ok && board.warnings.length ? { ok: `${said.ok}有 ${board.warnings.length} 處提到和工作無關的個人事項，請看標示的地方。` } : said;
+  /** 存的時候已經被別人改過：要重新整理才能再改，先讓人把自己寫的帶走 */
+  const lost = status.error === messageOf("changed");
+  const copy = () => navigator.clipboard.writeText(words(skills)).then(() => setCopied("yes"), () => setCopied("no"));
   const foldAll = (open: boolean) => setList((l) => l.map((s) => ({ ...s, open })));
+
+  const shown = ask.busy || ask.ready ? null : filled; // 正在等或正在選的時候，先只講那一件事
 
   return (
     <div className="stack">
       <ol className={css.steps}>
         <li>{hasAi ? "先有草稿：請 AI 依照上面已儲存的內容寫，或自己新增能力。" : "先有草稿：目前沒有 AI 可用，請按「新增能力」自己填寫。"}</li>
         <li>逐項看過、改成你們要的樣子。需要 4 到 6 項能力，每項 1 到 5 題。</li>
-        <li>儲存後定案。定案之後，每位面試官都用同一份題目與標準。</li>
+        <li>儲存後，明顯問到私事的地方會有提醒。提醒只抓得到一部分，沒有提醒不代表沒問題，定案前請人看過。</li>
+        <li>按「定案」。之後每位面試官都用同一份題目與標準。</li>
       </ol>
       <div ref={work} className="stack">
       {/* 用 aria-disabled：真的停用的話，鍵盤焦點會掉回頁首 */}
       {hasAi && (
         <div className={css.ai}>
-          <button type="button" className={list.length ? "" : "main"} aria-disabled={ask.busy || settling} onClick={askAi}>用 AI 產生草稿</button>
+          <button type="button" id="ask-ai" className={list.length ? "" : "main"} aria-disabled={ask.busy || settling} onClick={askAi}>用 AI 產生草稿</button>
           <p>AI 寫的只是草稿，可能有錯。要不要採用、怎麼評分、要不要錄取，都由你們決定。</p>
         </div>
       )}
@@ -293,19 +311,23 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, hasAi }: {
       <p className={css.quiet} aria-live="polite">{moved}</p>
       {(list.length > 0 || dirty || ask.busy || ask.result?.error || status.error || status.ok) && (
         <div className={`${css.bar} ${stuck ? css.stuck : ""}`}>
-          <AskNote ask={ask} />
-          {filled && (
-            <div className="note ok asking">
-              <p role="status">AI 草稿已填入，還沒有儲存，請逐項看過。{filled.outdated && "這份是照修改前的職缺內容寫的，請確認還適不適用。"}</p>
-              {filled.back && <button type="button" onClick={() => reshape(() => { setList(filled.back!); setFilled(null); })}>換回原來的</button>}
-            </div>
-          )}
-          <Note said={ask.ready && !status.error ? {} : status}>{marked.length > 0 && <button type="button" onClick={goTo}>前往標示處</button>}</Note>
+          <AskNote ask={note} />
+          {/* 一直在頁面上，只換裡面的字：讀螢幕軟體只唸本來就在的 role=status 裡新出現的字 */}
+          <div className={shown ? "note ok asking" : css.quiet}>
+            <p role="status">{shown && (shown.ai ? `AI 草稿已填入，還沒有儲存，請逐項看過。${shown.outdated ? "這份是照修改前的職缺內容寫的，請確認還適不適用。" : ""}` : "已換回原來的內容。AI 的版本留到你儲存為止。")}</p>
+            {shown?.other && <button type="button" id="swap" onClick={() => swap(shown)}>{shown.ai ? "換回原來的" : "換回 AI 的版本"}</button>}
+          </div>
+          <Note said={ask.ready && !status.error ? {} : status}>
+            {lost && <button type="button" onClick={copy}>複製我寫的全部內容</button>}
+            {!lost && marked.length > 0 && <button type="button" onClick={goTo}>前往標示處</button>}
+          </Note>
+          <p role="status" className={lost && copied === "yes" ? css.hint : css.quiet}>{lost && copied === "yes" && "已複製，可以先貼到別的地方，再重新整理。"}</p>
+          {lost && copied === "no" && <label>我寫的全部內容<textarea readOnly rows={3} autoFocus value={words(skills)} onFocus={(e) => e.target.select()} /></label>}
           {(list.length > 0 || dirty) && (
-            <div className={css.end}>
+            <div className={`${css.end} ${ask.ready ? css.brief : ""}`}>
               <p>{dirty ? "有修改還沒儲存" : "都已儲存"}{list.length > 0 && `；${left || "都填好了，可以定案"}`}</p>
               <div>
-                <button type="button" onClick={() => once(async () => void (await store()))}>儲存草稿</button>
+                <button type="button" id="store" onClick={() => once(async () => void (await store()))}>儲存草稿</button>
                 <button type="button" className="main" onClick={settle}>定案</button>
               </div>
             </div>

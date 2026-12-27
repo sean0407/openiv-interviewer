@@ -42,6 +42,8 @@ html:has(.stuck) { scroll-padding-bottom: 260px; }
 @media (max-width: 720px) {
   .end > div { flex: 1 0 100%; }
   .end > div button { flex: 1; }
+  /* 要選哪一份的時候已經有兩顆按鈕，少一行字，才不會蓋住太多欄位 */
+  .brief p { display: none; }
 }
 .quiet { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .quiet:empty { display: none; }

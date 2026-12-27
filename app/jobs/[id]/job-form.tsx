@@ -3,13 +3,18 @@ import { useState } from "react";
 import { Form } from "../../../components/form.tsx";
 import type { Job } from "../../../core/hiring.ts";
 import { editJob } from "../actions.ts";
+import { useUnsaved } from "./unsaved.ts";
 
 /** 版本號和正在編輯的字放在一起，只在自己存好後更新：重新整理帶來別人的新版本時，字不會被清掉，也不會蓋掉別人的修改。 */
 export function JobForm({ job }: { job: Pick<Job, "id" | "title" | "description" | "version"> }) {
-  const [now, set] = useState(job);
+  const [now, set] = useState(job), [saved, setSaved] = useState(job);
+  useUnsaved(now.title !== saved.title || now.description !== saved.description);
   const save = async (f: FormData) => {
     const r = await editJob(f);
-    if (r.data) set((n) => ({ ...n, version: r.data!.version }));
+    if (r.data) {
+      set((n) => ({ ...n, version: r.data!.version }));
+      setSaved(now); // 送出的那一份；等待時又打的字還算沒存
+    }
     return r;
   };
   return (
