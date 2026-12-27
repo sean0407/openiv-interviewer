@@ -25,6 +25,8 @@ impl fmt::Debug for Http { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result 
 impl fmt::Debug for Token { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "Token(expires {})", self.expires_at) } }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
+/// 登入時只說是哪一種系統，不說電腦名稱、版本或網路位址
+fn system() -> &'static str { match std::env::consts::OS { "macos" => "mac", "windows" => "windows", _ => "unknown" } }
 fn is_id(s: &str) -> bool { s.len() == 36 && uuid::Uuid::try_parse(s).is_ok() }
 
 impl Http {
@@ -38,7 +40,7 @@ impl Http {
 
     /// 用登入連結的代碼換憑證。會等
     pub fn token(&self, code: &str, verifier: &str) -> Result<Token, Refused> {
-        let got = self.call("POST", "token", Some(json!({ "code": code, "verifier": verifier })), None)?;
+        let got = self.call("POST", "token", Some(json!({ "code": code, "verifier": verifier, "system": system() })), None)?;
         serde_json::from_value(got.1).map_err(|_| Refused::Offline)
     }
     /// 給視窗用的 cookie（整段 Set-Cookie）。會等
@@ -94,6 +96,8 @@ impl Http {
         match (res.status().as_u16(), v) {
             (204, _) if method == "DELETE" => Ok((res.headers().clone(), Value::Null)),
             (200..300, Some(v)) => Ok((res.headers().clone(), v)),
+            // 這台被人登出了，不是過期。只有面試那邊要分；進網站與登出都一樣是沒登入
+            (401, Some(v)) if path.starts_with("interviews/") && v["error"]["revoked"] == true => Err(Refused::Code("revoked".into())),
             // 太多次（429）等一下就好，也算暫時的
             (n @ 400..500, Some(v)) if n != 429 => Err(match v["error"]["code"].as_str() { Some("signed_out") => Refused::SignedOut, Some(c) => Refused::Code(c.into()), None => Refused::Offline }),
             _ => Err(Refused::Offline),

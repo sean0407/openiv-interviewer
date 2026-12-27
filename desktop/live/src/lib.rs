@@ -5,6 +5,10 @@ pub mod http;
 pub mod keep;
 pub mod login;
 pub mod terms;
+#[cfg(test)]
+extern crate self as opensaid_live;
+#[cfg(test)]
+mod races;
 
 use std::time::SystemTime;
 
