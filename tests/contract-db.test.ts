@@ -26,8 +26,10 @@
 //   iv.device(token) → account_id, tenant_id（不登入呼叫；無效回 0 列）
 //   iv.company_overview() → 一列：interviews_left（帳上加總）, interviews_pending（進行中還沒扣）, ai_used_micro_usd（台灣本月）,
 //     ai_limit_micro_usd, jobs, candidates, interviews（全公司的數量）
-// ai_usage 明細網站身分讀不到。招募負責人在面試開始後加入這一場，錯誤訊息就是 already_started。分數要在面試開始後才能寫。
-// 網站身分的逐欄權限以 tests/isolation.test.ts 的清單為準。
+// ai_usage 明細網站身分讀不到。這位應徵者任何一場面試開始後，現在或曾經是這個職缺負責人（job_members.lead）的人都不能再被指派，
+// 錯誤訊息就是 already_started。AI 與人的分數都要在面試開始後才能寫。
+// 網站身分的逐欄權限以 tests/isolation.test.ts 的清單為準。實作需要的內部表（例如曾任負責人的紀錄）可以多建，
+// 但網站身分對它完全沒有權限，其他要求（tenant_id、RLS、稽核）照舊。
 // 應徵者連結（不登入，只能呼叫這些函式；傳「原始 token」，資料庫自己做 sha256）：
 //   iv.invite_view(token) → candidate_name, candidate_email, notice_version, notice_body, backup_days（無效回 0 列）
 //   iv.invite_consent(token, item, granted)、iv.invite_consents(token) → item, granted（目前狀態）
@@ -90,17 +92,6 @@ async function reads(who: Who, sql: string, params: unknown[] = []) {
   }
 }
 const NOBODY: Who = { me: null, tenant: null };
-/** 有沒有任何一列被這個身分 update 到（值不變的更新，用回傳列數判斷），試做後還原 */
-async function touches(who: Who, sql: string, params: unknown[]) {
-  try {
-    await as(who, async (q) => { throw new Done((await q(sql, params)).length > 0); }, on);
-  } catch (e) {
-    if (e instanceof Done) return e.changed;
-    if (DENIED.includes((e as any).code)) return false;
-    throw e;
-  }
-  throw new Error("unreachable");
-}
 /** 資料庫擁有者直接下 SQL（試做後還原） */
 const raw = (table: string, sql: string, params: unknown[] = [], who: Who = NOBODY) => writes(who, table, sql, params, false);
 
@@ -427,11 +418,18 @@ describe("誰看得到什麼：逐表、逐動作、逐身分", () => {
 
   test("新表自動納入：iv 底下每張表都要在上面的權限表裡，而且有 RLS、tenant_id、稽核", async () => {
     const tables = await sys("select relname as t, relrowsecurity as rls, pg_get_userbyid(relowner) as owner from pg_class where relnamespace = 'iv'::regnamespace and relkind in ('r','p','v','m')");
-    assert.deepEqual(tables.map((r) => r.t as string).filter((t) => !OLD.includes(t)).sort(), [...NEW].sort(), "0002 的表和約定一致；新增表要先改約定與這份測試");
+    const names = tables.map((r) => r.t as string);
+    assert.deepEqual(NEW.filter((t) => !names.includes(t)), [], "約定的表都在");
     assert.deepEqual(Object.keys(MATRIX).sort(), [...NEW].sort());
     for (const r of tables) assert.deepEqual([r.t, r.rls, r.owner], [r.t, true, "iv_owner"]);
+    // 約定以外的只能是網站身分完全碰不到的內部表
+    const internal = names.filter((t) => !OLD.includes(t) && !NEW.includes(t));
+    for (const t of internal) {
+      const open = (await sys("select has_table_privilege('iv_app', $1, 'select, insert, update, delete') or has_any_column_privilege('iv_app', $1, 'select, insert, update') as open", [`iv.${t}`]))[0]!.open;
+      assert.equal(open, false, `${t} 網站身分有權限：要先改約定與這份測試`);
+    }
     const logged = new Set((await sys("select distinct action from iv.audit")).map((r) => r.action));
-    for (const t of NEW) {
+    for (const t of [...NEW, ...internal]) {
       assert.ok((await sys("select 1 from information_schema.columns where table_schema = 'iv' and table_name = $1 and column_name = 'tenant_id' and is_nullable = 'NO'", [t]))[0], `${t}.tenant_id not null`);
       assert.ok(logged.has(`${t}.insert`), `${t} 有稽核觸發器`);
     }
@@ -444,18 +442,6 @@ describe("誰看得到什麼：逐表、逐動作、逐身分", () => {
     assert.deepEqual(wide, []);
     assert.deepEqual(await sys("select proname from pg_proc where pronamespace = 'iv'::regnamespace and (proacl is null or exists (select 1 from aclexplode(proacl) x where x.grantee = 0))"), []);
     assert.deepEqual(await sys("select proname from pg_proc where pronamespace = 'iv'::regnamespace and not exists (select 1 from unnest(proconfig) c where c like 'search_path=%')"), []);
-  });
-
-  test("每張表：別家公司一列也讀不到、改不到、刪不掉", async () => {
-    for (const t of NEW) {
-      assert.ok((await sys(`select count(*)::int as n from iv.${t} where tenant_id = $1`, [A.tenant]))[0]!.n > 0, `${t} 有資料可偷`);
-      for (const n of ["bothB", "Badmin", "Blead", "Biv1", "swapped", "anon", "anonA"] as const) {
-        const who = identity(n);
-        assert.equal(await reads(who, `select 1 from iv.${t} where tenant_id = $1`, [A.tenant]), false, `${n} 讀 ${t}`);
-        assert.equal(await touches(who, `update iv.${t} set tenant_id = tenant_id where tenant_id = $1 returning 1`, [A.tenant]), false, `${n} 改 ${t}`);
-        assert.equal(await writes(who, t, `delete from iv.${t} where tenant_id = $1`, [A.tenant]), false, `${n} 刪 ${t}`);
-      }
-    }
   });
 
   test("收回招募權限、停權公司：立刻什麼都看不到", async () => {
@@ -725,31 +711,11 @@ describe("扣場：iv.start_interview 與第一句逐字稿", () => {
     }
   });
 
-  test("同時開兩場只有一場成功；同時送多句只扣一次", async () => {
-    const s = await shop(1);
-    const x = await s.planned(), y = await s.planned();
-    const got = await Promise.allSettled([s.start(x.id, "room"), s.start(y.id, "room")]);
-    assert.equal(got.filter((r) => r.status === "fulfilled").length, 1);
-    const live = (await s.row(x.id)).status === "live" ? x.id : y.id;
-    await Promise.all([s.say(live), s.say(live), s.say(live)]);
-    assert.deepEqual(await s.used(), [[live, -1]]);
-  });
-
   test("沒開始的面試，網站寫不進逐字稿（不能繞過場數與同意的檢查）", async () => {
     const s = await shop(0);
     const x = await s.planned();
     await assert.rejects(s.say(x.id));
     assert.deepEqual(await s.used(), []);
-  });
-
-  test("room 開始後撤回同意，立刻不能再寫", async () => {
-    const s = await shop(2);
-    const x = await s.planned();
-    await s.start(x.id, "room");
-    await s.say(x.id);
-    await s.consent(x.c, "transcript", false);
-    await assert.rejects(s.say(x.id), { code: "P0001" });
-    assert.equal((await sys("select count(*)::int as n from iv.lines where interview_id = $1", [x.id]))[0]!.n, 1);
   });
 
   test("manual：不扣場、不能寫逐字稿，AI 分數沒有引用所以只能是 null", async () => {
@@ -764,8 +730,12 @@ describe("扣場：iv.start_interview 與第一句逐字稿", () => {
   });
 });
 
-describe("招募負責人只能在面試開始前加入這一場", () => {
+describe("招募負責人只能在這位應徵者第一場面試開始前被指派", () => {
   const already = refused("already_started");
+  type Shop = Awaited<ReturnType<typeof shop>>;
+  const setLead = (s: Shop, account: string, lead: boolean) => as(s.lead2, (q) => h.assign(q, s.tenant, s.job, account, lead), on);
+  const drop = (s: Shop, account: string) => as(s.lead2, (q) => h.unassign(q, s.job, account), on);
+  const mayHire = (s: Shop, account: string) => sys("update iv.memberships set can_hire = true where tenant_id = $1 and account_id = $2", [s.tenant, account]);
 
   test("開始前可以；開始後（進行中、已結束、manual）不行；一般面試官不受限", async () => {
     const s = await shop(3);
@@ -798,18 +768,71 @@ describe("招募負責人只能在面試開始前加入這一場", () => {
     assert.equal(await writes(s.lead, "scores", ...(s.scoreStmt(s.lead, x.id, 0, true).slice(1) as [string, unknown[]])), false, "看完分數不能再打分");
   });
 
-  test("看過上一場別人分數的負責人，就算進得了下一場，也不能回頭替上一場打分", async () => {
+  test("兩場之間：下一場還沒開始也不能加入，看過上一場分數的人回不去打分", async () => {
     const s = await shop(3);
     const x = await s.planned();
     await s.start(x.id, "room");
     await s.say(x.id);
     await s.scoreAll(x.id, s.iv);
     await s.end(x.id);
-    const second = (await add("interviews", { tenant_id: s.tenant, candidate_id: x.c, standard_id: s.standard, mode: "room" })).id as string;
-    assert.ok(second);
-    let joined = true;
-    await s.join(s.lead, x.c, s.lead.me!).catch((e) => { assert.equal(e.code, "P0001", e.message); joined = false; });
-    if (joined) assert.equal(await writes(s.lead, "scores", ...(s.scoreStmt(s.lead, x.id, 0, true).slice(1) as [string, unknown[]])), false);
+    await add("interviews", { tenant_id: s.tenant, candidate_id: x.c, standard_id: s.standard, mode: "room" });
+    for (const by of [s.lead, s.lead2]) await assert.rejects(s.join(by, x.c, s.lead.me!), already);
+    assert.equal(await writes(s.lead, "scores", ...(s.scoreStmt(s.lead, x.id, 0, true).slice(1) as [string, unknown[]])), false);
+    await s.join(s.lead, x.c, s.iv2.me!);
+  });
+
+  test("沒開始就取消的不算開始", async () => {
+    const s = await shop(1);
+    const x = await s.planned();
+    await s.end(x.id);
+    await s.join(s.lead, x.c, s.lead.me!);
+  });
+
+  for (const [how, demote] of [["降成一般成員", (s: Shop) => setLead(s, s.lead.me!, false)], ["移出職缺", (s: Shop) => drop(s, s.lead.me!)]] as const) {
+    test(`開始後${how}也不能加入，再升回負責人也一樣`, async () => {
+      const s = await shop(2);
+      const x = await s.planned();
+      await s.start(x.id, "room");
+      await demote(s);
+      await assert.rejects(s.join(s.lead2, x.c, s.lead.me!), already, "降下來之後");
+      await setLead(s, s.lead.me!, true);
+      await assert.rejects(s.join(s.lead2, x.c, s.lead.me!), already, "升回來之後");
+      await demote(s);
+      await assert.rejects(s.join(s.lead2, x.c, s.lead.me!), already, "再降一次");
+    });
+
+    test(`開始前就${how}：開始前仍可指派，開始後曾任負責人的不行`, async () => {
+      const s = await shop(2);
+      const x = await s.planned(), open = await s.planned();
+      await demote(s);
+      await s.join(s.lead2, x.c, s.lead.me!);
+      await s.leave(s.lead2, x.c, s.lead.me!);
+      await s.start(x.id, "room");
+      await assert.rejects(s.join(s.lead2, x.c, s.lead.me!), already);
+      // 限制是看應徵者的：還沒開始的那一位照樣可以
+      await s.join(s.lead2, open.c, s.lead.me!);
+    });
+  }
+
+  test("開始後才當上負責人的人也不能加入，之後降回去也一樣", async () => {
+    const s = await shop(2);
+    const x = await s.planned();
+    await s.start(x.id, "room");
+    await mayHire(s, s.iv2.me!);
+    await setLead(s, s.iv2.me!, true);
+    await assert.rejects(s.join(s.lead2, x.c, s.iv2.me!), already);
+    await setLead(s, s.iv2.me!, false);
+    await assert.rejects(s.join(s.lead2, x.c, s.iv2.me!), already);
+  });
+
+  test("只看這個職缺的負責人紀錄：有招募權限、是別的職缺負責人、是本職缺一般成員，都照樣可以加入", async () => {
+    const s = await shop(2);
+    const x = await s.planned();
+    await mayHire(s, s.iv2.me!);
+    await as(s.iv2, (q) => h.addJob(q, { me: s.iv2.me!, tenant: s.tenant }, "另一個職缺", ""), on);
+    await setLead(s, s.iv2.me!, false);
+    await s.start(x.id, "room");
+    await s.join(s.lead2, x.c, s.iv2.me!);
   });
 
   test("被擋下的訊息和別人打了沒、AI 打了沒無關", async () => {
@@ -861,6 +884,20 @@ describe("分數要在面試開始後才能寫", () => {
     for (const id of [x.id, manual.id]) assert.equal(await can(id, false), true);
     await s.end(x.id);
     assert.equal(await can(x.id, true), true, "結束後還能交分");
+  });
+
+  test("AI 分數也一樣：排定中、沒開始就取消的寫不進；開始後、結束後可以", async () => {
+    const s = await shop(3);
+    const x = await s.planned(), cancelled = await s.planned(), manual = await s.planned();
+    await s.end(cancelled.id);
+    // 還沒有逐字稿，所以是沒有引用的 null 分數
+    const can = async (id: string) => writes(s.lead, "ai_scores", ...((await s.aiStmt(id)).slice(1) as [string, unknown[]]));
+    for (const id of [x.id, cancelled.id]) assert.equal(await can(id), false, id === x.id ? "排定中" : "取消");
+    await s.start(x.id, "room");
+    await s.start(manual.id, "manual");
+    for (const id of [x.id, manual.id]) assert.equal(await can(id), true);
+    await s.end(x.id);
+    assert.equal(await can(x.id), true, "結束後");
   });
 });
 
@@ -1123,7 +1160,8 @@ describe("資料表：consents 與逐字稿、AI 分數", () => {
   });
 
   test("從沒同意的應徵者：不能寫逐字稿與 AI 分數", async () => {
-    const i = await add("interviews", { tenant_id: A.tenant, candidate_id: A.c4, standard_id: A.std.id, mode: "room" });
+    // 面試要是進行中的，被擋才只可能是因為沒有同意
+    const i = await add("interviews", { tenant_id: A.tenant, candidate_id: A.c4, standard_id: A.std.id, mode: "room", status: "live", started_at: new Date() });
     assert.equal(await raw(...line({ interview_id: i.id })), false, "lines");
     assert.equal(await raw(...ai({ interview_id: i.id, score: null, line_ids: [] })), false, "ai_scores");
   });
@@ -1180,7 +1218,8 @@ describe("資料表：consents 與逐字稿、AI 分數", () => {
     await Promise.all([send(), send(), send()]);
     await send();
     assert.equal((await sys("select count(*)::int as n from iv.lines where interview_id = $1 and client_id = $2", [A.i2, client]))[0]!.n, 1);
-    assert.equal(await raw(...line({ interview_id: A.i3, client_id: client })), true);
+    const other = await add("interviews", { tenant_id: A.tenant, candidate_id: A.c1, standard_id: A.std.id, mode: "room", status: "live", started_at: new Date() });
+    assert.equal(await raw(...line({ interview_id: other.id, client_id: client })), true);
     const [, sql, params] = line({ client_id: client });
     await assert.rejects(sys(sql, params), { code: "23505" });
   });

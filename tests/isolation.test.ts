@@ -73,16 +73,6 @@ async function hiringRows() {
   await put("insert into iv.ai_usage (tenant_id, day, purpose, micro_usd) values ($1, current_date, 'resume', 1)", [t]);
 }
 
-test("every table has row rules, and the app owns none of them", async () => {
-  const rows = await on.tx((q) => q("select c.relname, c.relrowsecurity, pg_get_userbyid(c.relowner) as owner from pg_class c where c.relnamespace = 'iv'::regnamespace and c.relkind in ('r', 'p', 'v', 'm')"));
-  assert.ok(rows.length >= 6);
-  for (const r of rows) assert.deepEqual([r.relname, r.relrowsecurity, r.owner], [r.relname, true, "iv_owner"]);
-  const open = await on.tx((q) => q("select p.proname from pg_proc p where p.pronamespace = 'iv'::regnamespace and (p.proacl is null or exists (select 1 from aclexplode(p.proacl) x where x.grantee = 0))"));
-  assert.deepEqual(open, [], "nothing is open to everyone");
-  const loose = await on.tx((q) => q("select proname from pg_proc where pronamespace = 'iv'::regnamespace and not exists (select 1 from unnest(proconfig) c where c like 'search_path=%')"));
-  assert.deepEqual(loose, []);
-});
-
 test("the app holds exactly these rights and nothing else", async () => {
   // 整張表的權限；多給任何一項（包含清空整張表）都會失敗
   const rows = await on.tx((q) => q(`select c.relname || ' ' || x.privilege_type as r from pg_class c, aclexplode(c.relacl) x
@@ -156,8 +146,9 @@ test("no one reads or changes another company, in any table", async () => {
     assert.ok(real > 0, `${t} has rows to steal`);
     for (const who of strangers) {
       const read = () => run(who, (q) => q(`select count(*)::int as n from iv.${t} where tenant_id = $1`, [A.tenant]));
-      // AI 用量明細連自己公司都讀不到
-      if (t === "ai_usage") await assert.rejects(read(), { code: "42501" }, t);
+      // AI 用量明細與內部表，網站身分根本沒有讀的權限
+      const readable = (await on.tx((q) => q("select has_any_column_privilege('iv_app', $1, 'select') as ok", [`iv.${t}`])))[0]!.ok;
+      if (!readable) await assert.rejects(read(), { code: "42501" }, t);
       else assert.equal((await read())[0]!.n, 0, `${t} is read`);
     }
   }
