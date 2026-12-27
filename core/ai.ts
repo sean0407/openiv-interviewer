@@ -7,7 +7,7 @@ export type Purpose = "standard" | "resume" | "follow_up" | "score";
 export type Material = { label: string; text: string };
 export type Schema<T> = { parse(value: unknown): T };
 export interface Ai {
-  /** purpose 是 follow_up 或 score 時，consent 要由呼叫的人從資料庫查出來。 */
+  /** standard 以外都會送出應徵者內容：要先經過 redact，consent 也要由呼叫的人從資料庫查 ai_score 這一項，不能直接寫 true。 */
   ask<T>(c: { who: Who; purpose: Purpose; system: string; material: Material[]; schema: Schema<T>; consent?: boolean; signal?: AbortSignal }): Promise<T>;
 }
 export class AiOff extends Error {
@@ -39,7 +39,7 @@ function stoppable<T>(work: Promise<T>, signal?: AbortSignal) {
 export function aiWith(send: Send, on?: Db): Ai {
   return {
     async ask({ who, purpose, system, material, schema, consent, signal }) {
-      if ((purpose === "follow_up" || purpose === "score") && consent !== true) throw new AiOff("no_consent");
+      if (purpose !== "standard" && consent !== true) throw new AiOff("no_consent");
       for (let i = 0; i < TRIES; i += 1) {
         // 重試前也查：第一次可能就把上限用完
         const allowed = (await as(who, (q) => q("select iv.ai_on() as yes"), on))[0]!.yes as boolean | null;
