@@ -179,6 +179,28 @@ export default async function live(t: Pages) {
     await page.close();
   });
 
+  await step("5b 頁首的狀態跟著 App：這一場在收音就是「進行中」；別場在收音、還沒開始過的都是「還沒開始」", async () => {
+    const { id } = await meet("頁首測試"), other = await meet("頁首另一場"), page = await open(id), chip = page.locator(".head");
+    await chip.getByText("還沒開始").waitFor();
+    await push(page, { interview: other.id, phase: "listening" });
+    await page.waitForTimeout(500);
+    assert.match(await chip.innerText(), /還沒開始/, "別場在收音");
+    // 開始失敗的也沒有開始過
+    await push(page, { interview: id, phase: "idle", problem: "no_device" });
+    await page.waitForTimeout(300);
+    assert.match(await chip.innerText(), /還沒開始/, "沒有開始成功");
+    // 公司的資料還沒更新（畫面重新拿之前）也要對
+    await push(page, { phase: "listening", problem: null });
+    await chip.getByText("進行中").waitFor({ timeout: 3000 });
+    assert.doesNotMatch(await chip.innerText(), /還沒開始/);
+    await page.close();
+    // 公司說進行中、App 停著：開始過就是進行中
+    await t.db("update iv.interviews set status = 'live', started_at = now() where id = $1", [id]);
+    const again = await open(id);
+    await again.locator(".head").getByText("進行中").waitFor();
+    await again.close();
+  });
+
   await step("6 漏掉通知、重新整理：句子不會少、也不會重複", async () => {
     const { id } = await meet("接續測試"), page = await open(id);
     const a = say("存過的", 0, { saved: true }), b = say("漏掉的", 1000), c = say("後來的", 2000);
