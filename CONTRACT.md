@@ -79,6 +79,14 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 - `ask` 每次送出前先查公司用量上限（事後記帳，同時送出的幾題可能一起略超過，可以接受）；取消或中途被停用時，已經送出的那次等費用回來還是要記，而且只記一次。停用或停權之後不能再發起新的呼叫（`iv.ai_on()` 擋）；`iv.add_ai_usage` 只給 `core/ai.ts` 用，其他程式不能呼叫。回傳前驗證 schema，不合格重試一次，再不行丟 `AiOff('failed')`。
 - `core/redact.ts`：`redact(文字, 應徵者)` 移除姓名、Email、電話、生日、地址、身分證字號、照片。`resume`、`follow_up`、`score` 送出之前一定要經過它。要認得語音轉文字與 PDF 常見的寫法：中文數字的電話、門牌、生日，數字中間的空格與標點，零寬字元與斷行，唸出來的 Email，LINE 帳號與個人網址，以及唸的和打的混在一起（`ming at gmail.com`）。一般文字不能誤刪：`ASP dot NET` 不是 Email；地址遮到門牌樓層為止，不能連後面的經歷一起刪；名字剛好是常用詞（例如「成功」）時，只在前後看得出是人名才遮，全名一律遮。履歷上的羅馬拼音姓名認不出來，是已知限制，要寫在畫面上請人檢查。
 
+## 各條線共用的做法
+- `core/ai.ts` 匯出 `ai(): Ai | null`。環境變數有 `ANTHROPIC_API_KEY` 就是真的 `claudeAi()`；不是正式環境而且有 `IV_FAKE_AI`（一個 JSON 檔的路徑，內容是 `{用途: 回覆}`，每次呼叫重新讀，沒有那個用途就當作失敗）就是替身；都沒有是 `null`，畫面改用手動。正式環境不理會 `IV_FAKE_AI`。
+- `core/<名稱>.ts` 要用 AI 的函式一律由呼叫端傳入 `ai: Ai`，測試傳 `fakeAi(劇本)`。不能在資料庫交易裡等 AI：先讀完結束交易，問 AI，再開新的交易寫入，寫入時重新確認資料沒被別人改過。
+- AI 只產生草稿，人看過、按下才算數；`AiOff` 或 `ai()` 是 `null` 時，同一頁要能全部手動完成，而且已經輸入的內容不能不見。
+- 伺服器動作一律經過 `core/act.ts` 的 `act()`（從 `app/actions.ts` 移出來共用），成功與失敗都回一句給人看的話。
+- 頁面測試：`tests/pages/<名稱>*.ts` 預設匯出 `async (t: Pages) => void`，由 `npm run test:pages` 依檔名順序執行。`Pages`（在 `scripts/pages-kit.ts`）有 `browser`、`base`、`as(email)`（登入後的 Page）、`look(page, name)`（320、375、1366 寬各量版面並截圖）、`answer(用途, 回覆)`（改寫 `IV_FAKE_AI`，回覆是 `undefined` 就拿掉）、`db`（資料庫擁有者的查詢，只用來準備與核對資料）。每個檔案自己準備資料，不依賴別的檔案。
+- 應徵者的連結是 `/c/<token>`，不用登入；頁面不能被搜尋引擎收錄，也不能把 token 送到別的網站（`Referrer-Policy: no-referrer`）。
+
 ## 桌面 App 用的 HTTP
 桌面 App 用系統瀏覽器登入後，拿到只屬於這台裝置的憑證，權限等同本人。
 
@@ -94,5 +102,5 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 錯誤格式 `{"error": {"code", "message"}}`；沒有權限和不存在都回 404。
 
 ## 範圍
-`db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/redact.ts`、`core/contract.ts`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
+`db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/redact.ts`、`core/contract.ts`、`scripts/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
 `ivw:jobs`→`app/jobs/`、`core/standards.ts`；`ivw:candidates`→`app/candidates/`、`app/c/`、`core/candidates.ts`；`ivw:live`→`app/api/desk/`、`app/interviews/`、`core/live.ts`；`ivw:desktop`→`desktop/`；`ivw:score`→`app/scores/`、`core/scores.ts`；`ivw:decide`→`app/compare/`、`core/decisions.ts`；`ivw:quota`→`core/quota.ts`；`ivw:pay`→`app/pay/`、`core/pay.ts`；`ivw:signup`→`app/signup/`、`core/signup.ts`；`ivw:ops`→`app/ops/`、`core/ops.ts`。各自的測試是 `tests/<名稱>*.test.ts` 與 `tests/pages/<名稱>*.ts`，伺服器動作放在各自資料夾的 `actions.ts`。
