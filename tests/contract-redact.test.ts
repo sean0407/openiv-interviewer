@@ -232,6 +232,47 @@ describe("內部介面 core/redact.ts", () => {
       }
   });
 
+  test("9 碼的 04 市話後面換行接經歷：只遮電話", () => {
+    for (const [first, secret] of [["電話：04-723-4567", "4567"], ["04-723-4567", "4567"], ["電話：04-8321234", "8321234"], ["04-8321234", "8321234"], ["聯絡電話：(04) 723-4567", "4567"]] as const)
+      for (const next of ["5 年門市經驗", "108 年起任店長", "2019 迄今", "2019 加入某公司"]) for (const gap of ["\n", "\r\n"]) {
+        const text = `${first}${gap}${next}`, out = redact(text, zh);
+        assert.ok(out.endsWith(`${gap}${next}`), `「${JSON.stringify(text)}」動到下一行 →「${JSON.stringify(out)}」`);
+        assert.ok(!out.includes(secret), `「${JSON.stringify(text)}」沒遮掉 →「${JSON.stringify(out)}」`);
+      }
+  });
+
+  test("被斷行切開的 10 碼 04 號碼仍要整個遮", () => {
+    for (const [phone, parts] of [
+      ["04-2345\n6789", ["2345", "6789"]], ["04-\n2345-6789", ["2345", "6789"]], ["(04) 2345\n6789", ["2345", "6789"]], ["04 2345 67\n89", ["2345", "67", "89"]], ["0423\n456789", ["456789"]]
+    ] as const) {
+      check(zh, `電話：${phone}`, [...parts]);
+      check(zh, `電話：${phone}\n5 年門市經驗`, [...parts], ["\n5 年門市經驗"]);
+    }
+  });
+
+  test("生日標籤自成一行，下一行日期後面還有別的字：只遮生日", () => {
+    for (const [next, secrets, rest] of [
+      ["1990/03 性別：男", ["1990", "03"], "性別：男"], ["1990/03 (33歲)", ["1990", "03"], "(33歲)"], ["民國79年3月(33歲)", ["79", "3月"], "(33歲)"],
+      ["1990/03｜男", ["1990", "03"], "｜男"], ["1990年3月 男", ["1990", "3月"], " 男"]
+    ] as const)
+      for (const label of ["生日", "生日："]) for (const gap of ["\n", "\r\n"]) check(zh, `${label}${gap}${next}`, [...secrets], [label, rest]);
+  });
+
+  test("「生日」後面空著，下一行是經歷：一個字都不能動", () => {
+    for (const label of ["生日", "生日："]) for (const gap of ["\n", "\r\n"]) for (const next of ["2019 年起任店長", "2019年3月到職", "108 年起任店長"]) {
+      const text = `${label}${gap}${next}`;
+      assert.equal(redact(text, zh), text, JSON.stringify(text));
+    }
+  });
+
+  test("生日把年份寫在後面（月/年）：整個遮掉", () => {
+    for (const value of ["03/1990", "3/1990", "34/1990.03"]) for (const label of ["生日：", "生日 ", "DOB: "]) {
+      const out = redact(`${label}${value}\n熟悉庫存管理`, zh);
+      assert.ok(out.endsWith("\n熟悉庫存管理"), JSON.stringify(out));
+      assert.doesNotMatch(out.slice(0, out.indexOf("\n")), /\d/, `「${label}${value}」→「${JSON.stringify(out)}」`);
+    }
+  });
+
   test("被斷行切開的同一支電話仍要遮，後面的年份照樣留著", () => {
     for (const [phone, parts] of [
       ["0912-345\n678", ["345", "678"]], ["0912-\n345-678", ["345", "678"]], ["0912\n345678", ["345678"]], ["0912 345\n678", ["345", "678"]],
