@@ -34,7 +34,8 @@ export function remote(url: string) {
   u.search = "";
   return { url: u.toString(), ssl: near ? (false as const) : ("verify-full" as const) };
 }
-async function remoteDb(raw: string): Promise<Db> {
+type Role = "iv_app" | "iv_pay";
+async function remoteDb(raw: string, role: Role): Promise<Db> {
   const { default: postgres } = await import("postgres");
   const { url, ssl } = remote(raw);
   // 這個套件會把字串再轉一次，JSON.stringify 過的就變成一個 JSON 字串；改成和本機資料庫一樣：字串當作已經是 JSON，照原樣送
@@ -45,10 +46,10 @@ async function remoteDb(raw: string): Promise<Db> {
       or exists (select 1 from pg_auth_members m where m.member = r.oid and m.admin_option) as wide,
     array(select g.rolname::text from pg_auth_members m join pg_roles g on g.oid = m.roleid where m.member = r.oid) as groups
     from pg_roles r where rolname = session_user`;
-  if (!r || r.wide || r.groups.join() !== "iv_app") {
+  if (!r || r.wide || r.groups.join() !== role) {
     await sql.end();
     console.error("[db] 連線帳號權限不符，拒絕啟動");
-    throw new Error("the database login must be a plain NOINHERIT member of iv_app only");
+    throw new Error(`the database login must be a plain NOINHERIT member of ${role} only`);
   }
   return {
     tx: (run) => sql.begin((t) => run(async (text, params) => [...(await t.unsafe(text, (params ?? []) as any[]))])) as Promise<any>,
@@ -57,15 +58,31 @@ async function remoteDb(raw: string): Promise<Db> {
 }
 
 // next dev 會重新載入模組，連線放在 globalThis 才不會開好幾個
-const kept = globalThis as unknown as { ivDb?: Promise<Db> };
+const kept = globalThis as unknown as { ivDb?: Promise<Db>; ivPay?: Promise<Db> };
 export function db(): Promise<Db> {
   const url = process.env.DATABASE_URL?.trim();
   if (!url && process.env.NODE_ENV === "production") throw new Error("DATABASE_URL is missing");
   if (kept.ivDb) return kept.ivDb;
-  const opening = url ? remoteDb(url) : localDb(process.env.IV_DATA || join(process.cwd(), ".data"));
+  const opening = url ? remoteDb(url, "iv_app") : localDb(process.env.IV_DATA || join(process.cwd(), ".data"));
   // 連不上就不要記住，下一次再試
   opening.catch(() => { if (kept.ivDb === opening) kept.ivDb = undefined; });
   return (kept.ivDb = opening);
+}
+
+/**
+ * 收款的連線：每個交易都先切成 iv_pay，只能執行 iv.pay_* 裡給它的函式。只用來記綠界的回覆（通知、查詢、退款、發票）與排程；下單和開始退款要走 as()，資料庫才查得到是誰。
+ * 帳號和網站的分開（PAY_DATABASE_URL），網站那個帳號切不成 iv_pay。本機沒有設定時共用同一個本機資料庫。
+ */
+export function payDb(): Promise<Db> {
+  const url = process.env.PAY_DATABASE_URL?.trim();
+  if (!url && (process.env.DATABASE_URL?.trim() || process.env.NODE_ENV === "production")) throw new Error("PAY_DATABASE_URL is missing");
+  if (kept.ivPay) return kept.ivPay;
+  const opening = (url ? remoteDb(url, "iv_pay") : db()).then((on): Db => ({
+    tx: (run) => on.tx(async (q) => { await q("set local role iv_pay"); return run(q); }),
+    end: () => on.end()
+  }));
+  opening.catch(() => { if (kept.ivPay === opening) kept.ivPay = undefined; });
+  return (kept.ivPay = opening);
 }
 
 /** 以這個人、這家公司的身分執行。 */

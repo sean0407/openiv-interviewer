@@ -65,7 +65,7 @@ try {
   assert.equal(await iv.locator("main form").count(), 0, "an interviewer has nothing to change");
 
   const admin = await as("admin@a.test");
-  assert.deepEqual(await menu(admin), ["職缺", "成員", "告知頁"]);
+  assert.deepEqual(await menu(admin), ["職缺", "成員", "購買場次", "告知頁"]);
   await admin.goto(`${base}/members`);
   await look(admin, "members");
   await look(admin, "members", true);
@@ -112,9 +112,9 @@ try {
   assert.equal(await tab.getByText("only-a@a.test").count(), 0);
 
   const other = await as("admin@b.test");
-  assert.deepEqual(await menu(other), ["職缺", "應徵者", "成員", "告知頁"]);
+  assert.deepEqual(await menu(other), ["職缺", "應徵者", "成員", "購買場次", "告知頁"]);
   await look(other, "menu-all");
-  assert.deepEqual(await other.getByRole("navigation").getByRole("link").evaluateAll((all) => all.map((a) => a.getAttribute("href"))), ["/", "/candidates", "/members", "/candidates/notice"]);
+  assert.deepEqual(await other.getByRole("navigation").getByRole("link").evaluateAll((all) => all.map((a) => a.getAttribute("href"))), ["/", "/candidates", "/members", "/pay", "/candidates/notice"]);
   assert.equal((await other.goto(made))!.status(), 404, "another company's job");
   await look(other, "missing");
 

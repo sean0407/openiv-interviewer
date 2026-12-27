@@ -1,0 +1,287 @@
+-- 企業付款：訂單、發票、帳本連到訂單，以及只能執行收款函式的身分 iv_pay。約定見 CONTRACT.md「付款」。
+-- 一定在 0005 之後套用（用到 tenants.tax_id 與 iv.tax_id_ok）；回復檔是 db/rollback/0006_pay.sql，要比 0005 先回復。
+-- 加場次只有 iv_pay 做得到：網站身分（iv_app）就算有漏洞，也不能替自己加。iv_pay 沒有任何一張表的權限，看不到應徵者。
+-- 上鎖順序：公司 → 訂單 → 發票。時間由程式傳入，和送給綠界的一致。
+do $$ begin
+  if not exists (select 1 from pg_roles where rolname = 'iv_pay') then create role iv_pay nologin; end if;
+end $$;
+set local role iv_owner;
+
+create table iv.pay_orders (
+  id uuid primary key default gen_random_uuid(),
+  tenant_id uuid not null references iv.tenants,
+  -- 綠界的 MerchantTradeNo：英數字、最多 20 碼、永遠不重複
+  trade_no text not null unique check (trade_no ~ '^[A-Za-z0-9]{1,20}$'),
+  plan text not null check (plan in ('pack20', 'pack60')),
+  -- 下單當時的場數與金額，之後改價不影響舊訂單
+  credits integer not null check (credits > 0),
+  amount integer not null check (amount > 0),
+  status text not null default 'pending' check (status in ('pending', 'paid', 'failed', 'expired', 'refunding', 'refunded')),
+  tax_id text not null check (iv.tax_id_ok(tax_id)),
+  carrier text not null check (carrier in ('ecpay', 'mobile')),
+  barcode text check (barcode ~ '^/[0-9A-Z+.-]{7}$'),
+  created_by uuid not null,
+  created_at timestamptz not null default clock_timestamp(),
+  -- 綠界的 TradeNo 與 gwsr（查信用卡明細要用）。長度限制讓卡號放不進 auth_no；銀行授權碼 auth_code 不要存
+  ecpay_no text unique check (ecpay_no ~ '^[A-Za-z0-9]{1,20}$'),
+  auth_no text check (auth_no ~ '^[0-9]{1,12}$'),
+  -- 綠界說的付款時間，不是收到通知的時間；7 天從這裡算
+  paid_at timestamptz,
+  refunded_at timestamptz,
+  -- 上一次向綠界查詢或送退款的時間與第幾次：同一筆不會同時送兩次，舊的一次晚回來也認得出來
+  tried_at timestamptz,
+  tries integer not null default 0,
+  check ((carrier = 'mobile') = (barcode is not null)),
+  check (status not in ('paid', 'refunding', 'refunded') or (ecpay_no is not null and paid_at is not null)),
+  check (status <> 'refunded' or refunded_at is not null),
+  unique (tenant_id, id),
+  foreign key (tenant_id, created_by) references iv.memberships (tenant_id, account_id)
+);
+create index on iv.pay_orders (tenant_id, created_at desc);
+create index on iv.pay_orders (status, tried_at);
+
+-- 一張訂單最多一張發票，付款成立時同一個交易建立；開票是之後的事，失敗不影響付款
+create table iv.pay_invoices (
+  order_id uuid primary key,
+  -- 稽核用 id 記是哪一筆
+  id uuid not null generated always as (order_id) stored,
+  tenant_id uuid not null,
+  -- 綠界的 RelateNumber：不分大小寫、不重複。重試一定用同一個，才不會重開
+  relate_no text not null check (relate_no ~ '^[A-Za-z0-9]{1,30}$'),
+  -- todo：還沒確定開好；none：退款了，確定沒開過，不用開
+  status text not null default 'todo' check (status in ('todo', 'issued', 'void', 'allowance', 'none')),
+  number text check (number ~ '^[A-Z]{2}[0-9]{8}$'),
+  issued_at timestamptz,
+  tries integer not null default 0,
+  tried_at timestamptz,
+  check ((status in ('issued', 'void', 'allowance')) = (number is not null and issued_at is not null)),
+  foreign key (tenant_id, order_id) references iv.pay_orders (tenant_id, id)
+);
+create unique index on iv.pay_invoices (lower(relate_no));
+create index on iv.pay_invoices (tenant_id);
+
+-- 帳本連到訂單；舊的帳沒有訂單，所以可以是空的
+alter table iv.quota_ledger add column order_id uuid;
+alter table iv.quota_ledger add foreign key (tenant_id, order_id) references iv.pay_orders (tenant_id, id);
+alter table iv.quota_ledger add check (order_id is null or kind in ('purchase', 'refund'));
+create unique index quota_ledger_one_purchase on iv.quota_ledger (order_id) where kind = 'purchase';
+create index on iv.quota_ledger (order_id);
+
+-- 不管哪個函式寫錯都成立：訂單狀態先改好才能記帳；加的場數和訂單一樣；退款只能「收回整筆」或「把剛收回的加回來」；收回後一定夠付進行中的
+create function iv.check_order_entry() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_credits integer; v_status text; v_back bigint;
+begin
+  perform 1 from iv.tenants where id = new.tenant_id for no key update;
+  select credits, status into v_credits, v_status from iv.pay_orders where id = new.order_id and tenant_id = new.tenant_id;
+  if not found or v_status <> (case when new.amount < 0 then 'refunding' else 'paid' end) then raise exception 'pay_mismatch'; end if;
+  if new.kind = 'purchase' then
+    if new.amount <> v_credits then raise exception 'pay_mismatch'; end if;
+    return new;
+  end if;
+  select coalesce(sum(amount), 0) into v_back from iv.quota_ledger where order_id = new.order_id and kind = 'refund';
+  if abs(new.amount) <> v_credits or v_back + new.amount not in (0, -v_credits)
+    or not exists (select 1 from iv.quota_ledger where order_id = new.order_id and kind = 'purchase') then raise exception 'pay_mismatch'; end if;
+  if new.amount < 0 and iv.balance(new.tenant_id) - iv.pending(new.tenant_id) + new.amount < 0 then raise exception 'refund_used'; end if;
+  return new;
+end $$;
+create trigger check_order_entry before insert on iv.quota_ledger for each row when (new.order_id is not null) execute function iv.check_order_entry();
+
+-- 付款紀錄不能刪；下單的內容、綠界給的編號與發票號碼存了就不能改，連資料庫擁有者也一樣
+create function iv.keep_payment() returns trigger language plpgsql set search_path = pg_catalog, pg_temp as $$
+declare o jsonb; n jsonb; k text;
+begin
+  if tg_op <> 'UPDATE' then raise exception 'append_only'; end if;
+  o := to_jsonb(old); n := to_jsonb(new);
+  -- 訂單的 id 才要比：發票的 id 是算出來的，這時還沒有值
+  if tg_table_name = 'pay_orders' and o -> 'id' is distinct from n -> 'id' then raise exception 'append_only'; end if;
+  foreach k in array array['order_id', 'tenant_id', 'trade_no', 'plan', 'credits', 'amount', 'tax_id', 'carrier', 'barcode', 'created_by', 'created_at', 'relate_no'] loop
+    if o -> k is distinct from n -> k then raise exception 'append_only'; end if;
+  end loop;
+  foreach k in array array['ecpay_no', 'auth_no', 'number', 'issued_at'] loop
+    if o ->> k is not null and o -> k is distinct from n -> k then raise exception 'append_only'; end if;
+  end loop;
+  return new;
+end $$;
+do $$ declare t text; begin
+  foreach t in array array['pay_orders', 'pay_invoices'] loop
+    execute format('create trigger keep_payment before update on iv.%I for each row execute function iv.keep_payment()', t);
+    execute format('create trigger keep_rows before delete or truncate on iv.%I for each statement execute function iv.keep_payment()', t);
+    execute format('create trigger log_change after insert or delete on iv.%I for each row execute function iv.log_change()', t);
+    -- 只是又問了一次綠界的不記：一張沒付的訂單一天會問一百多次
+    execute format('create trigger log_update after update on iv.%I for each row when (to_jsonb(old) - ''tries'' - ''tried_at'' is distinct from to_jsonb(new) - ''tries'' - ''tried_at'') execute function iv.log_change()', t);
+    execute format('alter table iv.%I enable row level security', t);
+    execute format('create policy see on iv.%I for select to iv_app using (tenant_id = iv.tenant() and iv.is_admin())', t);
+  end loop;
+end $$;
+
+-- 價格只在這裡：網站送什麼金額、場數都沒有用
+create function iv.pay_plan(p_plan text) returns table (credits integer, amount integer) language sql immutable set search_path = pg_catalog, pg_temp as $$
+  select x.credits, x.amount from (values ('pack20', 20, 2490), ('pack60', 60, 5990)) x (plan, credits, amount) where x.plan = p_plan $$;
+
+-- 給網站：下單。統編用公司登記的，沒有才用填的
+create function iv.pay_start(p_plan text, p_carrier text, p_barcode text, p_tax_id text, p_now timestamptz) returns iv.pay_orders
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare o iv.pay_orders; v_tax text; v_credits integer; v_amount integer;
+begin
+  if not iv.is_admin() then raise exception 'forbidden'; end if;
+  select x.credits, x.amount into v_credits, v_amount from iv.pay_plan(p_plan) x;
+  if not found then raise exception 'bad_plan'; end if;
+  if (p_carrier = 'ecpay' or (p_carrier = 'mobile' and p_barcode ~ '^/[0-9A-Z+.-]{7}$')) is not true then raise exception 'bad_carrier'; end if;
+  select tax_id into v_tax from iv.tenants where id = iv.tenant() for no key update;
+  -- 等鎖的時候可能剛被停用
+  if not iv.is_admin() then raise exception 'forbidden'; end if;
+  v_tax := coalesce(v_tax, iv.plain(p_tax_id));
+  if not iv.tax_id_ok(v_tax) then raise exception 'bad_tax_id'; end if;
+  -- 每一張沒付的都要一直去問綠界；一直按會拖到別家公司
+  if (select count(*) from iv.pay_orders where tenant_id = iv.tenant() and status = 'pending') >= 20 then raise exception 'too_many_orders'; end if;
+  insert into iv.pay_orders (tenant_id, trade_no, plan, credits, amount, tax_id, carrier, barcode, created_by, created_at)
+    values (iv.tenant(), 'IV' || upper(left(encode(sha256(uuid_send(gen_random_uuid())), 'hex'), 18)), p_plan, v_credits, v_amount, v_tax, p_carrier,
+      case when p_carrier = 'mobile' then p_barcode end, iv.me(), p_now) returning * into o;
+  return o;
+end $$;
+
+-- 給網站：這一筆現在為什麼不能退；可以退就是 null。畫面與退款用同一個。
+-- 用掉的（含進行中還沒扣的）先算贈送的，再照付款先後算買的；輪到這一筆才算用過
+create function iv.pay_refund_block(p_order uuid, p_now timestamptz) returns text language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
+declare o iv.pay_orders; v_pending bigint; v_used bigint; v_before bigint;
+begin
+  if not iv.is_admin() then return 'forbidden'; end if;
+  select * into o from iv.pay_orders where id = p_order and tenant_id = iv.tenant();
+  if not found then return 'not_found'; end if;
+  if o.status <> 'paid' then return 'refund_state'; end if;
+  if (p_now < o.paid_at + interval '168 hours') is not true then return 'refund_late'; end if;
+  v_pending := iv.pending(o.tenant_id);
+  select v_pending - coalesce(sum(l.amount) filter (where l.kind = 'use'), 0),
+      coalesce(sum(l.amount) filter (where l.kind <> 'use' and (l.order_id is null or (p.paid_at, p.id) < (o.paid_at, o.id))), 0)
+    into v_used, v_before from iv.quota_ledger l left join iv.pay_orders p on p.id = l.order_id where l.tenant_id = o.tenant_id;
+  if v_used > v_before or iv.balance(o.tenant_id) - v_pending < o.credits then return 'refund_used'; end if;
+  return null;
+end $$;
+
+-- 給網站：開始退款。先鎖公司（和開場、扣場同一把鎖）再檢查，先收回場次才去問綠界。回傳的 tries 是這一次的號碼
+create function iv.pay_refund(p_order uuid, p_now timestamptz) returns iv.pay_orders language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare o iv.pay_orders; v_no text;
+begin
+  if not iv.is_admin() then raise exception 'forbidden'; end if;
+  perform 1 from iv.tenants where id = iv.tenant() for no key update;
+  perform 1 from iv.pay_orders where id = p_order and tenant_id = iv.tenant() for no key update;
+  v_no := iv.pay_refund_block(p_order, p_now);
+  case v_no
+    when 'forbidden' then raise exception 'forbidden';
+    when 'not_found' then raise exception 'not_found';
+    when 'refund_state' then raise exception 'refund_state';
+    when 'refund_late' then raise exception 'refund_late';
+    when 'refund_used' then raise exception 'refund_used';
+    else null;
+  end case;
+  update iv.pay_orders set status = 'refunding', tried_at = p_now, tries = tries + 1 where id = p_order returning * into o;
+  insert into iv.quota_ledger (tenant_id, kind, amount, order_id) values (o.tenant_id, 'refund', -o.credits, o.id);
+  return o;
+end $$;
+
+-- 以下只給 iv_pay。
+-- 付款成立（通知或查詢都用它）。重複送回 false，不多加；金額、編號對不上丟 pay_mismatch。停權的公司照加：錢已經收了
+create function iv.pay_paid(p_trade_no text, p_amount integer, p_ecpay_no text, p_auth_no text, p_paid_at timestamptz) returns boolean
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare o iv.pay_orders;
+begin
+  perform 1 from iv.tenants where id = (select tenant_id from iv.pay_orders where trade_no = p_trade_no) for no key update;
+  select * into o from iv.pay_orders where trade_no = p_trade_no for no key update;
+  if not found or p_amount is distinct from o.amount or p_ecpay_no is null or p_paid_at is null
+    or (o.ecpay_no is not null and o.ecpay_no <> p_ecpay_no) then raise exception 'pay_mismatch'; end if;
+  if o.status in ('paid', 'refunding', 'refunded') then return false; end if;
+  update iv.pay_orders set status = 'paid', ecpay_no = p_ecpay_no, auth_no = p_auth_no, paid_at = p_paid_at, tried_at = null where id = o.id;
+  insert into iv.quota_ledger (tenant_id, kind, amount, order_id) values (o.tenant_id, 'purchase', o.credits, o.id);
+  insert into iv.pay_invoices (order_id, tenant_id, relate_no) values (o.id, o.tenant_id, o.trade_no);
+  return true;
+end $$;
+-- 沒付成：failed，或下單滿一天的 expired。只動待付款的；之後真的付了，pay_paid 照樣成立
+create function iv.pay_unpaid(p_trade_no text, p_status text, p_now timestamptz) returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  if (p_status in ('failed', 'expired')) is not true then raise exception 'pay_mismatch'; end if;
+  update iv.pay_orders set status = p_status where trade_no = p_trade_no and status = 'pending' and (p_status = 'failed' or created_at <= p_now - interval '1 day');
+  return found;
+end $$;
+-- 排程：領一筆該問綠界的（退款處理中的接著做，待付款的去查），領走 10 分鐘內別人領不到；沒有就 0 列。鎖著的跳過，不等
+create function iv.pay_next(p_now timestamptz) returns setof iv.pay_orders language sql volatile security definer set search_path = pg_catalog, pg_temp as $$
+  update iv.pay_orders set tried_at = p_now, tries = tries + 1 where id = (
+    select id from iv.pay_orders where status in ('pending', 'refunding') and coalesce(tried_at, created_at) <= p_now - interval '10 minutes'
+      order by status desc, coalesce(tried_at, created_at) limit 1 for no key update skip locked)
+    returning * $$;
+-- 退款完成。沒送過發票的就不用開；送過的（不管有沒有開成）留給 pay_invoice_next
+create function iv.pay_refunded(p_order uuid, p_now timestamptz) returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_status text;
+begin
+  select status into v_status from iv.pay_orders where id = p_order for no key update;
+  if v_status = 'refunded' then return false; end if;
+  if v_status is distinct from 'refunding' then raise exception 'refund_state'; end if;
+  update iv.pay_orders set status = 'refunded', refunded_at = p_now, tried_at = null where id = p_order;
+  update iv.pay_invoices set status = 'none' where order_id = p_order and status = 'todo' and tries = 0;
+  return true;
+end $$;
+-- 綠界明確拒絕而且確定一毛都沒退：場次加回來。p_tries 不是最後一次就不做（回 false）：舊的一次晚回來時，新的一次可能正在退
+create function iv.pay_refund_failed(p_order uuid, p_tries integer) returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare o iv.pay_orders;
+begin
+  perform 1 from iv.tenants where id = (select tenant_id from iv.pay_orders where id = p_order) for no key update;
+  select * into o from iv.pay_orders where id = p_order for no key update;
+  if not found or o.status <> 'refunding' or o.tries is distinct from p_tries then return false; end if;
+  update iv.pay_orders set status = 'paid', tried_at = null where id = o.id;
+  insert into iv.quota_ledger (tenant_id, kind, amount, order_id) values (o.tenant_id, 'refund', o.credits, o.id);
+  return true;
+end $$;
+-- 排程：領一張該處理的發票。work 是 issue（開）或 cancel（訂單已退款：作廢或折讓）。
+-- tries 大於 1，或 cancel 而 number 是空的：上次可能其實開好了，先用 relate_no 查。
+-- 退款還沒有結果的不領。連續失敗就隔久一點，最多約 3 小時
+create function iv.pay_invoice_next(p_now timestamptz) returns table (order_id uuid, work text, relate_no text, tries integer, number text, issued_at timestamptz,
+  plan text, credits integer, amount integer, tax_id text, carrier text, barcode text, email text)
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+#variable_conflict use_column
+declare o iv.pay_orders; i iv.pay_invoices;
+begin
+  -- 訂單也一起鎖：剛好在退款就跳過
+  select v.* into i from iv.pay_invoices v join iv.pay_orders p on p.id = v.order_id
+    where ((v.status = 'todo' and p.status in ('paid', 'refunded')) or (v.status = 'issued' and p.status = 'refunded'))
+      and (v.tried_at is null or v.tried_at <= p_now - interval '10 minutes' * power(2, least(greatest(v.tries, 1) - 1, 4)))
+    order by v.tried_at nulls first, p.paid_at limit 1 for no key update of p, v skip locked;
+  if not found then return; end if;
+  update iv.pay_invoices v set tried_at = p_now, tries = v.tries + 1 where v.order_id = i.order_id returning v.* into i;
+  select * into o from iv.pay_orders p where p.id = i.order_id;
+  return query select o.id, case o.status when 'paid' then 'issue' else 'cancel' end, i.relate_no, i.tries, i.number, i.issued_at, o.plan, o.credits, o.amount, o.tax_id, o.carrier, o.barcode,
+    (select m.email from iv.memberships m where m.tenant_id = o.tenant_id and m.account_id = o.created_by);
+end $$;
+-- 記發票結果：issued 要帶號碼與開立時間；void、allowance 只能是已開立而且已退款的；none（查過確定沒開）只收最後一次的回報
+create function iv.pay_invoice_done(p_order uuid, p_tries integer, p_status text, p_number text, p_issued_at timestamptz) returns boolean
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare i iv.pay_invoices; v_refunded boolean;
+begin
+  select status = 'refunded' into v_refunded from iv.pay_orders where id = p_order;
+  select * into i from iv.pay_invoices where order_id = p_order for no key update;
+  if not found or p_status is null then raise exception 'pay_mismatch'; end if;
+  if p_status = 'issued' then
+    if p_number is null or p_issued_at is null or (i.number is not null and i.number <> p_number) then raise exception 'pay_mismatch'; end if;
+    if i.number is not null then return false; end if;
+    -- 之後要作廢的話從頭算
+    update iv.pay_invoices set status = 'issued', number = p_number, issued_at = p_issued_at, tries = 0, tried_at = null where order_id = p_order;
+  elsif p_status in ('void', 'allowance') then
+    if i.status = p_status then return false; end if;
+    if i.status <> 'issued' or not v_refunded then raise exception 'pay_mismatch'; end if;
+    update iv.pay_invoices set status = p_status where order_id = p_order;
+  elsif p_status = 'none' then
+    if i.status <> 'todo' or not v_refunded or i.tries is distinct from p_tries then return false; end if;
+    update iv.pay_invoices set status = 'none' where order_id = p_order;
+  else raise exception 'pay_mismatch'; end if;
+  return true;
+end $$;
+
+-- 權限：先全部收回，再逐項給。網站只讀畫面要的欄位，一欄都寫不進
+revoke all on function iv.check_order_entry(), iv.keep_payment(), iv.pay_plan(text), iv.pay_start(text, text, text, text, timestamptz), iv.pay_refund_block(uuid, timestamptz),
+  iv.pay_refund(uuid, timestamptz), iv.pay_paid(text, integer, text, text, timestamptz), iv.pay_unpaid(text, text, timestamptz), iv.pay_next(timestamptz), iv.pay_refunded(uuid, timestamptz),
+  iv.pay_refund_failed(uuid, integer), iv.pay_invoice_next(timestamptz), iv.pay_invoice_done(uuid, integer, text, text, timestamptz) from public;
+grant select (id, tenant_id, trade_no, plan, credits, amount, status, tax_id, carrier, barcode, created_by, created_at, paid_at, refunded_at) on iv.pay_orders to iv_app;
+grant select (order_id, tenant_id, status, number, issued_at) on iv.pay_invoices to iv_app;
+grant execute on function iv.pay_start(text, text, text, text, timestamptz), iv.pay_refund_block(uuid, timestamptz), iv.pay_refund(uuid, timestamptz) to iv_app;
+grant usage on schema iv to iv_pay;
+grant execute on function iv.pay_paid(text, integer, text, text, timestamptz), iv.pay_unpaid(text, text, timestamptz), iv.pay_next(timestamptz), iv.pay_refunded(uuid, timestamptz),
+  iv.pay_refund_failed(uuid, integer), iv.pay_invoice_next(timestamptz), iv.pay_invoice_done(uuid, integer, text, text, timestamptz) to iv_pay;
+reset role;

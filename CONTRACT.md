@@ -28,7 +28,7 @@
 | `ai_scores` | 每項能力：1–5 或 `null`、理由、引用的 `lines`（至少一筆，否則分數必須是 `null`）、模型、標準版本。沒有 `ai_score` 同意不能寫 |
 | `decisions` | `hire`、`again`、`no`；一定有人與理由（至少 5 個字）。只加不改。沒有任何排程或系統身分能寫 |
 | `closings` | 結案提醒、留用同意、匯出與刪除的時間。結案滿 30 天沒處理就停用應徵者 |
-| `quota_ledger` | 場次帳，只加不改：試用、購買、退回、使用。`interview_id` 唯一，確保只扣一次。網站身分不能自己加任何一種 |
+| `quota_ledger` | 場次帳，只加不改：試用、購買、退回、使用。`interview_id` 唯一，確保只扣一次。線上付款的購買與退回帶 `order_id`（見「付款」）。網站身分不能自己加任何一種 |
 | `devices` | 桌面 App 的裝置憑證：帳號、公司、憑證雜湊、到期（30 天）、作廢。成員停用或公司停用時立即無效 |
 | `ai_usage` | 公司、日期、用途、百萬分之一美元。不含內容 |
 
@@ -50,7 +50,7 @@
 - 被指派又還沒交分的負責人不能觸發 AI 評分。AI 分數每場每項能力只有一筆，不能重打。
 - 評分頁顯示引用前要再核對那句話現在仍是 `candidate` 說的，不是就不顯示那個分數並標示「引用已變動」。
 - `ai_usage` 的明細網站身分讀不到。`iv.company_overview()` 給管理員與至少負責一個職缺的人（不必同時是兩者；只有 `can_hire` 不算，讀告知版本也一樣）：剩餘場數、進行中還沒扣的場數、這個月 AI 用量（只算到昨天，以免看出剛剛有人觸發 AI）與上限、職缺數、應徵者數、面試數；不含任何姓名。欄位是 `interviews_left`（帳上餘額）、`interviews_pending`、`ai_used_micro_usd`、`ai_limit_micro_usd`、`jobs`、`candidates`、`interviews`。負責人以外的面試官不能呼叫。
-- 購買場次、結案停用等系統寫入不走 `iv_app`，到那幾項工作時由總控加新的資料庫檔與身分。
+- 系統寫入不走 `iv_app`：加場次走 `iv_pay`（見「付款」）；結案停用等到那幾項工作時由總控加新的資料庫檔與身分。
 - `iv` 底下所有函式（含 `0001` 的）`search_path` 一律是 `pg_catalog, pg_temp`，`pg_temp` 一定在最後；收回所有人在這個資料庫建暫存物件的權限。每個 SQL 檔在單一交易裡套用。
 - 面試 id 用過就不能再用（帳本裡有就拒絕），刪除應徵者後也一樣；查有沒有扣過要連公司一起比對。
 - 權限要在上鎖之後再查一次：開場、結束、交分、改說話者都是，途中被取消指派就拒絕。
@@ -131,6 +131,36 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 - 個資：申請（公司、統編、Email、姓名）開通就刪，沒完成的留 1 小時；寄送紀錄只有 Email 的雜湊與統編，留 24 小時。兩者都要等下一次清除才真的刪掉。
 - 開通的人是管理員，也有招募權限（不然只有一個人的公司開不了職缺）。
 - Email 已經是別家公司的成員也可以開：同一個帳號多一家公司，登入後到 `/choose` 選；原本的公司不受影響，也不會知道。
+
+## 付款（`db/0006_pay.sql`）
+綠界信用卡一次付清。20 場 NT$2,490、60 場 NT$5,990（含稅），價格與場數寫在 `iv.pay_plan`，網站送來的一律不看；改價要開新的 SQL 檔，`core/pay.ts` 的 `PLANS` 也要一起改。
+
+- **編號與順序**：0006 用到 0005 的 `tenants.tax_id` 與 `iv.tax_id_ok`，一定在 0005 之後套用，不能先上；0005 已經合併，不能再改。回復檔放在 `db/rollback/`（放在 `db/` 會被當成要套用的檔），先回復 0006 才能回復 0005；有任何一張訂單就不能回復。先套用 SQL，再上新版網站。
+- **身分**：`iv_pay` 只能執行下面的函式，沒有任何資料表的權限，不能登入。正式環境另開一個 `NOINHERIT`、只屬於 `iv_pay` 的登入帳號，放 `PAY_DATABASE_URL`；程式用 `core/db.ts` 的 `payDb()`，只用來記綠界的回覆與排程；下單、開始退款走 `as()`。網站的帳號切不成 `iv_pay`。
+- `pay_orders`：一筆訂單。`trade_no` 由資料庫產生，就是綠界的 `MerchantTradeNo`；狀態 `pending`、`paid`、`failed`、`expired`、`refunding`、`refunded`。`pay_invoices`：一張訂單最多一張發票，`relate_no` 重試時不變；狀態 `todo`、`issued`、`void`、`allowance`、`none`。只有公司管理員讀得到自己公司的，網站寫不進任何一欄。兩張表都不能刪，下單內容、綠界編號、發票號碼存了就不能改。不存卡號、銀行授權碼與金鑰。
+- 帳本帶 `order_id` 的列由觸發器核對：購買一張訂單只有一筆，場數和訂單一樣；退回只能收回整筆，或把剛收回的整筆加回來，而且訂單狀態要相符；收回後不能少於進行中還沒扣的場數。
+
+| 函式 | 誰用 | 做什麼 | 會丟的代碼 |
+|---|---|---|---|
+| `iv.pay_start(plan, carrier, barcode, tax_id, now)` → 訂單 | 網站 | 下單。發票統編用公司登記的，沒有才用填的（不會寫回公司資料） | `forbidden`、`bad_plan`、`bad_carrier`、`bad_tax_id`、`too_many_orders`（一家公司最多 20 筆待付款） |
+| `iv.pay_refund_block(id, now)` → 代碼或 `null` | 網站 | 現在為什麼不能退，`null` 是可以；畫面用 | |
+| `iv.pay_refund(id, now)` → 訂單 | 網站 | 開始退款：鎖公司、重查、收回場次、狀態變 `refunding`。提交之後才能問綠界，記下回傳的 `tries` | `forbidden`、`not_found`、`refund_state`、`refund_late`、`refund_used` |
+| `iv.pay_paid(trade_no, 金額, ecpay_no, auth_no, paid_at)` → 是不是第一次 | 收款 | 付款成立：加場次、建立待開的發票。通知與查詢都用它；重複送回 `false`。失敗或逾時之後才到的成功照算，退款後的不算 | `pay_mismatch` |
+| `iv.pay_unpaid(trade_no, 'failed' 或 'expired', now)` | 收款 | 只動 `pending`；`expired` 要下單滿一天 | `pay_mismatch` |
+| `iv.pay_next(now)` → 0 或 1 筆訂單 | 收款 | 領一筆該問綠界的（`pending` 去查、`refunding` 接著做），10 分鐘內不會再被領走 | |
+| `iv.pay_refunded(id, now)` | 收款 | 綠界確定退完 | `refund_state` |
+| `iv.pay_refund_failed(id, tries)` | 收款 | 確定一毛都沒退：場次加回來，回到 `paid`。`tries` 不是最後一次就回 `false`，什麼都不做 | |
+| `iv.pay_invoice_next(now)` → 0 或 1 張 | 收款 | 領一張要開（`issue`）或要作廢、折讓（`cancel`）的，帶購買人的 Email。`tries` 大於 1，或 `cancel` 但沒有號碼時，先用 `relate_no` 查綠界有沒有開過 | |
+| `iv.pay_invoice_done(id, tries, 狀態, 號碼, 開立時間)` | 收款 | 記結果。`cancel` 查到其實開過，先記 `issued`，下一次領到再作廢；查過確定沒開記 `none` | `pay_mismatch` |
+
+- **退款**：綠界的付款時間起未滿 168 小時，而且那一筆買的場次完全沒用過，才能退，一律全額。用掉的（含進行中還沒扣的）先算贈送的，再照付款先後算買的。
+- 不能在資料庫交易裡等綠界：領一筆、提交、問綠界、再開新的交易記結果。沒有明確結果就不記，留給下一次。
+- `now` 由程式傳入，只能用伺服器的時鐘，不能來自瀏覽器。
+- 上鎖順序是公司、訂單、發票。
+- 停用的管理員、停權的公司：已經付的錢照樣加場次。
+- 設定（`.env.example`）：`ECPAY_` 一個都沒有就是還沒開放購買；缺一部分就不啟動。正式網站不能用 `test`，正式一定要有收款公司的名稱與統編。
+- `next.config.mjs` 只替 `/pay` 這一頁放行一個綠界網址（依 `ECPAY_MODE`，建置時決定）。進 `/pay` 的連結要用一般的 `<a href="/pay">`，用 `<Link>` 會沿用上一頁的規則，表單送不出去。
+- 主選單的「購買場次」（`/pay`）只有公司管理員看得到，排在「成員」後面。
 
 ## 範圍
 `db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`scripts/`、`components/`、`next.config.mjs`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。

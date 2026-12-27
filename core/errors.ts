@@ -74,7 +74,16 @@ export const MESSAGES: Record<string, string> = {
   signup_tries: "輸入錯誤太多次，這組驗證碼已失效，請重新寄一次。",
   bad_code: "驗證碼不正確，請看信裡的 6 位數字。",
   signup_same_step: "這次沒有完成，請再按一次。",
-  tax_id_taken: "這個統編已經註冊。如果是你剛剛開通的，直接登入就可以；不是的話，請聯絡你們公司的管理員。"
+  tax_id_taken: "這個統編已經註冊。如果是你剛剛開通的，直接登入就可以；不是的話，請聯絡你們公司的管理員。",
+  pay_off: "現在還沒開放購買，請稍後再來。",
+  bad_plan: "請選擇要購買的方案：20 場或 60 場。",
+  bad_carrier: "請選擇發票要存到哪裡。選手機條碼的話，要填「/」開頭、共 8 碼的條碼。",
+  too_many_orders: "你們公司還有 20 筆訂單沒付款，暫時不能再下單。沒付款的訂單一天後會自動取消，之後就可以再買。",
+  pay_mismatch: "付款資料和訂單對不起來，沒有處理。請聯絡我們確認。",
+  refund_late: "付款已經超過 7 天，不能退款。",
+  refund_used: "這筆買的場次已經用過，或正在面試中使用，所以不能退款。",
+  refund_state: "這筆訂單現在不能退款：可能還沒付款、正在退款，或已經退過了。",
+  refund_failed: "這次退款沒有成功，場次已經加回來。請稍後再試一次。"
 };
 
 export class UserError extends Error {
