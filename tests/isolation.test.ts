@@ -71,8 +71,8 @@ async function hiringRows() {
   await put("insert into iv.closings (tenant_id, job_id, candidate_id) values ($1, $2, $3)", [t, jobA, candidate]);
   await put("insert into iv.devices (tenant_id, account_id, token_hash) values ($1, $2, $3)", [t, A.iv, "b".repeat(64)]);
   await put("insert into iv.ai_usage (tenant_id, day, purpose, micro_usd) values ($1, current_date, 'resume', 1)", [t]);
-  const order = await put(`insert into iv.pay_orders (tenant_id, trade_no, plan, credits, amount, status, tax_id, carrier, created_by, ecpay_no, auth_no, paid_at)
-    values ($1, 'ISOLATION1', 'pack20', 20, 2490, 'paid', '90000001', 'ecpay', $2, 'E1', '1', now()) returning id`, [t, A.admin]);
+  const order = await put(`insert into iv.pay_orders (tenant_id, trade_no, plan, credits, amount, status, tax_id, buyer_name, carrier, created_by, ecpay_no, auth_no, paid_at)
+    values ($1, 'ISOLATION1', 'pack20', 20, 2490, 'paid', '90000001', '甲公司', 'ecpay', $2, 'E1', '1', now()) returning id`, [t, A.admin]);
   await put("insert into iv.pay_invoices (order_id, tenant_id, relate_no) values ($1, $2, 'ISOLATION1')", [order, t]);
 }
 
@@ -137,22 +137,24 @@ test("the app holds exactly these rights and nothing else", async () => {
   assert.deepEqual(Object.values(role), [false, false, false, false]);
 });
 
-test("收款身分只有這幾個函式；加場次的函式網站一個都不能執行", async () => {
-  const [r] = await on.tx((q) => q(`select array(select p.proname::text from pg_proc p where p.pronamespace = 'iv'::regnamespace and has_function_privilege('iv_pay', p.oid, 'execute') order by 1) as functions,
+test("收款與營運身分只有這幾個函式；加場次的函式網站一個都不能執行", async () => {
+  const held = async (role: string) => (await on.tx((q) => q(`select array(select p.proname::text from pg_proc p where p.pronamespace = 'iv'::regnamespace and has_function_privilege('$ROLE', p.oid, 'execute') order by 1) as functions,
     array(select c.relname::text from pg_class c where c.relnamespace = 'iv'::regnamespace and c.relkind in ('r', 'p', 'v', 'm')
-      and (has_any_column_privilege('iv_pay', c.oid, 'select, insert, update, references') or has_table_privilege('iv_pay', c.oid, 'delete, truncate, trigger'))) as tables,
-    array(select g.rolname::text from pg_auth_members m join pg_roles g on g.oid = m.roleid where m.member = 'iv_pay'::regrole) as groups,
-    array(select m.member::regrole::text from pg_auth_members m where m.roleid = 'iv_pay'::regrole and m.member in ('iv_app'::regrole, 'iv_owner'::regrole)) as members,
-    (select rolsuper or rolbypassrls or rolcreaterole or rolcreatedb or rolreplication or rolcanlogin from pg_roles where rolname = 'iv_pay') as wide`));
-  const functions = ["pay_invoice_done", "pay_invoice_next", "pay_next", "pay_paid", "pay_refund_failed", "pay_refunded", "pay_unpaid"];
-  assert.deepEqual(r, { functions, tables: [], groups: [], members: [], wide: false });
-  for (const f of [...functions, "pay_plan", "check_order_entry", "keep_payment"])
+      and (has_any_column_privilege('$ROLE', c.oid, 'select, insert, update, references') or has_table_privilege('$ROLE', c.oid, 'delete, truncate, trigger'))) as tables,
+    array(select g.rolname::text from pg_auth_members m join pg_roles g on g.oid = m.roleid where m.member = '$ROLE'::regrole) as groups,
+    array(select m.member::regrole::text from pg_auth_members m where m.roleid = '$ROLE'::regrole and m.member in ('iv_app'::regrole, 'iv_owner'::regrole, 'iv_pay'::regrole, 'iv_ops'::regrole)) as members,
+    (select rolsuper or rolbypassrls or rolcreaterole or rolcreatedb or rolreplication or rolcanlogin from pg_roles where rolname = '$ROLE') as wide`.replaceAll("$ROLE", role))))[0];
+  const functions = ["pay_invoice_done", "pay_invoice_next", "pay_next", "pay_paid", "pay_pause", "pay_refund_failed", "pay_refunded", "pay_stuck", "pay_swept", "pay_unpaid"];
+  const rest = { tables: [], groups: [], members: [], wide: false };
+  assert.deepEqual(await held("iv_pay"), { functions, ...rest });
+  assert.deepEqual(await held("iv_ops"), { functions: ["pay_close_refund", "pay_stuck"], ...rest });
+  for (const f of [...functions, "pay_close_refund", "pay_buyer", "pay_plan", "check_order_entry", "keep_payment"])
     assert.deepEqual(await on.tx((q) => q("select proname from pg_proc where pronamespace = 'iv'::regnamespace and proname = $1 and has_function_privilege('iv_app', oid, 'execute')", [f])), [], f);
 });
 
 test("付款：別家公司、不是管理員的人，都不能下單、查或退；付款紀錄誰都不能刪改", async () => {
   const [o] = await on.tx((q) => q("select id from iv.pay_orders where tenant_id = $1", [A.tenant])), at = new Date();
-  const start = (who: Who) => run(who, (q) => q("select id from iv.pay_start('pack20', 'ecpay', null, '90000001', $1)", [at]));
+  const start = (who: Who) => run(who, (q) => q("select id from iv.pay_start('pack20', 'ecpay', null, '90000001', '甲公司', $1)", [at]));
   for (const who of [a("lead"), a("iv"), { me: B.admin, tenant: A.tenant }, { me: null, tenant: A.tenant }, { me: A.admin, tenant: null }, { me: null, tenant: null }]) {
     await fails("forbidden", start(who));
     await fails("forbidden", run(who, (q) => q("select iv.pay_refund($1, $2)", [o!.id, at])));
@@ -162,8 +164,8 @@ test("付款：別家公司、不是管理員的人，都不能下單、查或�
   }
   await fails("not_found", run(b("admin"), (q) => q("select iv.pay_refund($1, $2)", [o!.id, at])));
   assert.equal((await run(a("admin"), (q) => q("select id from iv.pay_orders")))[0]!.id, o!.id);
-  await fails("forbidden", run(a("admin"), (q) => q("select ecpay_no from iv.pay_orders")));
-  for (const sql of ["delete from iv.pay_invoices", "delete from iv.pay_orders", "update iv.pay_orders set amount = 1", "update iv.pay_orders set credits = 60", `update iv.pay_orders set tenant_id = '${B.tenant}'`,
+  for (const sql of ["select ecpay_no from iv.pay_orders", "select closings from iv.pay_orders", "select * from iv.pay_state", "update iv.pay_state set swept_at = now()"]) await fails("forbidden", run(a("admin"), (q) => q(sql)));
+  for (const sql of ["delete from iv.pay_invoices", "delete from iv.pay_orders", "update iv.pay_orders set amount = 1", "update iv.pay_orders set credits = 60", "update iv.pay_orders set buyer_name = '別人'", `update iv.pay_orders set tenant_id = '${B.tenant}'`,
     "update iv.pay_orders set ecpay_no = 'E2'", "update iv.pay_orders set id = gen_random_uuid()", "update iv.pay_invoices set relate_no = 'X'"]) {
     await fails("forbidden", run(a("admin"), (q) => q(sql)));
     await fails("append_only", on.tx((q) => q(sql)));

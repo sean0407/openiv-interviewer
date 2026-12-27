@@ -7,13 +7,14 @@ do $$ begin
   if exists (select 1 from iv.pay_orders) then raise exception 'pay_orders_exist'; end if;
 end $$;
 drop trigger check_order_entry on iv.quota_ledger;
-drop function iv.pay_start(text, text, text, text, timestamptz), iv.pay_refund_block(uuid, timestamptz), iv.pay_refund(uuid, timestamptz), iv.pay_paid(text, integer, text, text, timestamptz),
+drop function iv.pay_start(text, text, text, text, text, timestamptz), iv.pay_refund_block(uuid, timestamptz), iv.pay_refund(uuid, timestamptz), iv.pay_paid(text, integer, text, text, timestamptz),
   iv.pay_unpaid(text, text, timestamptz), iv.pay_next(timestamptz), iv.pay_refunded(uuid, timestamptz), iv.pay_refund_failed(uuid, integer), iv.pay_invoice_next(timestamptz),
-  iv.pay_invoice_done(uuid, integer, text, text, timestamptz), iv.pay_plan(text), iv.check_order_entry();
+  iv.pay_invoice_done(uuid, integer, text, text, timestamptz), iv.pay_swept(timestamptz), iv.pay_pause(timestamptz), iv.pay_stuck(timestamptz),
+  iv.pay_close_refund(text, boolean, text, timestamptz), iv.pay_buyer(text), iv.pay_plan(text), iv.check_order_entry();
 -- 這一欄的外鍵、檢查與索引會一起消失
 alter table iv.quota_ledger drop column order_id;
-drop table iv.pay_invoices, iv.pay_orders;
+drop table iv.pay_invoices, iv.pay_orders, iv.pay_state;
 drop function iv.keep_payment();
-revoke usage on schema iv from iv_pay;
+revoke usage on schema iv from iv_pay, iv_ops;
 reset role;
-drop role iv_pay;
+drop role iv_pay, iv_ops;
