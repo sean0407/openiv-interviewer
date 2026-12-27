@@ -10,7 +10,7 @@
 - 應徵者用自己專屬的連結，期限內可以重複使用，只碰得到自己那一筆的告知、同意、更正與覆核。連結只存雜湊，30 天到期，可作廢。
 
 ## 資料表（`db/0002_hiring.sql`，一次建好；`iv` 底下）
-為了規則需要（例如曾任負責人的紀錄）可以另加內部表，但網站身分完全沒有權限，`tenant_id`、RLS、稽核照舊，公司刪除時一起刪。
+為了規則需要（例如曾任負責人的紀錄）可以另加內部表，但網站身分完全沒有權限，`tenant_id`、RLS、稽核照舊，公司刪除時一起刪。只有 `signups`、`signup_sends` 例外：申請時還沒有公司，沒有 `tenant_id`，也不寫稽核（見「公司註冊」）。
 | 表 | 內容與規則 |
 |---|---|
 | `standards` | 職缺的評分標準，`job_id`＋`version`。`draft` 可改；定案（`final`）後不可改，要改就開新版本 |
@@ -50,7 +50,7 @@
 - 被指派又還沒交分的負責人不能觸發 AI 評分。AI 分數每場每項能力只有一筆，不能重打。
 - 評分頁顯示引用前要再核對那句話現在仍是 `candidate` 說的，不是就不顯示那個分數並標示「引用已變動」。
 - `ai_usage` 的明細網站身分讀不到。`iv.company_overview()` 給管理員與至少負責一個職缺的人（不必同時是兩者；只有 `can_hire` 不算，讀告知版本也一樣）：剩餘場數、進行中還沒扣的場數、這個月 AI 用量（只算到昨天，以免看出剛剛有人觸發 AI）與上限、職缺數、應徵者數、面試數；不含任何姓名。欄位是 `interviews_left`（帳上餘額）、`interviews_pending`、`ai_used_micro_usd`、`ai_limit_micro_usd`、`jobs`、`candidates`、`interviews`。負責人以外的面試官不能呼叫。
-- 購買場次、開通公司、結案停用等系統寫入不走 `iv_app`，到那幾項工作時由總控加新的資料庫檔與身分。
+- 購買場次、結案停用等系統寫入不走 `iv_app`，到那幾項工作時由總控加新的資料庫檔與身分。
 - `iv` 底下所有函式（含 `0001` 的）`search_path` 一律是 `pg_catalog, pg_temp`，`pg_temp` 一定在最後；收回所有人在這個資料庫建暫存物件的權限。每個 SQL 檔在單一交易裡套用。
 - 面試 id 用過就不能再用（帳本裡有就拒絕），刪除應徵者後也一樣；查有沒有扣過要連公司一起比對。
 - 權限要在上鎖之後再查一次：開場、結束、交分、改說話者都是，途中被取消指派就拒絕。
@@ -108,6 +108,27 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 | `POST /api/desk/interviews/<id>/end` | | `{ended_at}`；重送相同 |
 
 錯誤格式 `{"error": {"code", "message"}}`；沒有權限和不存在都回 404。
+
+## 公司註冊（`db/0005_signup.sql`）
+不用先登入：填公司名稱、統編、公司 Email、姓名 → 寄 6 位數驗證碼 → 輸入正確才開通 → 用同一個 Email 以 Google 登入。網站身分只能走下面的函式，用 `{ me: null, tenant: null }` 呼叫，**一個函式一個交易**：
+
+| 函式 | 做什麼 | 會拒絕的代碼 |
+|---|---|---|
+| `iv.signup_start(公司, 統編, email, 姓名)` → `token, code` | 申請與重寄都用它，同一個 Email 舊的那份立刻失效。交易提交之後才寄信；`token` 給瀏覽器（放 httpOnly cookie，不放網址），`code` 只能放進信裡，不能回給瀏覽器、不能寫進記錄 | `bad_company`、`bad_name`、`bad_tax_id`、`bad_signup_email`、`free_email`、`signup_wait`、`signup_busy` |
+| `iv.signup_check(token, code)` | 只記一次輸入，對或錯都一樣沒有回答 | `signup_expired`、`signup_tries`、`bad_code`（不是 6 位數，不算一次） |
+| `iv.signup_open(token)` | 上一步提交之後，在另一個交易呼叫：猜錯是 `bad_code`；對的話，公司、帳號、管理員、試用 3 場、稽核在同一個交易成立，申請刪掉 | `bad_code`、`signup_tries`、`signup_expired`、`tax_id_taken`、`signup_same_step`（和上一步放在同一個交易，是程式寫錯） |
+| `iv.signup_purge()` | 清掉過期的，排程至少每小時一次；`signup_start` 也會順手清 | |
+
+- 分兩步是為了猜錯的次數一定記得到：對錯只有在次數提交之後才問得到，取消交易的人也得不到答案。
+- 統編：財政部檢查碼規則（來源寫在 SQL 檔），存成半形 8 碼，放在 `tenants.tax_id`，資料庫保證唯一，停權的公司也佔著。**只驗格式，不代表公司真的存在，也不代表申請人屬於那家公司**；付款時再核對。腳本開的舊公司沒有統編（`null`），所以擋不住同一家公司再註冊一次，要由人補上統編。
+- 試用每家公司最多一筆，資料庫保證。
+- Email：轉半形、小寫、去掉結尾的點。不收 `+` 標籤（Google 登入拿到的 Email 沒有標籤，會登不進來）、不收中文網域（程式先轉成 `xn--` 再送）。免費信箱清單寫在 `iv.free_email`，連子網域一起擋；要加網域就開新的 SQL 檔。清單不可能完整。
+- 驗證碼 10 分鐘有效、最多輸入 5 次（猜對的也算）；猜對之後要在申請後 1 小時內開通。只存雜湊，和沒有存的 `token` 一起算。
+- 寄送上限（含重寄）：同一 Email 每小時 5 次、同一統編每小時 10 次、全站 24 小時 500 次。IP 的限制由網站做。
+- 不洩漏：統編或 Email 註冊過沒有，`signup_start` 與 `signup_check` 的回答都一樣；`tax_id_taken` 只有驗證過 Email 的人看得到。
+- 個資：申請（公司、統編、Email、姓名）開通就刪，沒完成的留 1 小時；寄送紀錄只有 Email 的雜湊與統編，留 24 小時。兩者都要等下一次清除才真的刪掉。
+- 開通的人是管理員，也有招募權限（不然只有一個人的公司開不了職缺）。
+- Email 已經是別家公司的成員也可以開：同一個帳號多一家公司，登入後到 `/choose` 選；原本的公司不受影響，也不會知道。
 
 ## 範圍
 `db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`scripts/`、`components/`、`next.config.mjs`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
