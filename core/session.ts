@@ -32,6 +32,7 @@ const current = cache(async () => {
   const s = open((await cookies()).get(COOKIE)?.value, secret());
   if (!s) return null;
   const all = await as({ me: s.me, tenant: s.device ? s.tenant : null }, async (q) => {
+    if (s.device) await q("select iv.device_seen($1)", [s.device]);
     // App 的登入：憑證每次都查，作廢、過期、停用就等同沒登入；而且只有憑證的那一家公司
     if (s.device && !(await q("select 1 from iv.devices where token_hash = $1 and revoked_at is null and expires_at > now()", [s.device])).length) return null;
     const mine = (await q("select * from iv.my_tenants()")) as Company[];

@@ -202,3 +202,6 @@ export function unpack(v: string | undefined): Kept | null {
 }
 export const cookieOptions = (env: Record<string, string | undefined> = process.env): { httpOnly: boolean; secure: boolean; sameSite: "lax" | "strict"; path: string; maxAge: number } =>
   ({ httpOnly: true, secure: env.NODE_ENV === "production", sameSite: "lax", path: "/signup", maxAge: 3600 });
+
+/** 清掉過期、沒完成的申請與寄送紀錄。排程每小時叫一次，見 app/signup/sweep/route.ts。 */
+export const purge = async (): Promise<void> => void (await as({ me: null, tenant: null }, (q) => q("select iv.signup_purge()")));

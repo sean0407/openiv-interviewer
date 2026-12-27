@@ -34,6 +34,7 @@ export async function Shell({ children }: { children: ReactNode }) {
                 </form>
               )}
               <Theme />
+              {!inApp && <Link href="/devices" className="button quiet">登入的電腦</Link>}
               {/* App 攔下這個連結，走它自己的登出：還有字沒送出會先問 */}
               {inApp ? <a href="tauri://localhost/sign-out" className="button quiet">登出</a> : <form action={signOut}><button className="quiet">登出</button></form>}
             </div>

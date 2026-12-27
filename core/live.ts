@@ -157,8 +157,9 @@ export function deskCode(who: Staff, challenge: string, now = Date.now()): strin
   return `${body}.${sign("desk-code", body).toString("base64url")}`;
 }
 
-/** 用代碼換裝置憑證；資料庫只存雜湊。任何不對都丟 state。me、tenant 讓 App 知道留在電腦裡的字是誰的。 */
-export async function deskToken(code: unknown, verifier: unknown): Promise<{ token: string; expires_at: Date } & Staff> {
+/** 用代碼換裝置憑證；資料庫只存雜湊。任何不對都丟 state。me、tenant 讓 App 知道留在電腦裡的字是誰的。
+ * system 是 App 說的系統種類，只認得 mac 與 windows，其他一律記成 unknown，不留原文。 */
+export async function deskToken(code: unknown, verifier: unknown, system?: unknown): Promise<{ token: string; expires_at: Date } & Staff> {
   const bad = () => new UserError("state");
   if (typeof code !== "string" || code.length > 1000 || typeof verifier !== "string" || !/^[\w.~-]{43,128}$/.test(verifier)) throw bad();
   const [body, given, more] = code.split(".");
@@ -170,12 +171,12 @@ export async function deskToken(code: unknown, verifier: unknown): Promise<{ tok
   // 憑證由代碼算出來，雜湊在資料庫是唯一的：同一個代碼再換一次會撞到，所以只能用一次，好幾台伺服器也一樣
   const token = sign("desk-token", `${body}\0${verifier}`).toString("base64url");
   try {
-    const [row] = await as({ me, tenant }, (q) => q("insert into iv.devices (tenant_id, account_id, token_hash) values ($1, $2, $3) returning expires_at", [tenant, me, hashed(token)]));
+    const [row] = await as({ me, tenant }, (q) => q("insert into iv.devices (tenant_id, account_id, token_hash, system) values ($1, $2, $3, $4) returning expires_at", [tenant, me, hashed(token), system === "mac" || system === "windows" ? system : "unknown"]));
     return { token, expires_at: row!.expires_at as Date, me, tenant };
   } catch (e) {
-    // 用過了，或這段時間裡被停用（資料列規則不准）；其他照原樣丟，App 才會說暫時不行
+    // 用過了，或這段時間裡被停用（資料列規則不准，或排在停用後面的 iv.check_device 丟 state）；其他照原樣丟，App 才會說暫時不行
     const { code: why, message } = e as { code?: string; message?: string };
-    if (why === "23505" || (why === "42501" && message?.includes("row-level security"))) throw bad();
+    if (why === "23505" || message === "state" || (why === "42501" && message?.includes("row-level security"))) throw bad();
     throw e;
   }
 }
@@ -185,9 +186,18 @@ const bearer = (authorization: string | null) => /^Bearer ([\w-]{43,200})$/i.exe
 /** 裝置憑證是誰的。作廢、過期、停用、停權都丟 signed_out。 */
 export async function deviceOwner(authorization: string | null): Promise<Staff> {
   const token = bearer(authorization);
-  const [row] = token ? await as({ me: null, tenant: null }, (q) => q("select account_id, tenant_id from iv.device($1)", [token])) : [];
+  const [row] = token ? await as({ me: null, tenant: null }, async (q) => {
+    // 先記再看：剛好有人正在登出這一台，會等他做完，下面看到的就是已經作廢
+    await q("select iv.device_seen($1)", [hashed(token)]);
+    return q("select account_id, tenant_id from iv.device($1)", [token]);
+  }) : [];
   if (!row) throw new UserError("signed_out");
   return { me: row.account_id as string, tenant: row.tenant_id as string };
+}
+/** 這張憑證是不是被登出（作廢）的，過期不算。App 看到才會停止收音。 */
+export async function deviceRevoked(authorization: string | null): Promise<boolean> {
+  const token = bearer(authorization);
+  return !!token && !!(await as({ me: null, tenant: null }, (q) => q("select iv.device_revoked($1) as yes", [token])))[0]!.yes;
 }
 /** 這張憑證的雜湊，放進 App 的網頁登入（core/token.ts 的 device）。先用 deviceOwner 確認有效。 */
 export const deviceMark = (authorization: string | null) => hashed(bearer(authorization)!);

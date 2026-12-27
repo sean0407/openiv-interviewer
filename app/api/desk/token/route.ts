@@ -3,6 +3,6 @@ import { deskToken } from "../../../../core/live.ts";
 import { read, reply, say } from "../desk.ts";
 
 export const POST = (request: Request) => reply(async () => {
-  const { code, verifier } = await read(request);
-  return say(await deskToken(code, verifier));
+  const { code, verifier, system } = await read(request);
+  return say(await deskToken(code, verifier, system));
 });

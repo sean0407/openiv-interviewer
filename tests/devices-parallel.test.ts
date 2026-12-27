@@ -74,3 +74,27 @@ check("停用、啟用、換憑證、使用、登出全部擠在一起：沒有�
     assert.deepEqual(await left(w), []);
   }
 });
+
+check("營運先鎖公司、再停用成員，同時管理員在「成員」停用同一個人：先後都不會互相卡死，兩邊都成功或說得出是別人剛改過", async (w) => {
+  const iv = w.c.iv;
+  for (const first of ["ops", "admin"] as const) {
+    await exchange(iv, pg.app);
+    let go!: () => void, got!: () => void;
+    const gate = new Promise<void>((f) => { go = f; }), reached = new Promise<void>((f) => { got = f; });
+    // 和 0011 的 iv.ops_set_member 同一個順序：公司 → 成員。先做的那次停在兩個鎖中間，等管理員也卡住才往下
+    const ops = (stop: boolean) => pg.owner.tx(async (q) => {
+      await q("select 1 from iv.tenants where id = $1 for no key update", [iv.tenant]);
+      if (stop) { got(); await gate; }
+      await q("select 1 from iv.memberships where tenant_id = $1 and account_id = $2 for no key update", [iv.tenant, iv.me]);
+      await q("update iv.memberships set active = false where tenant_id = $1 and account_id = $2", [iv.tenant, iv.me]);
+    });
+    const held = hold(pg.app, "none", iv.tenant, /update iv\.memberships/);
+    const both = first === "ops" ? await overlap<unknown, unknown>(pg, { db: pg.owner, reached, go }, ops(true), () => active(w, false)) : await overlap<unknown, unknown>(pg, held, active(w, false, held.db), () => ops(false));
+    const [a, b] = both.map(({ error }) => error && codeOf(error));
+    assert.equal(a, undefined, "先到的要成功");
+    assert.ok(b === undefined || b === "changed", `後到的：${b}`);
+    assert.deepEqual(await left(w), []);
+    await active(w, true);
+    assert.deepEqual(await left(w), []);
+  }
+});

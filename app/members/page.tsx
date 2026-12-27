@@ -29,22 +29,25 @@ export default async function Members() {
       </section>
       <section className="card">
         <h2>目前成員（{list.length}）</h2>
-        <ul className="people">
-          {list.map((p) => (
-            <li key={p.account_id}>
-              <div className="who"><strong>{p.name}</strong><span>{p.email}</span></div>
-              <Form action={editPerson} className="checks" label={`${p.name} 的權限`}>
-                <Fragment key={p.version}>
-                <input type="hidden" name="account" value={p.account_id} /><input type="hidden" name="version" value={p.version} />
-                <label><input type="checkbox" name="hire" defaultChecked={p.can_hire} />可開職缺</label>
-                <label><input type="checkbox" name="admin" defaultChecked={p.is_admin} />管理員</label>
-                <label><input type="checkbox" name="active" defaultChecked={p.active} />啟用</label>
-                </Fragment>
-                <button>儲存</button>
-              </Form>
-            </li>
-          ))}
-        </ul>
+        <div className="stack">
+          <p>停用後，這個人登入 OpenSaid App 的電腦會全部登出；重新啟用後，要在電腦上重新登入。</p>
+          <ul className="people">
+            {list.map((p) => (
+              <li key={p.account_id}>
+                <div className="who"><strong>{p.name}</strong><span>{p.email}</span></div>
+                <Form action={editPerson} className="checks" label={`${p.name} 的權限`}>
+                  <Fragment key={p.version}>
+                  <input type="hidden" name="account" value={p.account_id} /><input type="hidden" name="version" value={p.version} />
+                  <label><input type="checkbox" name="hire" defaultChecked={p.can_hire} />可開職缺</label>
+                  <label><input type="checkbox" name="admin" defaultChecked={p.is_admin} />管理員</label>
+                  <label><input type="checkbox" name="active" defaultChecked={p.active} />啟用</label>
+                  </Fragment>
+                  <button>儲存</button>
+                </Form>
+              </li>
+            ))}
+          </ul>
+        </div>
       </section>
     </Shell>
   );
