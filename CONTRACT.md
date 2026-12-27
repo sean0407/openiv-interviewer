@@ -101,6 +101,35 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 - 頁面測試：`tests/pages/<名稱>*.ts` 預設匯出 `async (t: Pages) => void`，由 `npm run test:pages` 依檔名順序執行。`Pages`（在 `scripts/pages-kit.ts`）有 `browser`、`base`、`as(email)`（登入後的 Page）、`look(page, name)`（320、375、1366 寬各量版面並截圖）、`answer(用途, 回覆)`（改寫 `IV_FAKE_AI`，回覆是 `undefined` 就拿掉）、`db`（資料庫擁有者的查詢，只用來準備與核對資料）。每個檔案自己準備資料，不依賴別的檔案；開始前會關掉所有視窗、清空 `answer`。任何分頁的瀏覽器錯誤、伺服器回 5xx 都算沒通過：每個檔用 `tests/pages-strict.ts` 的 `strict()` 包起來匯出，那個檔當場失敗；刻意製造的錯誤要在 `strict` 的第二個參數逐一寫明是哪一種、為什麼。只給測試用的頁面取名 `page.dev.tsx`、`route.dev.ts`，正式版不會有。
 - 應徵者的連結是 `/c/<token>`，不用登入；頁面不能被搜尋引擎收錄，也不能把 token 送到別的網站（`Referrer-Policy: no-referrer`），也不快取；`next.config.mjs` 已經替 `/c/` 底下全部設好。
 
+## 網頁的安全規則（CSP）
+桌面 App 的視窗就是這個網站，頁面被塞進程式就叫得動收音、登出等指令。所以只有帶著「這一次請求的隨機碼（nonce）」的程式可以跑。依據是 Next 16.5 隨附的文件 `node_modules/next/dist/docs/app/`（`guides/content-security-policy.md`、`api-reference/file-conventions/proxy.md`）。
+
+**誰產生**：根目錄 `proxy.ts`（Next 16 起 `middleware` 改名 `proxy`，只能有一個，跑在 Node）。每個請求做一份規則，同時放進**交給頁面的請求標頭**與**回應標頭**：Next 從請求的 `Content-Security-Policy` 讀出 nonce，自己加在它產生的程式標籤上。瀏覽器自己帶來的同名標頭一定要蓋掉，不然別人可以指定 nonce。
+
+| 項目 | 正式版 | 只有開發時多 |
+|---|---|---|
+| `script-src` | `'self' 'nonce-…' 'strict-dynamic'` | `'unsafe-eval'`（React 要用） |
+| `style-src` | `'self'` | `'unsafe-inline'`（Next 的工具列與錯誤視窗會插行內樣式，沒有地方給 nonce） |
+| `connect-src` | `'self' ipc: http://ipc.localhost`（桌面 App 叫外殼用） | |
+| `form-action` | `'self'`；只有 `/pay` 多一個綠界網址，照 `ECPAY_MODE`；沒設定或打錯就不放 | |
+| 其他 | `default-src 'self'`、`img-src 'self' data:`、`object-src 'none'`、`base-uri 'none'`、`frame-ancestors 'none'` | |
+
+- 項目剛好這九個，不多不少；一個回應只有一份。
+- nonce：`crypto` 產生，至少 128 位元，每個請求都不同；不寫紀錄、不放進別的標頭（不用 `x-nonce`）、`proxy.ts` 不 `console`。
+- 涵蓋：除了 `/_next/` 底下的檔案，全部都要經過，包括 404、錯誤頁、`/c/`、API、轉址、送出、預先載入。文件建議略過預先載入，這裡不照做：沒經過的回應沒有規則，瀏覽器帶來的 nonce 也會被 Next 拿去用。
+- `next.config.mjs` 的 CSP 只剩程式與樣式檔用得到，寫 `default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`；`proxy.ts` 的會蓋掉它，不會變兩份（實測）。其他標頭與 `/c/` 的標頭留在原處。
+- `'strict-dynamic'` 讓「自己網站的檔案」也要有 nonce，塞一個 `<script src="/某個下載網址">` 沒用。代價：已經在跑的程式用 `createElement("script")` 建的會被相信，所以不要拿資料去建 script。
+
+**寫頁面時**：不能有行內樣式與行內程式（`style=`、`<style>`、`<script>`、`dangerouslySetInnerHTML`、`next/script`）；樣式放 `.css`。`components/form.tsx` 的 `<style>` 要搬到 `app/globals.css`。
+
+**動態頁與速度**：帶 nonce 的頁面不能先存好或快取，每次都要當場產生。`app/layout.tsx` 會讀 cookie，所以改之前全部頁面就已經是動態，**沒有任何頁面因此變慢成動態**，多的只有每個請求產生一次亂數。之後不能用 `force-static`、`revalidate`、`generateStaticParams`、`use cache`、PPR，也不能讓 CDN 快取頁面。建置時唯一先存好的是 Next 自己產的 `_global-error.html`，實際出錯時不會送出它（實測），最外層的錯誤頁照常按得動。
+
+**檢查**（寫功能的人不能改）
+- `tests/csp.test.ts`：標頭、漏掉的網址、原始碼。
+- `tests/pages-strict.ts`：每個頁面檢查打開的每一頁都自動看規則、nonce 重複與瀏覽器的違規訊息，不用另外寫。
+- `tests/pages/csp.ts`：從 `app/` 自動找出每一頁，塞程式進資料與網頁，看擋不擋得住。新頁面自動涵蓋；網址有 `[參數]` 的要在 `VALUES` 加一行，沒加就失敗。
+- `node tests/csp-verify.ts`：建置正式版再試一次。改到 `proxy.ts`、`next.config.mjs`、`app/layout.tsx`、錯誤頁或升級 Next 時要跑，上線前也要跑。
+
 ## 桌面 App 用的 HTTP
 桌面 App 用系統瀏覽器登入後，拿到只屬於這台裝置的憑證，權限等同本人。
 
@@ -282,7 +311,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 
 ### 上線前清單
 正式給人用之前要做完，做完一項刪一項：
-- [ ] 網站的 CSP 把 `script-src 'unsafe-inline'` 改成 nonce。App 的視窗就是這個網站，頁面被塞進程式就叫得動上面那張表的指令。
+- [ ] 網站的 CSP 改用 nonce（見「網頁的安全規則」），`node tests/csp-verify.ts` 全過。App 的視窗就是這個網站，頁面被塞進程式就叫得動上面那張表的指令。
 
 ## 公司註冊（`db/0005_signup.sql`）
 不用先登入：填公司名稱、統編、公司 Email、姓名 → 寄 6 位數驗證碼 → 輸入正確才開通 → 用同一個 Email 以 Google 登入。網站身分只能走下面的函式，用 `{ me: null, tenant: null }` 呼叫，**一個函式一個交易**：
@@ -514,7 +543,7 @@ AI 不替人決定：不排名、不算總分或平均、不預選、不寫「�
   - `PAY_SALES`：沒寫或 `on` 照賣；`off` 只停止下單（代碼 `sales_off`，頁面寫「暫停購買」，沒有「前往付款」），看紀錄、退款、通知、發票、排程照常。寫成別的先當作 `off`，也算寫錯，排程照做但 `done` 是 false。
   - 沒有任何 `ECPAY_`：還沒開放購買。還有待付款、退款中、發票沒處理完的，排程回 `done: false`；要停賣請用 `PAY_SALES=off`，不要拿掉金鑰。
   - 缺一部分、寫錯或混用：只關掉付款，網站照常啟動。啟動時與每次排程記一行 `[pay]` 與變數名稱（不含值），排程回 `done: false`。`paySetup(env)` 不丟錯，回 `{config, sales, wrong}`；`site()` 與 `checkPay()` 都用它。
-- `next.config.mjs` 只替 `/pay` 這一頁放行一個綠界網址（依 `ECPAY_MODE`，建置時決定）。進 `/pay` 的連結要用一般的 `<a href="/pay">`，用 `<Link>` 會沿用上一頁的規則，表單送不出去。
+- `proxy.ts` 只替 `/pay` 這一頁放行一個綠界網址（依 `ECPAY_MODE`，啟動時決定，換模式不用重新建置；見「網頁的安全規則」）。進 `/pay` 的連結要用一般的 `<a href="/pay">`，用 `<Link>` 會沿用上一頁的規則，表單送不出去。
 - 主選單的「購買場次」（`/pay`）只有公司管理員看得到，排在「成員」後面。
 
 **上線要做**
@@ -528,5 +557,5 @@ AI 不替人決定：不排名、不算總分或平均、不預選、不寫「�
 8. 預覽網站與本機不可以接正式資料庫：`DATABASE_URL`、`PAY_DATABASE_URL` 的正式值只放在正式環境。測試收款接到正式資料庫，會用假的錢加真的場次。
 
 ## 範圍
-`db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`scripts/`、`components/`、`next.config.mjs`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
+`db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`scripts/`、`components/`、`next.config.mjs`、`proxy.ts`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
 `ivw:jobs`→`app/jobs/`、`core/standards.ts`；`ivw:candidates`→`app/candidates/`、`app/c/`、`core/candidates.ts`；`ivw:live`→`app/api/desk/`、`app/interviews/`、`core/live.ts`；`ivw:desktop`→`desktop/`；`ivw:score`→`app/scores/`、`core/scores.ts`；`ivw:decide`→`app/compare/`、`core/decisions.ts`；`ivw:quota`→`core/quota.ts`；`ivw:pay`→`app/pay/`、`core/pay.ts`；`ivw:signup`→`app/signup/`、`core/signup.ts`；`ivw:closing`→`app/closing/`、`core/closing.ts`，以及首頁、應徵者名單與應徵者頁連到它的連結；`ivw:ops`→`app/ops/`、`core/ops.ts`。各自的測試是 `tests/<名稱>*.test.ts` 與 `tests/pages/<名稱>*.ts`，伺服器動作放在各自資料夾的 `actions.ts`。

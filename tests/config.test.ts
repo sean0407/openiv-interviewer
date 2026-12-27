@@ -21,7 +21,7 @@ test("/c/ 不送來源網址、不被收錄、不快取；其他頁不變", asyn
   for (const path of ["/c/token", "/c/token/more"]) {
     const h = at(path);
     assert.deepEqual([h["Referrer-Policy"], h["X-Robots-Tag"], h["Cache-Control"]], ["no-referrer", "noindex, nofollow", "no-store"], path);
-    assert.ok(h["Content-Security-Policy"] && h["X-Content-Type-Options"], path);
+    assert.ok(h["Content-Security-Policy"] && h["X-Content-Type-Options"], path); // 頁面真正用的規則在 proxy.ts，見 csp.test.ts
   }
   for (const path of ["/", "/candidates", "/compare", "/jobs/c"]) {
     const h = at(path);

@@ -113,20 +113,4 @@ for (const live of [false, true])
     assert.ok(["/Cashier/QueryTradeInfo/V5", "/CreditDetail/DoAction", "/B2CInvoice/Issue", "/B2CInvoice/Invalid", "/B2CInvoice/CheckBarcode", "/B2CInvoice/GetCompanyNameByTaxID", "/1.0.0/CreditDetail/QueryTrade"].every((p) => seen.has(p)), [...seen].join());
   }, { live });
 
-test("網頁的安全規則：/pay 可以把表單送到綠界，而且只有綠界", async () => {
-  const load = async (mode: string) => {
-    const was = process.env.ECPAY_MODE;
-    process.env.ECPAY_MODE = mode;
-    try { return (await import(`../next.config.mjs?pay-${mode}`)).default as { headers: () => Promise<{ source: string; headers: { key: string; value: string }[] }[]> }; } finally { if (was === undefined) delete process.env.ECPAY_MODE; else process.env.ECPAY_MODE = was; }
-  };
-  const { getPathMatch } = await import("next/dist/shared/lib/router/utils/path-match.js");
-  for (const [mode, host] of [["test", "https://payment-stage.ecpay.com.tw"], ["live", "https://payment.ecpay.com.tw"]] as const) {
-    const rules = await (await load(mode)).headers();
-    const csp = rules.filter((r) => getPathMatch(r.source)("/pay")).flatMap((r) => r.headers).filter((h) => h.key === "Content-Security-Policy").at(-1)!.value;
-    for (const path of ["/", "/members", "/pay/notify"]) {
-      const other = rules.filter((r) => getPathMatch(r.source)(path)).flatMap((r) => r.headers).filter((h) => h.key === "Content-Security-Policy").at(-1)!.value;
-      assert.match(other, /form-action 'self'(;|$)/, `${path} 不用放行`);
-    }
-    assert.deepEqual(/form-action ([^;]*)/.exec(csp)![1]!.trim().split(/\s+/).sort(), ["'self'", host].sort(), mode);
-  }
-});
+// /pay 可以把表單送到綠界、而且只有綠界：在 csp.test.ts

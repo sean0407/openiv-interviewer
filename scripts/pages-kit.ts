@@ -44,6 +44,25 @@ export function watch(browser: Browser, problems: string[]) {
   });
 }
 
+/** 請打開資料庫的那個程序（scripts/pages-db.ts）代查：擁有者身分，每次自成一個交易。 */
+export function dbAt(socket: string): Query {
+  return (sql, params) => new Promise<Row[]>((resolve, reject) => {
+    const req = request({ socketPath: socket, method: "POST" }, async (res) => {
+      try {
+        const parts: Buffer[] = [];
+        for await (const p of res) parts.push(p);
+        const { rows, error } = deserialize(Buffer.concat(parts));
+        if (error) reject(Object.assign(new Error(error.message), { code: error.code }));
+        else resolve(rows);
+      } catch (e) {
+        reject(e);
+      }
+    });
+    req.on("error", reject);
+    req.end(serialize({ sql, params }));
+  });
+}
+
 /** problems 是看到的版面問題與瀏覽器錯誤，全部跑完要是空的。 */
 export async function openPages() {
   const port = await freePort(), base = `http://127.0.0.1:${port}`;
@@ -138,21 +157,7 @@ export async function openPages() {
     write({});
   };
 
-  const db: Query = (sql, params) => new Promise<Row[]>((resolve, reject) => {
-    const req = request({ socketPath: socket, method: "POST" }, async (res) => {
-      try {
-        const parts: Buffer[] = [];
-        for await (const p of res) parts.push(p);
-        const { rows, error } = deserialize(Buffer.concat(parts));
-        if (error) reject(Object.assign(new Error(error.message), { code: error.code }));
-        else resolve(rows);
-      } catch (e) {
-        reject(e);
-      }
-    });
-    req.on("error", reject);
-    req.end(serialize({ sql, params }));
-  });
+  const db = dbAt(socket);
 
   try {
     write({});
