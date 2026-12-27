@@ -1,12 +1,13 @@
 //! 只有這個檔案碰作業系統。現在只有 Mac。
+use std::path::Path;
 use std::process::Command;
 
-use anyhow::{anyhow, bail};
+use anyhow::anyhow;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
-use opensaid_live::{Keep, keep::FileKeep};
+use opensaid_live::{Keep, keep::{FileKeep, NoKey}};
 use tauri::Url;
 
 use crate::Vault;
@@ -56,21 +57,35 @@ fn key(home: &Url) -> anyhow::Result<[u8; 32]> {
     Ok(k)
 }
 
-/// 拿不到金鑰：這次什麼都不寫，也不碰上次留下的檔案
-struct NoKeep;
-impl Keep for NoKeep {
-    fn load(&mut self) -> Option<Vec<u8>> { None }
-    fn save(&mut self, _: &[u8]) -> anyhow::Result<()> { bail!("no key") }
-    fn clear(&mut self) {}
-}
 /// 還沒存到公司的句子放哪裡；每個網站一個檔案
 pub fn unsent(home: &Url) -> Box<dyn Keep> {
-    let make = || -> anyhow::Result<FileKeep> {
-        let Some(user) = std::env::home_dir() else { bail!("no home") };
-        let dir = user.join("Library/Application Support").join(NAME);
-        std::fs::create_dir_all(&dir)?;
-        let name = format!("unsent-{}-{}", home.host_str().unwrap_or(""), home.port_or_known_default().unwrap_or(0));
-        Ok(FileKeep::new(dir.join(name), key(home)?))
-    };
-    match make() { Ok(k) => Box::new(k), Err(_) => Box::new(NoKeep) }
+    let dir = std::env::home_dir().unwrap_or_default().join("Library/Application Support").join(NAME);
+    let _ = std::fs::create_dir_all(&dir);
+    unsent_in(&dir, home, key(home))
+}
+fn unsent_in(dir: &Path, home: &Url, key: anyhow::Result<[u8; 32]>) -> Box<dyn Keep> {
+    let path = dir.join(format!("unsent-{}-{}", home.host_str().unwrap_or(""), home.port_or_known_default().unwrap_or(0)));
+    match key { Ok(k) => Box::new(FileKeep::new(path, k)), Err(_) => Box::new(NoKey::new(path)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_the_key_the_app_knows_it_cannot_keep_words_and_signing_out_still_deletes_them() {
+        let dir = std::env::temp_dir().join(format!("opensaid-unsent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let home = "https://opensaid.example.com".parse().unwrap();
+        let mut good = unsent_in(&dir, &home, Ok([7; 32]));
+        assert!(good.ready());
+        good.save(b"x").unwrap();
+        let mut bad = unsent_in(&dir, &home, Err(anyhow!("denied")));
+        assert!(!bad.ready() && bad.load().is_none() && bad.save(b"y").is_err());
+        bad.clear();
+        assert_eq!(good.load().unwrap(), b"x");
+        bad.wipe();
+        assert!(good.load().is_none());
+        std::fs::remove_dir(&dir).unwrap();
+    }
 }

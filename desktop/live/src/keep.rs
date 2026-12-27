@@ -31,6 +31,17 @@ impl FileKeep {
     }
 }
 
+/// 拿不到金鑰：什麼都不寫，也不碰上次留下的檔案，下次拿得到金鑰還讀得出來；只有登出時刪
+pub struct NoKey(PathBuf);
+impl NoKey { pub fn new(path: impl Into<PathBuf>) -> NoKey { NoKey(path.into()) } }
+impl Keep for NoKey {
+    fn ready(&self) -> bool { false }
+    fn load(&mut self) -> Option<Vec<u8>> { None }
+    fn save(&mut self, _: &[u8]) -> anyhow::Result<()> { Err(anyhow!("no key")) }
+    fn clear(&mut self) {}
+    fn wipe(&mut self) { for f in [&self.0, &self.0.with_extension("new")] { let _ = remove_file(f); } }
+}
+
 /// 只有本人能讀
 fn private(path: &PathBuf) -> std::io::Result<File> {
     let mut o = OpenOptions::new();

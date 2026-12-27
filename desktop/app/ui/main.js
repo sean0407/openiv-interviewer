@@ -32,10 +32,18 @@ if (digits) {
   // 和 src/lib.rs 的 WAIT 一樣久
   timer = setTimeout(() => open("等太久了，這次登入已經取消。請再登入一次。"), 600_000);
 } else if (page.has("leaving")) show("正在登出，先把最後幾句存好…");
-else if (page.has("unsent")) show(`還有 ${Number(page.get("unsent"))} 句沒有存到公司。現在登出會把它們從這台電腦刪掉，救不回來。`, "cancel", "anyway");
+else if (page.has("unsent")) {
+  const said = { unsent: ["", " 句沒有存到公司"], ending: ["", " 場的「結束面試」還沒送出"], others: ["另一個帳號的 ", " 句還沒送出"], others_ending: ["另一個帳號 ", " 場的「結束面試」還沒送出"] };
+  const left = Object.entries(said).map(([name, [a, b]]) => [a, Number(page.get(name)), b]).filter((s) => s[1] > 0).map((s) => s.join(""));
+  show([
+    ...(page.has("closing") ? ["最後幾句還沒收完，現在還不能登出，請等一下再按。"] : []),
+    ...(left.length ? [`還有${left.join("、").replace(/^\d/, " $&")}。登出會把它們從這台電腦刪掉，救不回來。`] : [])
+  ].join(""), "cancel", "anyway");
+}
 else if (page.has("out")) {
   const left = page.get("out"), why = [];
   if (left === "token" || left === "both") why.push("連不上網站，所以網站上的憑證還沒作廢，最晚 30 天到期。");
-  if (left === "cookie" || left === "both") why.push("這個視窗裡的網頁登入清不掉，最晚 12 小時到期；請先關掉 OpenSaid，再打開確認要重新登入。");
+  if (left === "both") why.push("這個視窗裡的網頁登入也清不掉，最晚 12 小時到期；請先關掉 OpenSaid，再打開確認要重新登入。");
+  if (left === "cookie") why.push("這個視窗裡的網頁登入清不掉，但是已經失效，不能再用。");
   show(["已經登出這台電腦。", ...why].join(""), "in");
 } else open(location.search === "?failed" ? "這次登入沒有成功，連結可能過期了。請再登入一次。" : undefined);

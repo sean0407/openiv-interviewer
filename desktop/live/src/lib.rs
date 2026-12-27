@@ -12,6 +12,10 @@ pub use desk::Desk;
 pub use interview_audio::{Access, Event, Lang, Why};
 use serde::{Deserialize, Serialize};
 
+/// 哪一個人、在哪一家公司；兩個都一樣才是同一個人
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Who { pub me: String, pub tenant: String }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Speaker { Candidate, Interviewer, Unknown }
@@ -46,6 +50,15 @@ pub struct State {
     pub partial: String,
     pub lines: Vec<Shown>,
     pub gone: Vec<String>,
+    // 以下是整台電腦的，不分哪一場，也不帶內容
+    /// 別的帳號還沒送出的句數、結束面試的場數
+    pub others: usize,
+    pub others_ending: usize,
+    /// 24 小時內會滿 7 天的句數、已經因此刪掉的句數
+    pub expiring: usize,
+    pub expired: usize,
+    /// 這台電腦存不了未送出的字
+    pub unkept: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,9 +96,13 @@ pub trait Net: Send {
     fn poll(&mut self) -> Vec<(u64, Result<Reply, Refused>)>;
 }
 pub trait Keep: Send {
+    /// 存得了嗎
+    fn ready(&self) -> bool { true }
     fn load(&mut self) -> Option<Vec<u8>>;
     fn save(&mut self, bytes: &[u8]) -> anyhow::Result<()>;
     fn clear(&mut self);
+    /// 登出：讀不出來的舊檔也要刪掉
+    fn wipe(&mut self) { self.clear() }
 }
 
 pub struct SystemClock;
