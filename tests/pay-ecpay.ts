@@ -36,8 +36,8 @@ export const taipei = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().
 type Close = { status: string; amount: string; sno: string; datetime: string };
 export type Trade = { no: string; ecpay: string; amount: number; at: number; paid: boolean; failed: boolean; auth: number; status: string; close: Close[]; refunded: number; fields: Fields };
 export type Invoice = { relate: string; number: string; at: number; amount: number; void: boolean; allowances: number[]; data: Record<string, any> };
-/** down：還沒處理就斷線。lost：處理完才斷線。refuse：明確拒絕、沒有處理。garbage：回一頁看不懂的。hang：等 release() 才處理。 */
-export type Trouble = "down" | "lost" | "refuse" | "garbage" | "hang";
+/** down：還沒處理就斷線。lost：處理完才斷線。refuse：明確拒絕、沒有處理。garbage：回一頁看不懂的。hang：等 release() 才處理。403：問得太快被擋，沒有處理；要停 30 分鐘。 */
+export type Trouble = "down" | "lost" | "refuse" | "garbage" | "hang" | "403";
 export type Call = { path: string; ref: string; action?: string; at: number };
 
 // 同一個資料庫會用到好幾個替身，編號不能重複
@@ -153,7 +153,10 @@ export function ecpay({ live = false, now = Date.now }: { live?: boolean; now?: 
     const found = () => [...invoices.values()].find((x) => x.number === d.InvoiceNo && taipei(x.at).slice(0, 10) === String(d.InvoiceDate).replaceAll("-", "/"));
     const left = (x: Invoice) => x.amount - x.allowances.reduce((a, b) => a + b, 0);
     if (path === "/B2CInvoice/Issue") {
-      needs("開立發票", d, { RelateNumber: /^[A-Za-z0-9]{1,50}$/, CustomerIdentifier: /^\d{8}$/, Donation: /^0$/, TaxType: /^1$/, InvType: /^07$/, SalesAmount: /^[1-9]\d*$/, CustomerEmail: /^[^@\s;,]+@[^@\s;,]+$/, Print: /^[01]$/, CarrierType: /^[13]?$/ });
+      needs("開立發票", d, { RelateNumber: /^[A-Za-z0-9]{1,50}$/, CustomerIdentifier: /^\d{8}$/, Donation: /^0$/, TaxType: /^1$/, InvType: /^07$/, SalesAmount: /^[1-9]\d*$/, CustomerEmail: /^(?=.{1,80}$)[^@\s;,]+@[^@\s;,]+$/, Print: /^[01]$/, CarrierType: /^[13]?$/ });
+      // 有統編就一定要有買受人名稱，最多 60 字；沒有就不開
+      const name = String(d.CustomerName ?? "");
+      if (d.CustomerIdentifier && (!name.trim() || [...name].length > 60)) { bad("開立發票：有統編，CustomerName 要有 1 到 60 字"); return say({ RtnCode: 5000005, RtnMsg: "請填寫客戶名稱", InvoiceNo: "", InvoiceDate: "", RandomNumber: "" }); }
       if (d.vat !== undefined && d.vat !== "1") bad("開立發票：價格含稅，vat 要是 1");
       if (d.CarrierType === "3" ? !/^\/[0-9A-Z+.-]{7}$/.test(d.CarrierNum) : d.CarrierNum) bad("開立發票：CarrierNum 不對");
       if (d.CarrierType === "1" && d.Print !== "0") bad("開立發票：綠界載具不能列印");
@@ -210,6 +213,7 @@ export function ecpay({ live = false, now = Date.now }: { live?: boolean; now?: 
     const how = trouble?.how;
     if (how === "down") throw new TypeError("fetch failed");
     if (how === "garbage") return new Response("<html>502</html>", { status: 502 });
+    if (how === "403") return new Response("<html>403 Forbidden</html>", { status: 403 });
     if (how === "hang") { caught(); await held; }
     const refuse = how === "refuse";
     const answer = invoice ? bill(path, body, refuse)

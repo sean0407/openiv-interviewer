@@ -1,8 +1,10 @@
 // 付款頁的真瀏覽器檢查共用。畫面的約定（其他文案、排版不限）：
 //   /pay：只有公司管理員，其他人 404。標題「購買場次」；剩餘場數寫成「剩 N 場」
 //     表單：單選 name="plan"（pack20、pack60，旁邊有「20 場」「NT$2,490」「60 場」「NT$5,990」）、單選 name="carrier"（ecpay、mobile）、
-//       選了 mobile 才顯示的 name="barcode"、公司還沒有統編才顯示的 name="tax"；都有標籤。按鈕「前往付款」；錯誤是 role=alert，填的內容要留著
+//       選了 mobile 才顯示的 name="barcode"、公司還沒有統編才顯示的 name="tax"、
+//       沒有統編或公司名稱超過 60 字才顯示的 name="buyer"（發票抬頭）；都有標籤。按鈕「前往付款」；錯誤是 role=alert，填的內容要留著
 //       按下後，瀏覽器把伺服器給的欄位用 POST 送到綠界的付款頁（同一個分頁）
+//     排程停了：按下後說「付款暫時不能使用」，不離開這一頁，填的內容留著，也不多一張訂單
 //     每張訂單一個元素 data-order="<trade_no>"，裡面有狀態：待付款、已付款、付款失敗、已逾時、退款處理中、已退款；有發票時有發票號碼
 //       能退的有按鈕「退款」，按了再按「確定退款」才真的退；已付款但不能退的寫出原因
 //     沒有收款設定時寫「還沒開放購買」，沒有「前往付款」，舊訂單還看得到
@@ -27,8 +29,8 @@ export async function crowd(t: Pages, email: string, n = 24) {
   const states = ["pending", "paid", "failed", "expired", "refunding", "refunded"];
   for (let i = 0; i < n; i++) {
     const status = states[i % states.length]!, done = ["paid", "refunding", "refunded"].includes(status), no = `FAKE${randomUUID().replaceAll("-", "").slice(0, 16).toUpperCase()}`, big = i % 4 === 0, at = new Date(Date.now() - (i + 10) * DAY);
-    const id = (await t.db(`insert into iv.pay_orders (tenant_id, trade_no, plan, credits, amount, status, tax_id, carrier, barcode, created_by, created_at, ecpay_no, paid_at, refunded_at)
-      values ($1, $2, $3, $4, $5, $6, $7, 'mobile', '/AB+1-.9', $8, $9, $10, $11, $12) returning id`, [tenant_id, no, big ? "pack60" : "pack20", big ? 60 : 20, big ? 5990 : 2490, status, taxId(), account_id, at, done ? `T${no}`.slice(0, 20) : null, done ? at : null, status === "refunded" ? at : null]))[0]!.id;
+    const id = (await t.db(`insert into iv.pay_orders (tenant_id, trade_no, plan, credits, amount, status, tax_id, buyer_name, carrier, barcode, created_by, created_at, ecpay_no, paid_at, refunded_at)
+      values ($1, $2, $3, $4, $5, $6, $7, '虛構買受人', 'mobile', '/AB+1-.9', $8, $9, $10, $11, $12) returning id`, [tenant_id, no, big ? "pack60" : "pack20", big ? 60 : 20, big ? 5990 : 2490, status, taxId(), account_id, at, done ? `T${no}`.slice(0, 20) : null, done ? at : null, status === "refunded" ? at : null]))[0]!.id;
     if (done) await t.db("insert into iv.pay_invoices (order_id, tenant_id, relate_no, status, number, issued_at) values ($1, $2, $3, $4, $5, $6)", [id, tenant_id, `R${no}`, status === "refunded" ? "void" : "issued", `YY${String(10_000_000 + i)}`, at]);
     made.push({ no, status });
   }
@@ -77,7 +79,7 @@ export async function whole(t: Pages, ec: Ecpay) {
     return [r.status, r.headers.get("content-type")?.split(";")[0], await r.text()];
   };
   const cron = (secret?: string) => fetch(`${t.base}/pay/sweep`, { headers: secret ? { authorization: `Bearer ${secret}` } : {} }).then((r) => r.status);
-  const before = await sum(), tax = taxId();
+  const before = await sum(), tax = taxId(), buyer = "虛構抬頭股份有限公司";
 
   // 從別頁按選單進來：連結要整頁載入（一般的 <a>），不然會沿用上一頁的安全規則，下面的表單送不到綠界
   await admin.goto(`${t.base}/members`);
@@ -88,6 +90,8 @@ export async function whole(t: Pages, ec: Ecpay) {
   await admin.locator('input[name=carrier][value=mobile]').check();
   await admin.locator("input[name=barcode]").fill("/ab");
   await admin.locator("input[name=tax]").fill(tax);
+  await admin.getByLabel(/抬頭/).fill(buyer);
+  assert.equal(await admin.locator("input[name=buyer]").inputValue(), buyer);
   await t.look(admin, "pay-form");
   await pay.click();
   await alert(/手機條碼/);
@@ -98,6 +102,19 @@ export async function whole(t: Pages, ec: Ecpay) {
   await alert(/統一編號/);
   await t.look(admin, "pay-wrong");
   await admin.locator("input[name=tax]").fill(tax);
+  await admin.locator("input[name=buyer]").fill("字".repeat(61));
+  await pay.click();
+  await alert(/抬頭/);
+  assert.equal(await admin.locator("input[name=buyer]").inputValue(), "字".repeat(61), "不能默默截短");
+  await admin.locator("input[name=buyer]").fill(buyer);
+  // 排程從來沒跑過：不能付款，說得清楚，也沒有訂單；跑一次就可以
+  await pay.click();
+  await alert(/付款暫時不能使用/);
+  assert.deepEqual([await admin.locator("input[name=tax]").inputValue(), await admin.locator("input[name=buyer]").inputValue()], [tax, buyer]);
+  await t.look(admin, "pay-stopped");
+  assert.equal(arrived.length, 0);
+  assert.equal((await t.db("select count(*)::int as n from iv.pay_orders where tenant_id = $1", [tenant_id]))[0]!.n, 0);
+  assert.equal(await cron(CRON), 200);
   const big = await buy();
   assert.equal(big.amount, 5990);
 
@@ -122,6 +139,7 @@ export async function whole(t: Pages, ec: Ecpay) {
   assert.equal(await cron(CRON), 200);
   const bill = [...ec.invoices.values()].find((x) => x.data.CarrierNum === "/AB+1-.9");
   assert.ok(bill, "沒有開發票");
+  assert.deepEqual([bill.data.CustomerIdentifier, bill.data.CustomerName], [tax, buyer]);
   await admin.reload();
   await one(admin, big.no).getByText(bill.number).waitFor();
   await t.look(admin, "pay-paid");
@@ -130,6 +148,7 @@ export async function whole(t: Pages, ec: Ecpay) {
   await admin.locator('input[name=plan][value=pack20]').check();
   await admin.locator('input[name=carrier][value=ecpay]').check();
   if (await admin.locator("input[name=tax]").count()) await admin.locator("input[name=tax]").fill(tax);
+  if (await admin.locator("input[name=buyer]").count()) await admin.locator("input[name=buyer]").fill(buyer);
   const small = await buy();
   assert.equal(small.amount, 2490);
   assert.equal((await notify(ec.notice(ec.pay(small))))[2], "1|OK");
@@ -159,8 +178,18 @@ export async function whole(t: Pages, ec: Ecpay) {
   await go(t, other);
   for (const x of [big, small]) assert.equal(await one(other, x.no).count(), 0, "看到別家公司的訂單");
   for (const html of seen) { clean("網頁", html); assert.ok(!html.includes(CRON)); }
+  // 有登記統編：兩格都不用填；公司名稱超過 60 字時只要填抬頭
+  const company = (name: string) => t.db("update iv.tenants set tax_id = $1, name = $2 where id = $3", [tax, name, tenant_id]);
+  const asks = async () => [await admin.locator("input[name=tax]").count(), await admin.locator("input[name=buyer]").count()];
+  const [was] = await t.db("select name from iv.tenants where id = $1", [tenant_id]);
+  await company("名稱很長的虛構股份有限公司".repeat(5));
   await crowd(t, "admin@a.test");
   await go(t, admin);
+  assert.deepEqual(await asks(), [0, 1]);
+  await t.look(admin, "pay-long-name");
+  await company(was!.name as string);
+  await go(t, admin);
+  assert.deepEqual(await asks(), [0, 0]);
   await t.look(admin, "pay-whole-many");
   assert.deepEqual(ec.problems, []);
 }

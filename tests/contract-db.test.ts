@@ -105,7 +105,7 @@ const STAFF = [
 ] as const;
 type Name = (typeof STAFF)[number][0] | "both";
 
-const orderRow = (created_by: string) => ({ plan: "pack20", credits: 20, amount: 2490, tax_id: "90000001", carrier: "ecpay", created_by });
+const orderRow = (created_by: string) => ({ plan: "pack20", credits: 20, amount: 2490, tax_id: "90000001", buyer_name: "虛構買受人", carrier: "ecpay", created_by });
 async function world(tag: string) {
   const { tenant, ids } = await openCompany(on, `${tag} 測試公司`, [
     ...STAFF.map(([n, r]) => ({ email: `${n}@${tag}.test`, name: `${tag}-${n}`, ...r })),
@@ -181,6 +181,8 @@ async function world(tag: string) {
   await add("closings", { ...t, job_id: job, candidate_id: c1 });
   await sys("insert into iv.quota_ledger (tenant_id, kind, amount, interview_id) values ($1, 'use', -1, $2) on conflict (interview_id) do nothing", [tenant, i1]);
   await add("ai_usage", { ...t, day: "2020-01-01", purpose: "resume", micro_usd: 10 });
+  // 排程剛跑完，才能下單
+  await sys("update iv.pay_state set swept_at = now()");
   // 剛付款、還能退的一筆，發票已開
   const order = (await add("pay_orders", { ...t, ...orderRow(me.admin), trade_no: `${tag.toUpperCase()}CONTRACT1`, status: "paid", ecpay_no: `${tag.toUpperCase()}E1`, auth_no: "1", paid_at: new Date() })).id as string;
   await add("quota_ledger", { ...t, kind: "purchase", amount: 20, order_id: order });
@@ -409,7 +411,7 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
     read: [
       { sql: by("pay_orders", () => A.order), allow: ["admin"] },
       { name: "統編、金額、狀態", sql: () => ["select tax_id, amount, status from iv.pay_orders where id = $1", [A.order]], allow: ["admin"] },
-      ...["ecpay_no", "auth_no", "tries", "tried_at"].map((c): Read => ({ name: `綠界的編號與重試紀錄 ${c}`, sql: () => [`select ${c} from iv.pay_orders where id = $1`, [A.order]], allow: [] }))
+      ...["ecpay_no", "auth_no", "tries", "tried_at", "buyer_name", "closings", "refund_at"].map((c): Read => ({ name: `綠界的編號、重試與結案紀錄 ${c}`, sql: () => [`select ${c} from iv.pay_orders where id = $1`, [A.order]], allow: [] }))
     ],
     write: [
       // 內容都是資料庫擁有者寫得進的，這樣被拒才是因為身分
@@ -418,7 +420,7 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
       ...["status = 'failed'", "status = 'refunding'", "paid_at = now() + interval '1 day'", "tries = 9"].map((set): Write => ({ name: `直接改 ${set}`, sql: up("pay_orders", set, () => A.order), allow: [] })),
       { name: "刪", sql: del("pay_orders", () => A.order), allow: [] },
       // 寫到呼叫者自己目前這家公司
-      { name: "經 pay_start 下單", sql: on1("pay_orders", "select iv.pay_start('pack20', 'ecpay', null, '90000001', now())", () => []), allow: ["admin", "Badmin"] },
+      { name: "經 pay_start 下單", sql: on1("pay_orders", "select iv.pay_start('pack20', 'ecpay', null, '90000001', '虛構買受人', now())", () => []), allow: ["admin", "Badmin"] },
       { name: "經 pay_refund 退甲公司的", sql: on1("pay_orders", "select iv.pay_refund($1, now())", () => [A.order]), allow: ["admin"] },
       { name: "執行收款的函式：下一筆", sql: on1("pay_orders", "select iv.pay_next(now() + interval '1 day')", () => []), allow: [] },
       { name: "執行收款的函式：付款成立", sql: on1("pay_orders", "select iv.pay_paid('ACONTRACT1', 2490, 'AE1', '1', now())", () => []), allow: [] },
@@ -477,8 +479,9 @@ describe("誰看得到什麼：逐表、逐動作、逐身分", () => {
       assert.equal(open, false, `${t} 網站身分有權限：要先改約定與這份測試`);
     }
     const logged = new Set((await sys("select distinct action from iv.audit")).map((r) => r.action));
-    // 註冊申請還沒有公司，沒有 tenant_id，也不寫稽核（會留下個資）；只有這兩張可以例外
-    for (const t of [...NEW, ...internal].filter((t) => !["signups", "signup_sends"].includes(t))) {
+    // 註冊申請還沒有公司，沒有 tenant_id，也不寫稽核（會留下個資）；pay_state 全站一列，只有排程的時間；只有這三張可以例外
+    assert.deepEqual((await sys("select column_name as c from information_schema.columns where table_schema = 'iv' and table_name = 'pay_state' order by 1")).map((r) => r.c), ["id", "paused_until", "swept_at"]);
+    for (const t of [...NEW, ...internal].filter((t) => !["signups", "signup_sends", "pay_state"].includes(t))) {
       assert.ok((await sys("select 1 from information_schema.columns where table_schema = 'iv' and table_name = $1 and column_name = 'tenant_id' and is_nullable = 'NO'", [t]))[0], `${t}.tenant_id not null`);
       assert.ok(logged.has(`${t}.insert`), `${t} 有稽核觸發器`);
     }
@@ -1595,8 +1598,10 @@ describe("資料表：scores、decisions、只加不改", () => {
       assert.equal(await raw(table, `delete from iv.${table} where tenant_id = $1`, [A.tenant]), false, `${table} 刪`);
       assert.equal(await raw(table, `truncate iv.${table} cascade`), false, `${table} 清空`);
     }
-    for (const set of ["plan = 'pack60'", "credits = 60", "amount = 1", "tax_id = '90000001x'", "trade_no = 'X'", "ecpay_no = 'X'", "auth_no = '2'", "created_at = now()"]) assert.equal(await takes("pay_orders", `update iv.pay_orders set ${set} where id = $1`, [A.order]), false, set);
+    for (const set of ["plan = 'pack60'", "credits = 60", "amount = 1", "tax_id = '90000001x'", "buyer_name = '別人'", "trade_no = 'X'", "ecpay_no = 'X'", "auth_no = '2'", "created_at = now()"]) assert.equal(await takes("pay_orders", `update iv.pay_orders set ${set} where id = $1`, [A.order]), false, set);
     for (const set of ["relate_no = 'X'", "number = 'ZZ00000002'", "issued_at = now() + interval '1 day'"]) assert.equal(await takes("pay_invoices", `update iv.pay_invoices set ${set} where order_id = $1`, [A.order]), false, set);
+    await sys("update iv.pay_orders set closings = closings || '[{\"result\":\"refunded\",\"reason\":\"一\"}]' where id = $1", [A.order]);
+    for (const set of ["closings = '[]'", "closings = jsonb_set(closings, '{0,reason}', '\"二\"')", "closings = '[{\"reason\":\"插隊\"}]' || closings"]) assert.equal(await takes("pay_orders", `update iv.pay_orders set ${set} where id = $1`, [A.order]), false, set);
     for (const [name, v] of [["第二筆購買", { kind: "purchase", amount: 20 }], ["沒在退款就收回", { kind: "refund", amount: -20 }], ["憑空加回來", { kind: "refund", amount: 20 }]] as const)
       assert.equal(await takes(...ins("quota_ledger", { tenant_id: A.tenant, order_id: A.order, ...v })), false, name);
     assert.equal(await takes(...ins("quota_ledger", { tenant_id: B.tenant, order_id: A.order, kind: "purchase", amount: 20 })), false, "別家的訂單");

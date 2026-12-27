@@ -16,11 +16,12 @@ const only = (w: World) => { assert.equal(w.ec.invoices.size, 1, "發票張數")
 const later = async (w: World, ms = HOUR) => { w.later(ms); await w.sweep(); };
 
 describe("開立", () => {
-  check("付款後開一張：公司統編、含稅總額、存進綠界載具並寄給購買的管理員", async (w) => {
+  check("付款後開一張：公司統編、抬頭是公司名稱、含稅總額、存進綠界載具並寄給購買的管理員", async (w) => {
     const o = await w.paid();
     await w.sweep();
     const x = only(w), d = x.data;
     assert.deepEqual([x.amount, d.CustomerIdentifier, d.CarrierType, d.CarrierNum ?? "", d.Print, d.Donation, d.TaxType, d.InvType], [2490, w.tax, "1", "", "0", "0", "1", "07"]);
+    assert.equal(d.CustomerName, w.c.name);
     assert.equal(d.CustomerEmail, (await w.sys("select email from iv.memberships where tenant_id = $1 and account_id = $2", [w.c.tenant, w.c.admin.me]))[0]!.email);
     assert.deepEqual((await w.show(o.id)).invoice, { status: "issued", number: x.number });
     for (let i = 0; i < 3; i++) await later(w);
@@ -48,18 +49,45 @@ describe("開立", () => {
     const d = only(w).data;
     assert.deepEqual([d.CarrierType, d.CarrierNum, d.CustomerIdentifier, d.Donation], ["3", "/AB+1-.9", w.tax, "0"]);
   });
-  check("公司已有統編：用註冊時的，不看瀏覽器送來的", async (w) => {
-    await w.paid("pack20", { tax: taxId() });
+  check("公司已有統編：統編與抬頭都用註冊時的，不看瀏覽器送來的", async (w) => {
+    await w.paid("pack20", { tax: taxId(), buyer: "別的抬頭" });
     await w.sweep();
-    assert.equal(only(w).data.CustomerIdentifier, w.tax);
+    assert.deepEqual([only(w).data.CustomerIdentifier, only(w).data.CustomerName], [w.tax, w.c.name]);
   });
   check("公司還沒有統編：要填，而且檢查碼要對", async (w) => {
-    for (const tax of [undefined, "", "1234567", "123456789", "00000000", "12345678", "ABCDEFGH"]) no(await w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "ecpay", tax }), "bad_tax_id");
+    for (const tax of [undefined, "", "1234567", "123456789", "00000000", "12345678", "ABCDEFGH"]) no(await w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "ecpay", tax, buyer: "虛構買受人" }), "bad_tax_id");
     const tax = taxId();
-    await w.paid("pack20", { tax });
+    await w.paid("pack20", { tax, buyer: "虛構買受人" });
     await w.sweep();
-    assert.equal(only(w).data.CustomerIdentifier, tax);
+    assert.deepEqual([only(w).data.CustomerIdentifier, only(w).data.CustomerName], [tax, "虛構買受人"]);
   }, { tax: null });
+  check("另外填統編就一定要填抬頭：空白、看不見的字、控制字元、超過 60 字都不行，不幫忙截短，也不拿公司名稱代替", async (w) => {
+    const buy = (buyer?: unknown) => w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "ecpay", tax: taxId(), buyer });
+    for (const buyer of [undefined, null, "", "  ", "\u3000", "\u200b", "甲\u0007乙", "甲\n乙", "字".repeat(61), "字".repeat(101), 1, {}, ["甲"]]) no(await buy(buyer), "bad_buyer_name");
+    assert.deepEqual(await w.m.orders(w.d, w.c.admin), []);
+    const long = "字".repeat(60);
+    await w.paid("pack20", { tax: taxId(), buyer: long });
+    await w.sweep();
+    assert.equal(only(w).data.CustomerName, long);
+  }, { tax: null });
+  check("抬頭有特殊符號：送到綠界一字不差", async (w) => {
+    const buyer = `甲&乙 (股)公司 'A+B' "C" 100%~<d>*!`;
+    await w.paid("pack20", { tax: taxId(), buyer });
+    await w.sweep();
+    assert.equal(only(w).data.CustomerName, buyer);
+  }, { tax: null });
+  check("登記的公司名稱超過 60 字：不截短，要買的人自己填抬頭，統編還是用登記的；剛好 60 字就直接用", async (w) => {
+    const rename = (name: string) => w.sys("update iv.tenants set name = $1 where id = $2", [name, w.c.tenant]);
+    await rename("長".repeat(61));
+    no(await w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "ecpay" }), "bad_buyer_name");
+    await w.paid("pack20", { tax: taxId(), buyer: "長長公司" });
+    await rename("長".repeat(60));
+    await w.paid("pack60", { buyer: "不看這個" });
+    // 下單之後公司改名，不影響已經下的訂單
+    await rename("改過的名字");
+    await w.sweep();
+    assert.deepEqual(all(w).map((x) => [x.amount, x.data.CustomerIdentifier, x.data.CustomerName]).sort(), [[2490, w.tax, "長長公司"], [5990, w.tax, "長".repeat(60)]]);
+  });
 });
 
 describe("發票服務出問題", () => {

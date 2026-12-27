@@ -13,7 +13,7 @@ import { CRON, whole } from "./pay-pages.ts";
 
 const only = process.argv.includes("--pages");
 function units(): number {
-  const r = spawnSync("node", ["--test", "--test-reporter=tap", "tests/pay.test.ts", "tests/pay-refund.test.ts", "tests/pay-invoice.test.ts", "tests/pay-config.test.ts"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync("node", ["--test", "--test-reporter=tap", "tests/pay.test.ts", "tests/pay-refund.test.ts", "tests/pay-invoice.test.ts", "tests/pay-ops.test.ts", "tests/pay-config.test.ts"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   const n = (what: string) => Number(new RegExp(`^# ${what} (\\d+)$`, "m").exec(r.stdout)?.[1] ?? NaN);
   if (r.status !== 0) console.error(r.stdout.split("\n").filter((x) => /^\s*not ok|error:/.test(x)).join("\n"));
   assert.deepEqual([r.status, n("fail"), n("skipped"), n("todo"), n("cancelled")], [0, 0, 0, 0, 0], "單元測試沒有全過");

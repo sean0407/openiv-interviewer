@@ -63,6 +63,16 @@ describe("下單", () => {
     assert.equal((await w.m.orders(w.d, w.c.admin)).length, 1);
     await w.books(20, [[o, "paid"]]);
   });
+  check("購買的管理員 Email 超過 80 字：下單時就擋，不會付了錢才開不出發票；80 字可以", async (w) => {
+    const email = (n: number) => `${"a".repeat(n - 12)}@example.com`, set = (n: number) => w.sys("update iv.memberships set email = $3 where tenant_id = $1 and account_id = $2", [w.c.tenant, w.c.admin.me, email(n)]);
+    await set(81);
+    no(await w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "ecpay" }), "buyer_email_too_long");
+    assert.deepEqual(await w.m.orders(w.d, w.c.admin), []);
+    await set(80);
+    await w.paid();
+    await w.sweep();
+    assert.equal([...w.ec.invoices.values()][0]!.data.CustomerEmail, email(80));
+  });
   check("兩家公司互相看不到訂單，也退不了對方的", async (w) => {
     const b = await world(pg), mine = await w.paid(), theirs = await b.paid("pack60");
     assert.deepEqual((await w.m.orders(w.d, w.c.admin)).map((o) => o.id), [mine.id]);
@@ -206,7 +216,7 @@ describe("漏掉的通知用查詢補上", () => {
     await w.sweep();
     await w.books(20, [[o, "paid"]]);
   });
-  check("付到一半關掉：沒有場次；兩次查詢至少隔 10 分鐘；過了一天算逾時，不再查", async (w) => {
+  check("付到一半關掉：沒有場次；兩次查詢至少隔 10 分鐘；過了一天算逾時，之後 12 小時才再查一次，滿 7 天就不查", async (w) => {
     const o = await w.order();
     w.later(11 * MIN);
     await w.sweep();
@@ -218,11 +228,52 @@ describe("漏掉的通知用查詢補上", () => {
     await w.sweep();
     await w.books(0, [[o, "expired"]]);
     const n = w.ec.count(PATH.query);
-    w.later(DAY);
+    w.later(11 * HOUR);
     await w.sweep();
-    assert.equal(w.ec.count(PATH.query), n);
+    assert.equal(w.ec.count(PATH.query), n, "逾時後不到 12 小時又查");
+    w.later(2 * HOUR);
+    await w.sweep();
+    await w.sweep();
+    assert.equal(w.ec.count(PATH.query), n + 1);
+    await w.books(0, [[o, "expired"]]);
+    w.later(6 * DAY);
+    await w.sweep();
+    assert.equal(w.ec.count(PATH.query), n + 1, "下單超過 7 天還在查");
     assert.equal(await w.m.notify(w.d, w.ec.notice(w.ec.pay(o.t))), "1|OK"); // 真的付了，晚到也要算
     await w.books(20, [[o, "paid"]]);
+  });
+  for (const [name, wait] of [["失敗", 0], ["逾時", DAY + HOUR]] as const)
+    check(`已經算${name}，其實後來付了、通知又漏掉：7 天內查到就加場次，只加一次；通知再到也一樣`, async (w) => {
+      const o = await w.order();
+      if (wait) { w.later(wait); await w.sweep(); } else await w.m.notify(w.d, w.ec.notice(o.t));
+      await w.books(0, [[o, wait ? "expired" : "failed"]]);
+      const at = w.ec.pay(o.t).at;
+      w.later(13 * HOUR);
+      await Promise.all([w.sweep(), w.sweep()]);
+      await w.books(20, [[o, "paid"]]);
+      assert.ok(Math.abs((await w.show(o.id)).paid_at!.getTime() - at) < 1000, "付款時間用綠界的，退款期限才對");
+      assert.equal(await w.m.notify(w.d, w.ec.notice(o.t)), "1|OK");
+      w.later(13 * HOUR);
+      await w.sweep();
+      await w.books(20, [[o, "paid"]]);
+      assert.equal(w.ec.invoices.size, 1);
+    });
+  check("回頭查失敗的、逾時的，排在退款與待付款後面，不會占掉它們的時間", async (w) => {
+    const lost = [await w.order(), await w.order(), await w.order()], back = await w.paid();
+    for (const o of lost) await w.m.notify(w.d, w.ec.notice(w.ec.decline(o.t)));
+    w.ec.settle(back.t, "已關帳");
+    w.ec.trouble(PATH.detail, "down");
+    assert.deepEqual(await w.refund(back.id), { ok: true, status: "refunding" });
+    w.later(13 * HOUR);
+    const fresh = await w.order();
+    w.ec.pay(fresh.t);
+    w.later(HOUR);
+    const from = w.ec.calls.length;
+    await w.sweep();
+    const refs = w.ec.calls.slice(from).filter((c) => ([PATH.query, PATH.detail, PATH.act] as string[]).includes(c.path)).map((c) => (c.path === PATH.query ? (c.ref === fresh.t.no ? "待付款" : "回頭查") : "退款"));
+    assert.deepEqual(refs.filter((x, i) => x !== refs[i - 1]), ["退款", "待付款", "回頭查"]);
+    assert.equal(refs.filter((x) => x === "回頭查").length, 3);
+    await w.books(20, [[back, "refunded"], [fresh, "paid"], ...lost.map((o) => [o, "failed"] as [typeof o, "failed"])]);
   });
   check("查到沒有成立：算失敗，不加場次", async (w) => {
     const o = await w.order();
@@ -298,10 +349,13 @@ describe("權限在資料庫", () => {
 
 test("每個代碼都有給人看的中文句子；不能退的原因說得清楚", async () => {
   const { say } = await payModule(), other = say("no_such_code");
-  for (const code of ["pay_off", "bad_plan", "bad_carrier", "bad_tax_id", "forbidden", "not_found", "too_many_orders", "pay_mismatch", "refund_late", "refund_used", "refund_state", "refund_failed"]) {
+  for (const code of ["pay_off", "bad_plan", "bad_carrier", "bad_tax_id", "forbidden", "not_found", "too_many_orders", "pay_stopped", "bad_buyer_name", "buyer_email_too_long", "refund_busy", "bad_reason", "pay_mismatch", "refund_late", "refund_used", "refund_state", "refund_failed"]) {
     assert.match(say(code), /[一-鿿]{4}/, code);
     assert.notEqual(say(code), other, code);
   }
   assert.match(say("refund_late"), /7 ?天/);
   assert.match(say("refund_used"), /用過|使用/);
+  assert.match(say("pay_stopped"), /暫時/);
+  assert.match(say("bad_buyer_name"), /抬頭.*60/s);
+  assert.match(say("buyer_email_too_long"), /Email.*80/s);
 });
