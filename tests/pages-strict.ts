@@ -1,0 +1,29 @@
+// tests/pages/ 每個檔都用 strict() 包起來匯出：過程中有伺服器錯誤或瀏覽器錯誤，這個檔就失敗，不管用什麼跑、有沒有人看最後的 problems。
+import assert from "node:assert/strict";
+import type { BrowserContext } from "playwright";
+import type { Pages } from "../scripts/pages-kit.ts";
+
+/** 刻意製造的錯誤：哪一種（看到的那一行要符合）、為什麼。沒有真的發生也算失敗，免得留著沒用的例外。 */
+export type Meant = { what: RegExp; why: string };
+type Run = (t: Pages) => Promise<void>;
+
+/** 看到的寫成「500 POST /closing」「瀏覽器 /closing: …」。t.browser 以外自己開的瀏覽器不在這裡，由那個檔自己看。 */
+export const strict = (run: Run, meant: Meant[] = []): Run => async (t) => {
+  const seen: string[] = [];
+  const path = (url: string) => { try { return new URL(url).pathname; } catch { return url; } };
+  const listen = (ctx: BrowserContext) => {
+    ctx.on("response", (r) => { if (r.status() >= 500) seen.push(`${r.status()} ${r.request().method()} ${path(r.url())}`); });
+    ctx.on("weberror", (e) => seen.push(`瀏覽器 ${path(e.page()?.url() ?? "?")}: ${String((e.error() as Error)?.message ?? e.error()).slice(0, 300)}`));
+    // 404 是測試故意打開的（和 scripts/pages-kit.ts 一樣）
+    ctx.on("console", (m) => { if (m.type() === "error" && !/404/.test(m.text())) seen.push(`瀏覽器 ${path(m.page()?.url() ?? "?")}: ${m.text().slice(0, 300)}`); });
+  };
+  t.browser.contexts().forEach(listen);
+  t.browser.on("context", listen);
+  let failed: unknown;
+  try { await run(t); } catch (e) { failed = e; } finally { t.browser.off("context", listen); }
+  const bad = [...new Set(seen.filter((s) => !meant.some((m) => m.what.test(s))))];
+  // 兩種都有時，錯誤往往就是檢查失敗的原因，要一起說
+  if (failed) { if (bad.length && failed instanceof Error) failed.message += `\n過程中的錯誤：\n${bad.join("\n")}`; throw failed; }
+  assert.deepEqual(bad, [], "頁面檢查過程中有錯誤");
+  assert.deepEqual(meant.filter((m) => !seen.some((s) => m.what.test(s))).map((m) => m.why), [], "列為刻意製造、卻沒有發生的錯誤");
+};

@@ -20,13 +20,24 @@ export async function begin(s: Omit<Session, "exp">, exp = Date.now() + HOURS * 
     httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/", expires: new Date(exp)
   });
 }
-export const finish = async () => void (await cookies()).delete(COOKIE);
+/** 登出。App 的登入連那張裝置憑證一起作廢，不然它馬上又能換一張；作廢不了就丟錯，不說已經登出。 */
+export async function finish() {
+  const jar = await cookies(), s = open(jar.get(COOKIE)?.value, secret());
+  if (s?.device) await as(s, (q) => q("update iv.devices set revoked_at = now() where token_hash = $1 and revoked_at is null", [s.device]));
+  jar.delete(COOKIE);
+}
 
 export type Company = { tenant_id: string; tenant_name: string; name: string; email: string; is_admin: boolean; can_hire: boolean };
 const current = cache(async () => {
   const s = open((await cookies()).get(COOKIE)?.value, secret());
   if (!s) return null;
-  const all = (await as({ me: s.me, tenant: null }, (q) => q("select * from iv.my_tenants()"))) as Company[];
+  const all = await as({ me: s.me, tenant: s.device ? s.tenant : null }, async (q) => {
+    // App 的登入：憑證每次都查，作廢、過期、停用就等同沒登入；而且只有憑證的那一家公司
+    if (s.device && !(await q("select 1 from iv.devices where token_hash = $1 and revoked_at is null and expires_at > now()", [s.device])).length) return null;
+    const mine = (await q("select * from iv.my_tenants()")) as Company[];
+    return s.device ? mine.filter((c) => c.tenant_id === s.tenant) : mine;
+  });
+  if (!all) return null;
   // 不替使用者猜公司：有好幾家或原本那家已經不能用，就請他自己選
   const here = s.tenant ? all.find((c) => c.tenant_id === s.tenant) : all.length === 1 ? all[0] : undefined;
   return { ...s, all, here };
@@ -39,15 +50,17 @@ export async function signedIn() {
   if (!s.all[0]) redirect("/login?error=not_allowed");
   return s;
 }
+/** inApp：桌面 App 的登入。管理的頁面在 App 裡不能用，看到它就改畫 components/browser-only.tsx。 */
 export async function context() {
-  const { me, all, here } = await signedIn();
+  const { me, all, here, device } = await signedIn();
   if (!here) redirect("/choose");
-  return { here, all, ...enter({ me, tenant: here.tenant_id }) };
+  return { here, all, inApp: device !== undefined, ...enter({ me, tenant: here.tenant_id }) };
 }
-/** 表單用：不轉走，讓畫面留著使用者打的字。表單是替哪家公司開的，就只能寫進那一家。 */
-export async function forForm(tenant: unknown) {
+/** 表單用：不轉走，讓畫面留著使用者打的字。表單是替哪家公司開的，就只能寫進那一家。browserOnly：App 的登入不能做的事。 */
+export async function forForm(tenant: unknown, browserOnly = false) {
   const s = await current();
   if (!s) throw new UserError("signed_out");
+  if (browserOnly && s.device) throw new UserError("browser_only");
   if (!s.here || s.here.tenant_id !== tenant) throw new UserError("other_company");
   return enter({ me: s.me, tenant: s.here.tenant_id });
 }

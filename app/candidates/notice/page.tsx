@@ -1,5 +1,6 @@
 // 告知頁：應徵者打開連結時看到的公司說明。管理員發布，負責人只能看。
 import { notFound } from "next/navigation";
+import { BrowserOnly } from "../../../components/browser-only.tsx";
 import { Shell } from "../../../components/shell.tsx";
 import { notices, type Notice } from "../../../core/candidates.ts";
 import { context } from "../../../core/session.ts";
@@ -19,9 +20,10 @@ const Version = ({ n }: { n: Notice }) => (
 );
 
 export default async function NoticePage() {
-  const { run, here } = await context();
+  const { run, here, inApp } = await context();
   const { all, sees } = await run(async (q) => ({ all: await notices(q), sees: here.is_admin || (await q("select iv.leads_any() as yes"))[0]!.yes === true }));
   if (!sees) notFound();
+  if (inApp) return <BrowserOnly title="告知頁" />;
   const [now, ...old] = all;
   const missing = now && noContact(now.contact_email);
   return (

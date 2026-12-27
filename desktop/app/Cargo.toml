@@ -1,0 +1,32 @@
+[package]
+name = "opensaid-app"
+description = "OpenSaid 面試官桌面 App 的外殼：視窗、指令、鑰匙圈、登入連結"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+opensaid-live = { path = "../live" }
+interview-audio.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+base64 = "0.23"
+getrandom = "0.4"
+keyring = "4"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+tauri = "2"
+uuid = "1"
+
+# 確認視窗；兩個都是 Tauri 本來就帶的
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAlert", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow"] }
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }

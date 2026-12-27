@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { Fragment } from "react";
+import { BrowserOnly } from "../../components/browser-only.tsx";
 import { Form } from "../../components/form.tsx";
 import { Shell } from "../../components/shell.tsx";
 import * as h from "../../core/hiring.ts";
@@ -7,8 +8,9 @@ import { context } from "../../core/session.ts";
 import { addPerson, editPerson } from "../actions.ts";
 
 export default async function Members() {
-  const { run, here } = await context();
+  const { run, here, inApp } = await context();
   if (!here.is_admin) notFound();
+  if (inApp) return <BrowserOnly title="成員" />;
   const list = await run(h.people);
   return (
     <Shell>

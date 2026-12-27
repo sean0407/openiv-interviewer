@@ -1,0 +1,38 @@
+/* 評分頁。顏色與間距沿用 globals.css 的變數。 */
+.tight { margin: 0; }
+.sides, .side { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-content: start; }
+/* 逐字稿很長：自己捲動，評分表才不會被推到很下面 */
+.said { list-style: none; margin: 0; padding: 0; max-height: 50svh; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
+.said li { padding-left: var(--s3); border-left: 3px solid var(--line); }
+.said .own { border-color: var(--main); }
+.count { font-size: var(--fs-sm); margin-bottom: var(--s3); }
+.by { font-size: var(--fs-sm); }
+.by strong { font-weight: 600; }
+@media (min-width: 900px) {
+  .sides { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+  .talk { position: sticky; top: var(--s4); }
+  .said { max-height: calc(100svh - 150px); }
+}
+
+.skill { margin: 0; min-width: 0; padding: var(--s3); border: 1px solid var(--line); border-radius: var(--radius); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
+.skill legend { font-weight: 600; padding: 0 var(--s1); }
+.skill [aria-invalid] { border-color: var(--bad); }
+.hint, .missing { font-size: var(--fs-sm); margin-top: calc(-1 * var(--s2)); }
+.missing { color: var(--bad); font-weight: 500; }
+/* 全站的 details 是給右上角選單用的，這裡要放得下長一點的標題 */
+.more > summary { max-width: none; width: fit-content; padding: 0; white-space: normal; overflow: visible; text-decoration: underline; text-underline-offset: 3px; }
+.dots { list-style: disc; padding-left: 1.4em; margin-block: var(--s1) var(--s3); }
+.levels { display: grid; gap: var(--s2); }
+.levels li { display: grid; grid-template-columns: 3em minmax(0, 1fr); }
+
+.top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s3); }
+.top h3 { margin: 0; min-width: 0; font-size: var(--fs-base); font-weight: 600; }
+.top span { flex: none; }
+.person { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+.person + .person { border-top: 2px solid var(--edge); padding-top: var(--s4); }
+.lines { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
+.line { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); border-top: 1px solid var(--line); padding-top: var(--s3); }
+.line h4 { margin: 0; font-size: var(--fs-sm); font-weight: 500; }
+.score { font-size: var(--fs-lg); font-weight: 600; }
+.quote { margin: var(--s1) 0 0; padding-left: var(--s3); border-left: 3px solid var(--main); white-space: pre-wrap; }
+.quote span { font-weight: 500; }

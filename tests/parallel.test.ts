@@ -15,6 +15,7 @@ import postgres from "postgres";
 import { as, db as siteDb, localDb, type Db, type Query, type Row, type Who } from "../core/db.ts";
 import * as h from "../core/hiring.ts";
 import { openCompany } from "../core/tenants.ts";
+import { erase, shut } from "./close.ts";
 
 const POOL = 30;
 let dir: string, port: number, server: EmbeddedPostgres;
@@ -168,7 +169,6 @@ async function company(credits: number) {
   const score = (id: string, skillId: string, submitted: boolean): Step => (q) =>
     q(`insert into iv.scores (tenant_id, interview_id, account_id, skill_id, score, reason, submitted_at) values ($1, $2, $3, $4, 3, '', ${submitted ? "now()" : "null"})`, [tenant, id, ids[2]!, skillId]);
   const withdraw = (token: string, item: string): Step => (q) => q("select iv.invite_consent($1, $2, false, null)", [token, item]);
-  const erase = (c: string): Step => (q) => q("delete from iv.candidates where id = $1", [c]);
   const used = () => n("select count(*)::int as n from iv.quota_ledger where tenant_id = $1 and kind = 'use'", [tenant]);
   return { tenant, ids, admin, lead, iv, job,standard, skills, skill, notice, planned, live, start, say, setSpeaker, aiScore,score, withdraw, erase, used };
 }
@@ -1142,10 +1142,9 @@ describe("同意、撤回、發連結同時送", () => {
 
   test("結案先拿到鎖：排隊的同意與發連結都是 candidate_closed", async () => {
     const s = await company(0);
-    const close = (c: string): Step => (q) => q("update iv.candidates set status = 'closed' where id = $1", [c]);
     const x = await s.planned(), y = await s.planned();
-    assert.equal((await inTurn([s.lead, close(x.c)], [NOBODY, consent(x.token, "keep", true, null)])).message, "candidate_closed");
-    assert.equal((await inTurn([s.lead, close(y.c)], [s.lead, link(s, y.c, s.notice)])).message, "candidate_closed");
+    assert.equal((await inTurn([s.lead, shut(x.c)], [NOBODY, consent(x.token, "keep", true, null)])).message, "candidate_closed");
+    assert.equal((await inTurn([s.lead, shut(y.c)],[s.lead, link(s, y.c, s.notice)])).message, "candidate_closed");
     assert.equal(await n("select count(*)::int as n from iv.invites where candidate_id = $1", [y.c]), 1);
   });
 

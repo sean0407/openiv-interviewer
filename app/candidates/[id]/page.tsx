@@ -43,7 +43,7 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
     <div>
       <div className="head"><h1>{c.name}</h1><span className={`chip ${TONE[c.status]}`}>{STATUS[c.status]}</span></div>
       {c.job_title && <p>應徵：{c.job_title}</p>}
-      {c.lead && <><p>{c.email}</p><EditPerson key={c.id} id={c.id} now={{ name: c.name, email: c.email }} /></>}
+      {c.lead && <><p>{c.email}</p><EditPerson key={c.id} id={c.id} now={{ name: c.name, email: c.email }} /><p><Link href={`/closing/${c.id}`}>結案、下載與刪除</Link></p></>}
     </div>
   );
 

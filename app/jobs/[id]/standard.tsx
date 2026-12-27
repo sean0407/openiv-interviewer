@@ -3,6 +3,7 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNod
 import { flushSync } from "react-dom";
 import { AskNote, useAsk } from "../../../components/ask.tsx";
 import { Tenant } from "../../../components/form.tsx";
+import { asked } from "../../../components/sure.ts";
 import { messageOf } from "../../../core/errors.ts";
 import type { Board, Problem, Skill } from "../../../core/standards.ts";
 import { nextStandard, saveStandard, settleStandard } from "../actions.ts";
@@ -120,10 +121,10 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, hasAi }: {
   useLayoutEffect(() => { focus(...next.current.splice(0)); });
   const then = (work: () => void, ...ids: string[]) => () => { next.current = ids; work(); };
   const note = { ...ask, take: then(ask.take, "swap", "store"), keep: then(ask.keep, "store", "ask-ai"), cancel: then(ask.cancel, "ask-ai") };
-  const askAi = () => {
+  const askAi = async () => {
     if (ask.busy || settling) return;
     const some = skills.some((s) => [s.name, s.description, ...s.questions, ...s.levels].some((x) => x.trim()));
-    if (some && !confirm("AI 寫好後會換掉畫面上現在的內容；等待時你又改過的話，會先問你要用哪一份。確定要請 AI 寫嗎？")) return;
+    if (some && !await asked("AI 寫好後會換掉畫面上現在的內容；等待時你又改過的話，會先問你要用哪一份。確定要請 AI 寫嗎？")) return;
     say({});
     void ask.go({ job });
   };
@@ -199,7 +200,7 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, hasAi }: {
       if (!now) return;
       const odd = now.warnings.length ? `目前有 ${now.warnings.length} 處提到和工作無關的個人事項，建議先改。\n` : "沒有自動提醒不代表沒問題，請確認已經有人看過每一題。\n";
       // 沒填完的一定定不了，不用先問，直接讓伺服器指出是哪一格
-      if (!left && !confirm(`${odd}定案後這一版就不能再改，要調整得開新版本。確定要定案嗎？`)) return;
+      if (!left && !await asked(`${odd}定案後這一版就不能再改，要調整得開新版本。確定要定案嗎？`)) return;
       if (latest.current !== text) return say({ error: "剛才內容又有變動，還沒有定案。請看過後再按一次定案。" });
       ask.cancel();
       const r = await send(settleStandard, now.rev);

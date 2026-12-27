@@ -34,7 +34,7 @@ export function remote(url: string) {
   u.search = "";
   return { url: u.toString(), ssl: near ? (false as const) : ("verify-full" as const) };
 }
-type Role = "iv_app" | "iv_pay";
+type Role = "iv_app" | "iv_job" | "iv_pay";
 async function remoteDb(raw: string, role: Role): Promise<Db> {
   const { default: postgres } = await import("postgres");
   const { url, ssl } = remote(raw);
@@ -58,7 +58,7 @@ async function remoteDb(raw: string, role: Role): Promise<Db> {
 }
 
 // next dev 會重新載入模組，連線放在 globalThis 才不會開好幾個
-const kept = globalThis as unknown as { ivDb?: Promise<Db>; ivPay?: Promise<Db> };
+const kept = globalThis as unknown as { ivDb?: Promise<Db>; ivJob?: Promise<Db>; ivPay?: Promise<Db> };
 export function db(): Promise<Db> {
   const url = process.env.DATABASE_URL?.trim();
   if (!url && process.env.NODE_ENV === "production") throw new Error("DATABASE_URL is missing");
@@ -67,6 +67,22 @@ export function db(): Promise<Db> {
   // 連不上就不要記住，下一次再試
   opening.catch(() => { if (kept.ivDb === opening) kept.ivDb = undefined; });
   return (kept.ivDb = opening);
+}
+
+/**
+ * 每天排程的連線：每個交易都先切成 iv_job，只能執行 iv.closing_run，讀不到任何一張表。
+ * 帳號和網站的分開（JOB_DATABASE_URL），網站那個帳號切不成 iv_job。本機沒有設定時共用同一個本機資料庫。
+ */
+export function jobDb(): Promise<Db> {
+  const url = process.env.JOB_DATABASE_URL?.trim();
+  if (!url && (process.env.DATABASE_URL?.trim() || process.env.NODE_ENV === "production")) throw new Error("JOB_DATABASE_URL is missing");
+  if (kept.ivJob) return kept.ivJob;
+  const opening = (url ? remoteDb(url, "iv_job") : db()).then((on): Db => ({
+    tx: (run) => on.tx(async (q) => { await q("set local role iv_job"); return run(q); }),
+    end: () => (url ? on.end() : Promise.resolve())
+  }));
+  opening.catch(() => { if (kept.ivJob === opening) kept.ivJob = undefined; });
+  return (kept.ivJob = opening);
 }
 
 /**

@@ -4,8 +4,9 @@ import assert from "node:assert/strict";
 import type { Page } from "playwright";
 import type { Pages } from "../../scripts/pages-kit.ts";
 import { button, field, group, hold, NAMES, newJob, press, reply, said, save, versions } from "../jobs-pages-kit.ts";
+import { strict } from "../pages-strict.ts";
 
-export default async function (t: Pages) {
+async function run(t: Pages) {
   const page = await t.as("lead@a.test");
   page.on("dialog", (d) => void d.accept());
   const name = (n = 1, at: Page = page) => field(group(at, n), "能力名稱");
@@ -142,3 +143,4 @@ export default async function (t: Pages) {
   assert.equal(await hint.count(), 0, "內容沒有再改，不該提示");
   await page.context().close();
 }
+export default strict(run);

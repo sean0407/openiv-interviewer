@@ -56,7 +56,8 @@ export type Candidate = Listed & {
   requests: Asked[];
 };
 
-const LISTED = `select c.id, c.name, c.email, c.status, c.job_id, j.title as job_title, iv.leads(c.job_id) as lead
+/** 過了最後一天就算停用，不等排程補記（iv.stopped）。 */
+const LISTED = `select c.id, c.name, c.email, case when c.status <> 'active' and iv.stopped(c.id) then 'disabled' else c.status end as status, c.job_id, j.title as job_title, iv.leads(c.job_id) as lead
   from iv.candidates c left join iv.jobs j on j.id = c.job_id`;
 
 /** 原句在履歷裡真的有的那一段（比對時不計空白，因為 PDF 常在中間斷行）；沒有就是 null。 */

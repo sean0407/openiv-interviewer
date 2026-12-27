@@ -1,0 +1,44 @@
+/* 面試頁。顏色與間距沿用 globals.css 的變數。 */
+.facts { display: grid; gap: var(--s3); }
+.facts li { display: grid; }
+.facts strong { font-size: var(--fs-sm); font-weight: 500; }
+
+.code { font-size: 40px; line-height: 1.2; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: .04em; text-align: center; }
+.spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.kept { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s4); padding: 6px var(--s3); font-size: var(--fs-sm); background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--warn); border-radius: var(--radius); }
+.kept ul { position: relative; }
+.kept ul, .kept > p { flex: 1 1 280px; min-width: 0; }
+.kept button { padding-inline: var(--s3); font-size: var(--fs-sm); }
+
+/* 逐字稿往下長，整頁一起捲；控制鈕貼在視窗底部。不用格線：格線裡的 sticky 只能在自己那一格移動 */
+.room, .talk { display: flex; flex-direction: column; gap: var(--s4); min-width: 0; }
+.room .talk { flex: 1; }
+.room { margin-bottom: calc(-1 * (var(--s6) + env(safe-area-inset-bottom))); }
+.log { display: flex; flex-direction: column; gap: var(--s3); }
+.line { min-width: 0; padding-left: var(--s3); border-left: 3px solid var(--line); }
+.candidate { border-color: var(--main); }
+.interviewer { border-color: var(--edge); }
+.unknown { border-left-style: dotted; border-color: var(--warn); }
+.by { display: flex; align-items: center; gap: var(--s3); font-size: var(--fs-sm); min-height: 32px; }
+.by strong { font-weight: 500; }
+.by select { width: auto; flex: 0 1 auto; border-color: transparent; padding: 0 var(--s2); margin-left: calc(-1 * var(--s2)); font-weight: 500; }
+.by select:hover { border-color: var(--edge); }
+.partial { padding-left: var(--s3); border-left: 3px solid var(--ok); }
+
+.panel { position: sticky; bottom: 0; z-index: 1; display: flex; flex-direction: column; gap: var(--s2); margin-inline: calc(-1 * var(--s4)); padding: var(--s3) var(--s4) calc(var(--s3) + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--edge); }
+.panel:empty { display: none; }
+.alert { max-height: 30svh; overflow-y: auto; }
+.alert strong { display: block; font-weight: 600; }
+.latest { position: absolute; right: var(--s4); bottom: calc(100% + var(--s2)); background: var(--card); }
+.now { display: flex; flex-wrap: wrap; gap: 0 var(--s3); font-size: var(--fs-sm); }
+.on::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--bad); }
+.who { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); }
+.who button { padding: 0 var(--s2); gap: var(--s2); border-radius: var(--radius); }
+.who button[aria-pressed="true"], .who button[aria-pressed="true"]:hover { background: var(--main); border-color: var(--main); color: var(--on-main); }
+.who kbd { font: inherit; font-size: var(--fs-xs); opacity: .75; }
+.buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.buttons > select { flex: 0 1 100px; width: auto; }
+.sure { flex: 1 0 100%; display: grid; gap: var(--s2); }
+.setup { display: grid; grid-template-columns: minmax(0, 1fr) 96px; gap: var(--s2); }
+@media (max-width: 520px) { .panel button { padding-inline: var(--s3); } .kept button { padding-inline: var(--s2); } }

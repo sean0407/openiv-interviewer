@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import type { Page } from "playwright";
 import type { Pages } from "../../scripts/pages-kit.ts";
 import { button, count, field, group, hold, NAMES, newJob, reply, save, versions } from "../jobs-pages-kit.ts";
+import { strict } from "../pages-strict.ts";
 
-export default async function (t: Pages) {
+async function run(t: Pages) {
   const page = await t.as("lead@a.test");
   let answer = true, asked: string[] = [];
   page.on("dialog", (d) => { asked.push(d.message()); void (answer ? d.accept() : d.dismiss()); });
@@ -160,3 +161,4 @@ export default async function (t: Pages) {
   assert.equal((await versions(t, url)).at(-1)!.names[0], "第一個人改的", "還沒按儲存就寫進資料庫");
   await page.context().close();
 }
+export default strict(run);

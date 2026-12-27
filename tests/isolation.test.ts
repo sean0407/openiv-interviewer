@@ -69,7 +69,8 @@ async function hiringRows() {
   await put("insert into iv.ai_scores (tenant_id, interview_id, skill_id, standard_id, score, reason, line_ids, model) values ($1, $2, $3, $4, 3, '依原話', $5, 'fake')", [t, interview, skills[0], standard, [line]]);
   await put("insert into iv.decisions (tenant_id, candidate_id, decided_by, decision, reason) values ($1, $2, $3, 'again', '想再確認經驗')", [t, candidate, A.lead], a("lead"));
   await put("insert into iv.closings (tenant_id, job_id, candidate_id) values ($1, $2, $3)", [t, jobA, candidate]);
-  await put("insert into iv.devices (tenant_id, account_id, token_hash) values ($1, $2, $3)", [t, A.iv, "b".repeat(64)]);
+  const device = await put("insert into iv.devices (tenant_id, account_id, token_hash) values ($1, $2, $3) returning id", [t, A.iv, "b".repeat(64)]);
+  await put("insert into iv.recorders (tenant_id, interview_id, device_id) values ($1, $2, $3)", [t, interview, device]);
   await put("insert into iv.ai_usage (tenant_id, day, purpose, micro_usd) values ($1, current_date, 'resume', 1)", [t]);
   const order = await put(`insert into iv.pay_orders (tenant_id, trade_no, plan, credits, amount, status, tax_id, buyer_name, carrier, created_by, ecpay_no, auth_no, paid_at)
     values ($1, 'ISOLATION1', 'pack20', 20, 2490, 'paid', '90000001', '甲公司', 'ecpay', $2, 'E1', '1', now()) returning id`, [t, A.admin]);
@@ -82,7 +83,7 @@ test("the app holds exactly these rights and nothing else", async () => {
     where c.relnamespace = 'iv'::regnamespace and x.grantee = 'iv_app'::regrole order by 1`));
   assert.deepEqual(rows.map((r) => r.r), [
     "ai_scores SELECT", "assignments DELETE", "assignments SELECT",
-    "candidates DELETE", "candidates SELECT", "closings SELECT", "consents SELECT", "decisions SELECT", "devices SELECT",
+    "candidates SELECT","closings SELECT", "consents SELECT", "decisions SELECT", "devices SELECT",
     "interviews SELECT", "invites SELECT", "job_members DELETE", "job_members SELECT", "jobs SELECT", "lines SELECT",
     "memberships SELECT", "notices SELECT", "quota_ledger SELECT", "requests SELECT", "resumes SELECT", "scores SELECT",
     "skills DELETE", "skills SELECT", "standards SELECT", "tenants SELECT"
@@ -91,15 +92,14 @@ test("the app holds exactly these rights and nothing else", async () => {
     from pg_attribute t join pg_class c on c.oid = t.attrelid, aclexplode(t.attacl) x
     where c.relnamespace = 'iv'::regnamespace and x.grantee = 'iv_app'::regrole group by c.relname, x.privilege_type order by 1`));
   assert.deepEqual(columns.map((r) => r.r), [
-    "ai_scores INSERT id,interview_id,line_ids,model,reason,score,skill_id,standard_id,tenant_id",
+    "ai_scores INSERT id,interview_id,line_ids,model,quotes,reason,score,skill_id,standard_id,tenant_id",
     "assignments INSERT account_id,candidate_id,tenant_id",
     // 沒有 id：流水號的缺號會透露有人寫了看不到的東西
     "audit SELECT action,actor,at,detail,target,tenant_id",
     "candidates INSERT email,id,job_id,name,tenant_id",
-    "candidates UPDATE email,name,status",
-    "closings INSERT candidate_id,job_id,tenant_id",
-    "closings UPDATE deleted_at,exported_at,keep_at,reminded_at",
-    "decisions INSERT candidate_id,decided_by,decision,id,reason,tenant_id",
+    // 狀態、刪除與 closings 只能走 0009 的函式
+    "candidates UPDATE email,name",
+    "decisions INSERT candidate_id,decided_by,decision,id,previous_id,reason,tenant_id",
     "devices INSERT account_id,id,tenant_id,token_hash",
     "devices UPDATE revoked_at",
     "interviews INSERT candidate_id,id,mode,standard_id,tenant_id",
@@ -131,8 +131,8 @@ test("the app holds exactly these rights and nothing else", async () => {
   const callable = await on.tx((q) => q(`select p.proname, p.provolatile from pg_proc p
     where p.pronamespace = 'iv'::regnamespace and p.prorettype <> 'trigger'::regtype and has_function_privilege('iv_app', p.oid, 'execute') order by p.proname`));
   assert.deepEqual(callable.filter((f) => f.provolatile === "v").map((f) => f.proname),
-    ["add_ai_usage", "add_member", "alert_add", "alert_sent", "alert_take", "invite_consent", "invite_request", "pay_check", "pay_refund", "pay_start", "set_speaker", "sign_in", "signup_check", "signup_open", "signup_purge", "signup_start", "start_interview", "withdraw_for"]);
-  for (const name of ["ai_state", "switch_on", "company_overview", "device", "invite_consents","invite_requests", "invite_view", "my_tenants", "pay_refund_block", "pay_unfinished"]) assert.ok(callable.some((f) => f.proname === name), name);
+    ["add_ai_usage", "add_member", "alert_add", "alert_sent", "alert_take", "close_candidates", "delete_candidate", "hold_interview", "invite_consent", "invite_request", "note_export", "pay_check", "pay_refund", "pay_start", "renew_interview", "set_speaker", "sign_in", "signup_check", "signup_open", "signup_purge", "signup_start", "start_interview", "withdraw_for"]);
+  for (const name of ["ai_state", "switch_on", "company_overview", "device", "invite_consents", "invite_requests", "invite_view", "my_tenants", "pay_refund_block", "pay_unfinished"]) assert.ok(callable.some((f) => f.proname === name), name);
   const role = (await on.tx((q) => q("select rolsuper, rolbypassrls, rolcreaterole, rolcreatedb from pg_roles where rolname = 'iv_app'")))[0]!;
   assert.deepEqual(Object.values(role), [false, false, false, false]);
 });
@@ -195,6 +195,7 @@ test("no one reads or changes another company, in any table", async () => {
       else assert.equal((await read())[0]!.n, 0, `${t} is read`);
     }
   }
+  const target = (await on.tx((q) => q("select id, name, status from iv.candidates where tenant_id = $1 order by id limit 1", [A.tenant])))[0]!;
   for (const who of strangers) {
     // 用網站真的有的權限去改甲公司的每一列
     for (const sql of [
@@ -211,13 +212,21 @@ test("no one reads or changes another company, in any table", async () => {
       "update iv.requests set result = 'x' where tenant_id = $1 returning 1",
       "update iv.interviews set status = 'ended' where tenant_id = $1 returning 1",
       "update iv.scores set reason = 'x' where tenant_id = $1 returning 1",
-      "update iv.closings set exported_at = now() where tenant_id = $1 returning 1",
       "update iv.devices set revoked_at = now() where tenant_id = $1 returning 1",
       "delete from iv.skills where tenant_id = $1 returning 1",
-      "delete from iv.candidates where tenant_id = $1 returning 1",
       "delete from iv.assignments where tenant_id = $1 returning 1"
     ]) assert.deepEqual(await run(who, (q) => q(sql, [A.tenant])), [], sql);
+    // 這幾件網站身分連權限都沒有；改走的函式對別家公司的人一律說找不到
+    for (const sql of [
+      "delete from iv.candidates where tenant_id = $1 returning 1",
+      "update iv.candidates set status = 'closed' where tenant_id = $1 returning 1",
+      "update iv.closings set exported_at = now() where tenant_id = $1 returning 1"
+    ]) await assert.rejects(run(who, (q) => q(sql, [A.tenant])), { code: "42501" }, sql);
+    for (const sql of [
+      "select iv.close_candidates(array[$1::uuid], '{}')", "select iv.note_export($1, 'copy')", "select iv.note_export($1, 'company')", "select iv.delete_candidate($1, $2)"
+    ]) await assert.rejects(run(who, (q) => q(sql, sql.includes("$2") ? [target.id, target.name] : [target.id])), { message: "not_found" }, sql);
   }
+  assert.deepEqual((await on.tx((q) => q("select id, name, status from iv.candidates where id = $1", [target.id])))[0], target, "一次都沒有動到");
   assert.deepEqual((await run(b("admin"), (q) => q("select name from iv.tenants"))).map((r) => r.name), ["乙公司"]);
   await fails("forbidden", run(b("admin"), (q) => q("select * from iv.accounts")));
 });

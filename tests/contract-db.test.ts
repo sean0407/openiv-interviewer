@@ -16,7 +16,7 @@
 //   lines       interview_id, client_id, speaker, text, start_ms, end_ms, edited_by
 //   scores      interview_id, account_id, skill_id, score, reason, submitted_at
 //   ai_scores   interview_id, skill_id, standard_id, score, reason, line_ids uuid[]（指 lines.id）, model
-//   decisions   candidate_id, decided_by, decision('hire'|'again'|'no'), reason
+//   decisions   candidate_id, decided_by, decision('hire'|'again'|'no'), reason, previous_id（要接在最後一筆後面）
 //   closings    job_id, candidate_id（一人一筆；刪除應徵者後為 null）, closed_at, reminded_at, keep_at, exported_at, deleted_at
 //   quota_ledger kind('trial'|'purchase'|'refund'|'use'), amount, interview_id（唯一，可 null）, order_id（線上付款的才有）
 //   pay_orders、pay_invoices 見 CONTRACT.md「付款」與 db/0006_pay.sql；pay_invoices 用 order_id 當主鍵
@@ -43,6 +43,7 @@ import { after, before, describe, test } from "node:test";
 import { as, localDb, type Db, type Query, type Row, type Who } from "../core/db.ts";
 import * as h from "../core/hiring.ts";
 import { openCompany } from "../core/tenants.ts";
+import { erase, SHUT } from "./close.ts";
 
 let on: Db;
 const OLD = ["accounts", "tenants", "memberships", "jobs", "job_members", "audit"];
@@ -174,6 +175,8 @@ async function world(tag: string) {
   for (const [n, k] of [["iv1", 0], ["iv1", 1], ["iv1", 2], ["iv1", 3], ["half", 0]] as const)
     await add("scores", { ...t, interview_id: i4, account_id: me[n], skill_id: std.skills[k], score: 3, reason: "有實例", submitted_at: new Date() });
   const device = (await add("devices", { ...t, account_id: me.lead, token_hash: sha(`${tag}-device-lead`) })).id as string;
+  // 哪一台在收音：內部表，網站身分碰不到
+  await add("recorders", { ...t, interview_id: i4, device_id: device });
 
   // gone、gonelead 在指派之後才停用
   await sys("update iv.memberships set active = false where tenant_id = $1 and account_id = any($2)", [tenant, [me.gone, me.gonelead]]);
@@ -252,7 +255,10 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
       { name: "新增", sql: () => ins("candidates", mine({ job_id: A.job, name: "新人", email: "new@example.com" })), allow: LEAD },
       { name: "改", sql: up("candidates", "name = '改名'", () => A.c1), allow: LEAD },
       { name: "改應徵者的 Email", sql: up("candidates", "email = 'moved@example.com'", () => A.c1), allow: LEAD },
-      { name: "刪", sql: del("candidates", () => A.c1), allow: LEAD }
+      // 結案與刪除只能走 0009 的函式，負責人也不能直接改狀態或刪
+      { name: "直接改狀態", sql: up("candidates", "status = 'closed'", () => A.c1), allow: [] },
+      { name: "直接刪", sql: del("candidates", () => A.c1), allow: [] },
+      { name: "經 close_candidates 結案", sql: on1("candidates", SHUT, () => [A.c1]), allow: LEAD }
     ]
   },
   resumes: {
@@ -359,8 +365,8 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
   decisions: {
     read: [{ sql: by("decisions", () => A.decision), allow: LEAD }],
     write: [
-      { name: "決定", sql: (me) => ins("decisions", mine({ candidate_id: A.c1, decided_by: me, decision: "hire", reason: "符合四項能力" })), allow: LEAD },
-      { name: "冒負責人的名", sql: () => ins("decisions", mine({ candidate_id: A.c1, decided_by: A.me.lead, decision: "hire", reason: "符合四項能力" })), allow: LEAD },
+      { name: "決定", sql: (me) => ins("decisions", mine({ candidate_id: A.c1, decided_by: me, decision: "hire", reason: "符合四項能力", previous_id: A.decision })), allow: LEAD },
+      { name: "冒負責人的名", sql: () => ins("decisions", mine({ candidate_id: A.c1, decided_by: A.me.lead, decision: "hire", reason: "符合四項能力", previous_id: A.decision })), allow: LEAD },
       { name: "改", sql: up("decisions", "decision = 'no'", () => A.decision), allow: [] },
       { name: "刪", sql: del("decisions", () => A.decision), allow: [] }
     ]
@@ -368,9 +374,11 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
   closings: {
     read: [{ sql: of("closings", "candidate_id", () => A.c1), allow: LEAD }],
     write: [
-      { name: "結案", sql: () => ins("closings", mine({ job_id: A.job, candidate_id: A.c4 })), allow: LEAD },
+      { name: "直接寫結案", sql: () => ins("closings", mine({ job_id: A.job, candidate_id: A.c4 })), allow: [] },
+      { name: "經 close_candidates 結案", sql: on1("closings", SHUT, () => [A.c4]), allow: LEAD },
       { name: "自己清掉應徵者", sql: on1("closings", "update iv.closings set candidate_id = null where candidate_id = $1", () => [A.c1]), allow: [] },
-      { name: "記匯出", sql: on1("closings", "update iv.closings set exported_at = now() where candidate_id = $1", () => [A.c1]), allow: LEAD },
+      { name: "直接記匯出", sql: on1("closings", "update iv.closings set exported_at = now() where candidate_id = $1", () => [A.c1]), allow: [] },
+      { name: "經 note_export 記匯出", sql: on1("closings", "select iv.note_export($1, 'copy')", () => [A.c1]), allow: LEAD },
       { name: "刪", sql: on1("closings", "delete from iv.closings where candidate_id = $1", () => [A.c1]), allow: [] }
     ]
   },
@@ -1124,7 +1132,7 @@ describe("面試 id 用過就不能再用", () => {
     const x = await s.planned();
     await s.start(x.id, "room");
     await s.say(x.id);
-    await as(s.lead, (q) => q("delete from iv.candidates where id = $1", [x.c]), on);
+    await as(s.lead, erase(x.c), on);
     assert.equal(await count("interviews", "id", x.id), 0);
     for (const [name, shopNow] of [["本公司", s], ["別家公司", other]] as const) {
       const y = await shopNow.planned();
@@ -1622,7 +1630,7 @@ describe("資料表：scores、decisions、只加不改", () => {
     }
   });
 
-  const decide = (v: Record<string, unknown>) => ins("decisions", { tenant_id: A.tenant, candidate_id: A.c1, decided_by: A.me.lead, decision: "no", reason: "缺少帶人經驗", ...v });
+  const decide = (v: Record<string, unknown>) => ins("decisions", { tenant_id: A.tenant, candidate_id: A.c1, decided_by: A.me.lead, decision: "no", reason: "缺少帶人經驗", previous_id: A.decision, ...v });
 
   test("決定一定有人與理由（至少 5 個字）", async () => {
     const d = (v: Record<string, unknown>) => writes(A.who("lead"), ...decide(v));
@@ -1649,7 +1657,8 @@ describe("資料表：scores、decisions、只加不改", () => {
 
   test("沒有任何非本人的路徑能寫決定：排程、系統、別人代寫、停用或別的負責人", async () => {
     const stmt = (decided_by: string) => decide({ decided_by, reason: "系統自動淘汰" });
-    assert.equal(await raw(...stmt(A.me.lead), A.who("lead")), true, "本人（對照）");
+    assert.equal(await writes(A.who("lead"), ...stmt(A.me.lead)), true, "本人從網站（對照）");
+    assert.equal(await raw(...stmt(A.me.lead), A.who("lead")), false, "排程或腳本填了負責人的帳號");
     assert.equal(await raw(...stmt(A.me.lead)), false, "沒有登入身分的系統");
     assert.equal(await raw(...stmt(A.me.lead), { me: null, tenant: A.tenant }), false, "只帶公司的排程");
     for (const n of ["iv1", "admin", "lead2"] as const) assert.equal(await raw(...stmt(A.me.lead), A.who(n)), false, `${n} 代寫`);
@@ -1715,7 +1724,7 @@ describe("每一個帶 tenant_id 的外鍵都不能連到別家公司", () => {
   const line: Make = (w) => t(w, { interview_id: w.i2, client_id: randomUUID(), speaker: "candidate", text: "x", start_ms: 0, end_ms: 1 });
   const score: Make = (w) => t(w, { interview_id: w.i2, account_id: w.me.iv1, skill_id: w.std.skills[0], score: 3, reason: "" });
   const ai: Make = (w) => t(w, { interview_id: w.i2, skill_id: w.std.skills[0], standard_id: w.std.id, score: null, reason: "", line_ids: [], model: "x" });
-  const decision: Make = (w) => t(w, { candidate_id: w.c1, decided_by: w.me.lead, decision: "no", reason: "缺少帶人經驗" });
+  const decision: Make = (w) => t(w, { candidate_id: w.c1, decided_by: w.me.lead, decision: "no", reason: "缺少帶人經驗", previous_id: w.decision });
   const request: Make = (w) => t(w, { candidate_id: w.c1, kind: "review", body: "x" });
   const assignment: Make = (w) => t(w, { candidate_id: w.c4, account_id: w.me.idle });
   const REFS: Ref[] = [
@@ -1742,17 +1751,20 @@ describe("每一個帶 tenant_id 的外鍵都不能連到別家公司", () => {
     ["ai_scores", "skill_id", ai, (w) => w.std.skills[0]],
     ["ai_scores", "standard_id", ai, (w) => w.std.id],
     ["decisions", "candidate_id", decision, (w) => w.c1],
+    ["decisions", "previous_id", decision, (w) => w.decision],
     ["closings", "candidate_id", (w) => t(w, { job_id: w.job, candidate_id: w.c4 }), (w) => w.c4],
     ["closings", "job_id", (w) => t(w, { job_id: w.job, candidate_id: w.c4 }), (w) => w.job],
     ["devices", "account_id", (w) => t(w, { account_id: w.me.idle, token_hash: sha(w.tag + "refdev") }), (w) => w.me.idle],
     ["quota_ledger", "interview_id", (w) => t(w, { kind: "use", amount: -1, interview_id: w.i3 }), (w) => w.i3],
-    ["pay_orders", "created_by", (w) => t(w, { ...orderRow(w.me.admin), trade_no: "REF1" }), (w) => w.me.admin]
+    ["pay_orders", "created_by", (w) => t(w, { ...orderRow(w.me.admin), trade_no: "REF1" }), (w) => w.me.admin],
+    ["recorders", "interview_id", (w) => t(w, { interview_id: w.i2, device_id: w.device }), (w) => w.i3],
+    ["recorders", "device_id", (w) => t(w, { interview_id: w.i2, device_id: w.device }), (w) => w.device]
   ];
   for (const [table, column, row, theirs] of REFS) test(`${table}.${column}`, async () => {
-    // 乙公司的負責人身分（決定要有本人）；直接用擁有者寫，只看資料庫的規則本身
-    const who = B.who("lead");
-    assert.equal(await raw(...ins(table, row(B)), who), true, "自己公司寫得進");
-    assert.equal(await raw(...ins(table, { ...row(B), [column]: theirs(A) }), who), false, "寫進了指向甲公司的值");
+    // 乙公司的負責人身分；直接用擁有者寫，只看資料庫的規則本身。決定只收網站身分，所以用網站身分寫
+    const who = B.who("lead"), role = table === "decisions";
+    assert.equal(await writes(who, ...ins(table, row(B)), role), true, "自己公司寫得進");
+    assert.equal(await writes(who, ...ins(table, { ...row(B), [column]: theirs(A) }), role), false, "寫進了指向甲公司的值");
   });
 });
 
@@ -1999,7 +2011,7 @@ describe("刪除應徵者", () => {
     const emptied = async () => (await sys("select job_id, closed_at from iv.closings where tenant_id = $1 and candidate_id is null", [A.tenant]));
     assert.equal((await emptied()).length, 0);
 
-    await as(A.who("lead"), (q) => q("delete from iv.candidates where id = $1", [c]), on);
+    await as(A.who("lead"), erase(c), on);
 
     const kept = await emptied();
     assert.deepEqual(kept.map((r) => [r.job_id, !!r.closed_at]), [[A.job, true]], "結案紀錄留公司、職缺、時間，應徵者清空");

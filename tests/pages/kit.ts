@@ -5,8 +5,9 @@ import { ai, AiOff } from "../../core/ai.ts";
 import { localDb, type Db } from "../../core/db.ts";
 import { openCompany } from "../../core/tenants.ts";
 import type { Pages } from "../../scripts/pages-kit.ts";
+import { strict } from "../pages-strict.ts";
 
-export default async function kit(t: Pages) {
+async function kit(t: Pages) {
   // db：擁有者身分，看得到所有公司；型別照原樣回來，錯誤帶著代碼
   const site: Db = { tx: (run) => run(t.db), end: async () => {} };
   const { tenant } = await openCompany(site, "頁面工具測試公司", [{ email: "boss@kit.test", name: "工具測試管理員", admin: true }, { email: "lead@kit.test", name: "工具測試負責人", hire: true }]);
@@ -49,3 +50,4 @@ export default async function kit(t: Pages) {
     await on.end();
   }
 }
+export default strict(kit);

@@ -8,6 +8,7 @@ import { MAX_LINES, type Line } from "../core/contract.ts";
 import { as, localDb, type Db, type Who } from "../core/db.ts";
 import { MESSAGES, UserError } from "../core/errors.ts";
 import { endInterview, notStarted, quota, saveLines, startInterview, type Staff } from "../core/quota.ts";
+import { erase } from "./close.ts";
 import { company as open, idsOf, line, openPostgres, refused, settle, type Company, type Step } from "./quota-kit.ts";
 
 let pg: Awaited<ReturnType<typeof openPostgres>>;
@@ -443,7 +444,7 @@ describe("畫面上的場數", () => {
     await run(c.iv, end(d.id));
     await books(c, 4, 1, [a.id, b.id]);
     // 刪除應徵者：扣過的不退，還沒扣的放回來
-    for (const x of [a, e]) await run(c.lead, (q) => q("delete from iv.candidates where id = $1", [x.candidate]));
+    for (const x of [a, e]) await run(c.lead, erase(x.candidate));
     await books(c, 4, 0, [a.id, b.id]);
   });
 

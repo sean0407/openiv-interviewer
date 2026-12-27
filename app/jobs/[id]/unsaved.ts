@@ -1,5 +1,6 @@
 "use client";
 import { useEffect } from "react";
+import { sure } from "../../../components/sure.ts";
 
 // 同一頁有兩塊各自儲存的內容（職缺、評分標準），所以放在一起算：兩塊都沒存也只問一次。
 // 攔得住：站內連結、切換公司、登出、重新整理、關分頁。攔不住：瀏覽器的上一頁與下一頁，那是網站內部換頁，瀏覽器不讓網頁擋。
@@ -8,14 +9,14 @@ let agreed = false;
 
 const close = (e: BeforeUnloadEvent) => { if (!agreed) e.preventDefault(); };
 function click(e: MouseEvent) {
-  const to = (e.target as Element).closest?.("a[href], header form button");
+  const to = (e.target as Element).closest?.<HTMLElement>("a[href], header form button");
   if (!to || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   if (to instanceof HTMLAnchorElement) {
     // 開新分頁、下載、同一頁的錨點都不會離開；外站由 beforeunload 問
     if ((to.target && to.target !== "_self") || to.hasAttribute("download") || to.origin !== location.origin) return;
     if (to.pathname === location.pathname && to.search === location.search && to.hash) return;
   }
-  if (confirm("還有內容沒儲存，離開就會不見。確定要離開嗎？")) {
+  if (sure("還有內容沒儲存，離開就會不見。確定要離開嗎？", to)) {
     // 已經問過了，接下來如果是整頁換掉，不要再問一次
     agreed = true;
     setTimeout(() => { agreed = false; }, 1000);

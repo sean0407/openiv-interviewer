@@ -1,0 +1,32 @@
+/* 比較與決定。顏色與間距沿用 globals.css 的變數。 */
+.table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.table + .table { margin-top: var(--s5); }
+.table caption { text-align: left; font-weight: 600; padding-bottom: var(--s2); }
+.table th, .table td { text-align: left; vertical-align: top; padding: var(--s2) 0; border-top: 1px solid var(--line); }
+.table thead th { font-size: var(--fs-sm); font-weight: 500; padding-block: var(--s1); }
+.table th:first-child { width: 34%; padding-right: var(--s3); }
+.table tbody th { font-weight: 500; line-height: 1.4; padding-top: 14px; }
+.table td p { padding-block: 6px; }
+/* 長名字在手機上少折幾行 */
+@media (max-width: 720px) { .table th:first-child { width: 38%; padding-right: var(--s2); } .table tbody th { font-size: var(--fs-sm); } }
+/* 手機一位面試官一行；寬的畫面自己排成幾欄 */
+.scores { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 170px), 1fr)); column-gap: var(--s5); }
+.score { min-height: 36px; padding-block: var(--s1); display: flex; align-items: center; justify-content: space-between; gap: var(--s2); font-size: var(--fs-sm); line-height: 1.35; }
+.score span { min-width: 0; }
+.score strong { flex: none; font-size: var(--fs-base); font-weight: 600; }
+a.score { text-decoration: none; }
+a.score strong { text-decoration: underline; text-underline-offset: 3px; }
+a.score:hover { background: var(--soft); }
+.none { flex: none; }
+.pick { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
+.pick legend { font-weight: 600; padding: 0; }
+.pick input { flex: none; }
+.pick button { justify-self: start; }
+/* 全站的 details 是給右上角選單用的，這裡要放得下長一點的標題 */
+.more > summary { max-width: none; width: fit-content; padding: 0; white-space: normal; overflow: visible; text-decoration: underline; text-underline-offset: 3px; }
+.tight { margin: 0; }
+.list { margin-bottom: 0; }
+.log { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
+.log li { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
+.log li + li { border-top: 1px solid var(--line); padding-top: var(--s4); }
+.by { font-size: var(--fs-sm); }

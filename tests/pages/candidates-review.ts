@@ -6,6 +6,7 @@ import { openCompany } from "../../core/tenants.ts";
 import type { Pages } from "../../scripts/pages-kit.ts";
 import { fixtures } from "../candidates-kit.ts";
 import { openJob } from "./candidates.ts";
+import { strict } from "../pages-strict.ts";
 
 const RESUME = "2019-2023 星河超商（虛構）店長，帶領 8 人團隊，把盤點誤差從 3% 降到 0.5%。\n2023 年起負責 6 家店。";
 const GOOD = { ask: "盤點誤差是用什麼做法降下來的？", quote: "把盤點誤差從 3% 降到 0.5%" };
@@ -33,7 +34,7 @@ async function during(page: Page, send: () => Promise<void>, act: () => Promise<
   await page.unroute(url);
 }
 
-export default async function review(t: Pages) {
+async function review(t: Pages) {
   const f = fixtures(t.db), tag = randomUUID().slice(0, 8);
   const mail = (who: string) => `${who}.${tag}@review.test`;
   const { tenant, ids } = await openCompany({ tx: (run) => run(t.db), end: async () => {} }, `丁公司 ${tag}`, [
@@ -388,3 +389,4 @@ export default async function review(t: Pages) {
 
   assert.deepEqual(failed, []);
 }
+export default strict(review);

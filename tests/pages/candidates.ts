@@ -19,6 +19,7 @@ import type { Page, Request } from "playwright";
 import { openCompany } from "../../core/tenants.ts";
 import type { Pages } from "../../scripts/pages-kit.ts";
 import { fixtures } from "../candidates-kit.ts";
+import { strict } from "../pages-strict.ts";
 
 const RESUME = `林測試
 lin.test@example.com
@@ -82,7 +83,7 @@ async function saved(page: Page, what: string, ok: () => Promise<boolean>) {
   await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
 }
 
-export default async function candidates(t: Pages) {
+async function candidates(t: Pages) {
   const f = fixtures(t.db);
   const tag = randomUUID().slice(0, 8);
   const boss = await member(t, "lead@a.test"), iv = await member(t, "iv@a.test");
@@ -323,3 +324,4 @@ export default async function candidates(t: Pages) {
   for (const b of [lead.getByRole("button", { name: /產生.*連結/ }), askAi]) assert.ok(!(await b.count()) || await b.isDisabled());
   await visitor.context().close();
 }
+export default strict(candidates);
