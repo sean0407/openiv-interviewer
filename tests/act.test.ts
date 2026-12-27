@@ -52,6 +52,12 @@ test("act：內容有問題就整筆取消，把問題交給畫面，不重新�
   assert.equal(await count("不該留下"), 0);
   assert.equal(fake.testFresh, 0);
   assert.deepEqual(await act("", form(), async () => ({ ok: false, message: "不行。" })), { error: "不行。" });
+  // 忘了寫訊息也一樣要取消，不能說成功
+  for (const [i, message] of [undefined, "", "  ", 3, null].entries()) {
+    const r = await act("已儲存。", form(), async (q) => { await addJob(q, `沒寫訊息 ${i}`); return { ok: false, message, problems }; });
+    assert.match(r.error!, /內容有問題/);
+    assert.deepEqual([r.ok, r.problems, await count(`沒寫訊息 ${i}`)], [undefined, problems, 0]);
+  }
 });
 
 test("act：只有明確寫 { ok: true, data } 才帶資料；原本回傳的資料列不會到畫面", async () => {
@@ -109,6 +115,32 @@ test("askRoute：帶著身分、輸入與取消訊號去做，不包在交易裡
   assert.deepEqual([ok.status, ok.headers.get("cache-control"), await said(ok)], [200, "no-store", { ok: "", data: { stopped: false } }]);
   assert.deepEqual(await said(await askRoute(post(), async () => ({ ok: false, message: "先填職缺內容。", problems: [1] }))), { error: "先填職缺內容。", problems: [1] });
   assert.deepEqual(await said(await askRoute(post(), async () => [{ secret: 1 }])), { ok: "" });
+});
+
+test("askRoute：內容最多 256 KB，邊讀邊數，不信 content-length；超過就停止讀，走不到 AI", async () => {
+  let reached = 0, pulled = 0;
+  const send = (body: BodyInit) => askRoute(new Request(`${SITE}/x/ask`, {
+    method: "POST", body, headers: { host: "site.test", origin: SITE, "content-length": "10" }, duplex: "half"
+  } as RequestInit), async () => { reached += 1; });
+  const sized = (bytes: number, fill = "a") => {
+    const shell = JSON.stringify({ tenant: a.tenant, input: "" }), room = bytes - shell.length, size = Buffer.byteLength(fill);
+    return JSON.stringify({ tenant: a.tenant, input: fill.repeat(Math.floor(room / size)) + "a".repeat(room % size) });
+  };
+  const KB = 1024;
+  assert.deepEqual(await said(await send(sized(256 * KB))), { ok: "" });
+  assert.deepEqual(await said(await send(sized(256 * KB, "字"))), { ok: "" });
+  assert.equal(reached, 2);
+  for (const body of [sized(256 * KB + 1), sized(256 * KB + 1, "字")]) assert.match((await said(await send(body))).error!, /內容太長/);
+  const endless = new ReadableStream({ pull(c) { pulled += 1; if (pulled > 1000) c.close(); else c.enqueue(new Uint8Array(16 * KB)); } });
+  assert.match((await said(await send(endless))).error!, /內容太長/);
+  assert.ok(pulled < 30, `${pulled}`);
+  assert.equal(reached, 2);
+});
+
+test("askRoute：f 自己用 run 寫進去的，不會因為回 { ok: false } 取消", async () => {
+  const r = await askRoute(post(), async ({ run }) => { await run((q) => addJob(q, "已經寫了")); return { ok: false, message: "後面不行。" }; });
+  assert.deepEqual([await said(r), await count("已經寫了")], [{ error: "後面不行。" }, 1]);
+  assert.match((await said(await askRoute(post(), async () => ({ ok: false })))).error!, /內容有問題/);
 });
 
 test("askRoute：AI 停用與使用者錯誤是給人看的話，其他錯誤不外露", async () => {

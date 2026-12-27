@@ -6,8 +6,8 @@ import { TenantProvider, Theme } from "./form.tsx";
 
 export async function Shell({ children }: { children: ReactNode }) {
   const { here, all, run } = await context();
-  // 負責職缺的人看得到告知頁，和資料庫規則一樣；管理員自己沒有參與任何職缺時，看不到應徵者
-  const [on] = await run((q) => q("select iv.leads_any() as lead, exists (select 1 from iv.job_members where account_id = iv.me()) as job"));
+  // 負責職缺的人看得到告知頁，和資料庫規則一樣；管理員要自己參與某個職缺，或被指派了應徵者，才有應徵者可看
+  const [on] = await run((q) => q("select iv.leads_any() as lead, exists (select 1 from iv.job_members where account_id = iv.me()) or exists (select 1 from iv.assignments where account_id = iv.me()) as meets"));
   return (
     <>
       <header>
@@ -15,7 +15,7 @@ export async function Shell({ children }: { children: ReactNode }) {
           <Link href="/" className="brand">{here.tenant_name}</Link>
           <nav aria-label="主選單">
             <Link href="/">職缺</Link>
-            {(!here.is_admin || on!.job) && <Link href="/candidates">應徵者</Link>}
+            {(!here.is_admin || on!.meets) && <Link href="/candidates">應徵者</Link>}
             {here.is_admin && <Link href="/members">成員</Link>}
             {(here.is_admin || on!.lead) && <Link href="/candidates/notice">告知頁</Link>}
           </nav>

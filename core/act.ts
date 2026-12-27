@@ -8,18 +8,18 @@ import { forForm } from "./session.ts";
 export type Result<D = unknown, P = unknown> = { error?: string; ok?: string; problems?: P[]; data?: D };
 /**
  * 做事的 f 可以回傳兩種有意義的東西，其他回傳值（例如資料列）一律不給畫面：
- * - { ok: false, message, problems? }：內容有問題。整個交易取消，畫面拿到 { error: message, problems }
+ * - { ok: false, message, problems? }：內容有問題。整個交易取消，畫面拿到 { error: message, problems }；沒寫 message 就用預設句子
  * - { ok: true, data }：成功，data 會送到瀏覽器，只放畫面需要的
  */
 export type ResultOf<R> = Result<
   R extends { ok: boolean; data: infer D } ? D : never,
-  R extends { ok: boolean; message: string; problems: (infer P)[] } ? P : never
+  R extends { ok: boolean; problems: (infer P)[] } ? P : never
 >;
 
 /** 把 f 的回傳值變成 Result；act 與 askRoute 共用。 */
 export function resultOf<R>(ok: string, value: R): ResultOf<R> {
   const v = value as { ok?: unknown; message?: unknown; problems?: unknown; data?: unknown } | null | undefined;
-  if (v?.ok === false && typeof v.message === "string") return { error: v.message, ...(v.problems ? { problems: v.problems } : {}) } as ResultOf<R>;
+  if (v?.ok === false) return { error: (typeof v.message === "string" && v.message.trim()) || messageOf("refused")!, ...(v.problems ? { problems: v.problems } : {}) } as ResultOf<R>;
   return { ok, ...(v?.ok === true && v.data !== undefined ? { data: v.data } : {}) } as ResultOf<R>;
 }
 

@@ -3,7 +3,7 @@
 import { resultOf } from "./act.ts";
 import { AiOff } from "./ai.ts";
 import type { Query } from "./db.ts";
-import { codeOf, messageOf } from "./errors.ts";
+import { codeOf, messageOf, UserError } from "./errors.ts";
 import { forForm } from "./session.ts";
 
 /** 伺服器動作由 Next 檢查來源，這裡要自己檢查：只收自己網站的頁面送來的。 */
@@ -17,6 +17,26 @@ function sameSite({ headers, method }: Request) {
   }
 }
 
+const MOST = 256 * 1024;
+/** 公司寫在內容裡，要先讀才能核對，所以限制大小。邊讀邊數：content-length 是對方說的，不能信。 */
+async function read(request: Request): Promise<{ tenant?: unknown; input?: unknown } | null> {
+  const parts: Uint8Array[] = [], body = request.body?.getReader();
+  for (let size = 0; body; ) {
+    const { value, done } = await body.read();
+    if (done) break;
+    if ((size += value.length) > MOST) {
+      body.cancel().catch(() => {});
+      throw new UserError("ask_too_long");
+    }
+    parts.push(value);
+  }
+  try {
+    return JSON.parse(Buffer.concat(parts).toString());
+  } catch {
+    return null;
+  }
+}
+
 type Asked = {
   who: { me: string; tenant: string };
   run: <T>(f: (q: Query) => Promise<T>) => Promise<T>;
@@ -25,12 +45,15 @@ type Asked = {
   /** 瀏覽器送來的，還沒檢查 */
   input: unknown;
 };
-/** f 不在交易裡，要查或寫資料時各自呼叫 run。回傳值和 act 一樣：{ ok: true, data } 才會給畫面。 */
+/**
+ * f 不在交易裡，要查或寫資料時各自呼叫 run。回傳值和 act 一樣：{ ok: true, data } 才會給畫面。
+ * 和 act 不同的是，每次 run 做完就存了，之後回 { ok: false } 也不會取消。
+ */
 export async function askRoute<R>(request: Request, f: (c: Asked) => Promise<R>): Promise<Response> {
   const say = (body: object, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
   if (!sameSite(request)) return say({ error: messageOf("forbidden") }, 403);
   try {
-    const sent = (await request.json().catch(() => null)) as { tenant?: unknown; input?: unknown } | null;
+    const sent = await read(request);
     const { who, run } = await forForm(sent?.tenant);
     return say(resultOf("", await f({ who, run, signal: request.signal, input: sent?.input })));
   } catch (e) {
