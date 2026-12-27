@@ -314,3 +314,7 @@ pub fn run() {
         _ => {}
     });
 }
+
+#[cfg(test)]
+#[path = "../tests/inside/mod.rs"]
+mod inside;
