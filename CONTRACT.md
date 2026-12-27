@@ -26,7 +26,7 @@
 | `lines` | 逐字稿：`interview_id`＋`client_id`（用戶端產生的 uuid）唯一、說話者（`candidate`、`interviewer`、`unknown`）、文字、起訖毫秒、改過的人。沒有 `transcript` 同意不能寫入，撤回後立刻不能寫 |
 | `scores` | 一位面試官對一次面試的一項能力：1–5 或 `null`（證據不足）、理由。交出（`submitted_at`）後不可改 |
 | `ai_scores` | 每項能力：1–5 或 `null`、理由、引用的 `lines`（至少一筆，否則分數必須是 `null`）、模型、標準版本。沒有 `ai_score` 同意不能寫 |
-| `decisions` | `hire`、`again`、`no`；一定有人與理由（至少 5 個字）。只加不改。沒有任何排程或系統身分能寫 |
+| `decisions` | `hire`、`again`、`no`；一定有人與理由（至少 5 個字）。只加不改。沒有任何排程或系統身分能寫。見「比較與決定」 |
 | `closings` | 結案提醒、留用同意、匯出與刪除的時間。結案滿 30 天沒處理就停用應徵者 |
 | `quota_ledger` | 場次帳，只加不改：試用、購買、退回、使用。`interview_id` 唯一，確保只扣一次。網站身分不能自己加任何一種 |
 | `devices` | 桌面 App 的裝置憑證：帳號、公司、憑證雜湊、到期（30 天）、作廢。成員停用或公司停用時立即無效 |
@@ -137,6 +137,38 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 - 個資：申請（公司、統編、Email、姓名）開通就刪，沒完成的留 1 小時；寄送紀錄只有 Email 的雜湊與統編，留 24 小時。兩者都要等下一次清除才真的刪掉。
 - 開通的人是管理員，也有招募權限（不然只有一個人的公司開不了職缺）。
 - Email 已經是別家公司的成員也可以開：同一個帳號多一家公司，登入後到 `/choose` 選；原本的公司不受影響，也不會知道。
+
+## 比較與決定（`db/0008_decisions.sql`，提案在 `tests/decisions-proposal.sql`）
+AI 不替人決定：不排名、不算總分或平均、不預選、不寫「建議錄取」這類字，說明文字也不寫。
+
+**權限**
+- 看比較、看決定、做決定都只有這個職缺的負責人。面試官、管理員、別的職缺的負責人一律 `not_found`（頁面 404）。
+- 負責人自己被指派、還有開始過的面試沒交分時：那一場的分數、這位應徵者有沒有決定都看不到，也不能決定（`own_scores_first`）。決定的理由會透露別人的意見，所以由資料庫擋。
+- 結案或停用的應徵者不能再決定（`candidate_closed`），紀錄還看得到。
+
+**資料表**：`decisions` 加 `previous_id`，指向改之前的那一筆，第一筆是 `null`。
+- 改決定就是再加一筆，舊的不動。資料庫先鎖應徵者、重查權限與狀態，再確認 `previous_id` 是最後一筆，不是就丟 `changed`；所以同時送出只有一個成功。時間由資料庫給。
+- 只收網站身分（`iv_app`）而且是負責人本人的寫入。擁有者連線（排程、匯入、腳本）填了負責人的帳號也不行。
+
+**介面**（`core/decisions.ts`；細節在 `tests/decisions-kit.ts` 開頭）
+- `compare(q, 職缺, 應徵者ids?)`：同一職缺最多 10 位，照加入的先後。每一場標明標準版本，不同版本的能力分開列。欄位只有姓名、狀態、分數、理由、引用與最後的決定，沒有個人資料。
+- `history(q, 應徵者)`：全部的決定，新的在前。
+- `decide(q, who, { candidate, decision, reason, seen })`：一次一位。`seen` 是畫面上看到的最後一筆 id，沒有是 `null`（表單送空字串）。同一個人重送同一份回原本那筆。
+- 只有 `app/compare/actions.ts` 的 `decide` 這一個動作能呼叫它。這條線的程式都不引用 AI，也沒有 `route.ts`。
+
+| 新代碼 | 意思 |
+|---|---|
+| `own_scores_first` | 要先交出自己的評分 |
+| `bad_decision` | 沒有選決定 |
+| `bad_reason` | 理由去掉空白與標點後不到 5 個字，或超過 4,000 字 |
+| `too_many_compared` | 一次超過 10 位 |
+
+**畫面**（檢查在 `tests/pages/compare.ts`）
+- 入口是職缺頁給負責人的連結「比較應徵者」，不加主選單項目。`/compare/<職缺>` 是比較，`/compare/<職缺>/<應徵者>` 是決定與紀錄。
+- 每一版標準一區；每項能力一張表，一列一位應徵者，姓名和分數左右並排，手機也一樣，不用橫向捲動。用到不只一版時寫明「評分標準版本不同」。
+- 分數都是連結：人的連到 `/scores/<面試>#talk`；AI 的連到引用那一句 `/scores/<面試>#line-<句子 id>`，所以評分頁的每一句要加上這個 `id`。人的分數沒有存引用，只能連到整份逐字稿。
+- 「還沒交分」「證據不足」「引用已變動」用字寫出來，不能是 0 或空白。
+- 決定的下拉一開始是空的；按「送出決定」要再確認一次；寫到一半離開要先問；失敗時打的字還在。理由旁提醒不要寫年齡、婚育、健康等私人事項。
 
 ## 範圍
 `db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`scripts/`、`components/`、`next.config.mjs`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。

@@ -96,7 +96,7 @@ test("the app holds exactly these rights and nothing else", async () => {
     "candidates UPDATE email,name,status",
     "closings INSERT candidate_id,job_id,tenant_id",
     "closings UPDATE deleted_at,exported_at,keep_at,reminded_at",
-    "decisions INSERT candidate_id,decided_by,decision,id,reason,tenant_id",
+    "decisions INSERT candidate_id,decided_by,decision,id,previous_id,reason,tenant_id",
     "devices INSERT account_id,id,tenant_id,token_hash",
     "devices UPDATE revoked_at",
     "interviews INSERT candidate_id,id,mode,standard_id,tenant_id",
