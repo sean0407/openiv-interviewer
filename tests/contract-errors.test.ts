@@ -24,4 +24,5 @@ test("每一個代碼在 core/errors.ts 都有中文句子", () => {
     assert.equal(messageOf(code), MESSAGES[code]);
   }
   assert.equal(MESSAGES.already_started, "面試已經開始，不能再改進行方式，也不能再加入負責人。");
+  assert.match(MESSAGES.not_started ?? "", /還沒開始.*評分/);
 });

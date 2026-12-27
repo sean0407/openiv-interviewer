@@ -893,6 +893,12 @@ describe("分數要在面試開始後才能寫", () => {
     // 還沒有逐字稿，所以是沒有引用的 null 分數
     const can = async (id: string) => writes(s.lead, "ai_scores", ...((await s.aiStmt(id)).slice(1) as [string, unknown[]]));
     for (const id of [x.id, cancelled.id]) assert.equal(await can(id), false, id === x.id ? "排定中" : "取消");
+    // 有權限的人得到 not_started；沒權限的人只知道自己不行，問不出開了沒
+    for (const id of [x.id, cancelled.id]) {
+      assert.equal(await answer(s.iv, s.scoreStmt(s.iv, id, 0, false)), "P0001 not_started");
+      assert.equal(await answer(s.lead, await s.aiStmt(id)), "P0001 not_started");
+      assert.match(await answer(s.iv2, s.scoreStmt(s.iv2, id, 0, false)), /^(P0001 forbidden|42501 )/);
+    }
     await s.start(x.id, "room");
     await s.start(manual.id, "manual");
     for (const id of [x.id, manual.id]) assert.equal(await can(id), true);
