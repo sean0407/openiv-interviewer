@@ -184,13 +184,13 @@ fn a_late_refusal_to_the_last_person_does_not_stop_the_next() {
 
 // ───── 還能不能留
 
-/// 公司已經不收的一場：字還留著
+/// 公司已經不收的一場：字還留著。結案不是這一種，見 closed.rs
 fn refused(n: usize) -> World {
     let mut w = left(n);
-    { let mut s = w.server(); s.offline = false; s.refuse = Some("candidate_closed".into()); }
+    { let mut s = w.server(); s.offline = false; s.refuse = Some("not_live".into()); }
     w.run(60.0);
     w.server().refuse = None;
-    assert_eq!((w.problem(), w.desk.unsent()), (Some("candidate_closed"), n));
+    assert_eq!((w.problem(), w.desk.unsent()), (Some("not_live"), n));
     w
 }
 
@@ -445,7 +445,7 @@ fn a_check_that_never_works_holds_up_no_words_and_no_ending() {
 fn a_check_that_failed_is_tried_again_but_not_all_the_time() {
     let mut w = refused(3);
     // 字公司不收，只剩固定的查詢會碰到這一場
-    { let mut s = w.server(); s.refuse = Some("candidate_closed".into()); s.broken = vec![("look", ROOM.into(), 0.0)]; }
+    { let mut s = w.server(); s.refuse = Some("not_live".into()); s.broken = vec![("look", ROOM.into(), 0.0)]; }
     w.crash();
     let looks = |w: &World| w.count(|a| kit::about(a) == ("look", ROOM));
     let from = looks(&w);

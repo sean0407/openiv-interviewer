@@ -47,12 +47,15 @@ pub struct Mic {
 pub struct Room {
     pub status: String,
     pub no_consent: bool,
+    /// 負責人結案了：字與更正都是 candidate_closed，查詢是不能再記錄（狀態另外設成 ended）
+    pub closed: bool,
     pub lines: Vec<Line>,
     pub ended: usize,
     pub started: Option<SystemTime>,
     /// 改過說話者的次數
     pub fixes: usize,
 }
+impl Room { pub fn close(&mut self) { (self.closed, self.status) = (true, "ended".into()); } }
 #[derive(Default)]
 pub struct Server {
     pub rooms: HashMap<String, Room>,
@@ -71,6 +74,8 @@ pub struct Server {
     pub shut: bool,
     /// 只有某一場的某件事一直不行（503 或逾時）：做什麼（look、save、end）、哪一場、過幾秒才回
     pub broken: Vec<(&'static str, String, f64)>,
+    /// 收到這一場的這件事時才結案（見 Room::closed），所以是那一次先知道；做過就變回 None
+    pub close_at: Option<(&'static str, String)>,
     /// 接下來幾次先照這裡回，用完才照規則
     pub once: VecDeque<Refused>,
     /// 任何動作都回這個代碼
@@ -139,6 +144,10 @@ impl Net for Part {
         let now = *self.0.now.lock().unwrap();
         let mut s = self.0.server.lock().unwrap();
         s.asks.push((now, ask.clone()));
+        if s.close_at.as_ref().is_some_and(|c| (c.0, c.1.as_str()) == about(&ask)) {
+            let r = s.close_at.take().map(|c| c.1).unwrap();
+            s.room(&r).close();
+        }
         if matches!(ask, Ask::Save { .. }) { s.saving += 1; s.most_saving = s.most_saving.max(s.saving); }
         let answer = if s.offline || s.broken.iter().any(|b| (b.0, b.1.as_str()) == about(&ask)) { Err(Refused::Offline) } else { s.answer(&ask, epoch() + Duration::from_secs_f64(now)) };
         let answer = if s.lose_replies { Err(Refused::Offline) } else { answer };
@@ -168,7 +177,7 @@ impl Server {
         if self.taken && matches!(ask, Ask::Look { .. } | Ask::Start { .. }) { return no("other_device"); }
         if self.took_over && matches!(ask, Ask::Look { listening: true, .. }) { return no("taken_over"); }
         match ask {
-            Ask::Look { .. } => Ok(Reply::Look(Look { status: r.status.clone(), transcript: !r.no_consent, terms, last_ms: r.lines.iter().map(|l| l.end_ms).max().unwrap_or(0) })),
+            Ask::Look { .. } => Ok(Reply::Look(Look { status: r.status.clone(), transcript: !r.no_consent && !r.closed, terms, last_ms: r.lines.iter().map(|l| l.end_ms).max().unwrap_or(0) })),
             Ask::Start { .. } => {
                 if r.status == "ended" { return no("interview_ended"); }
                 if r.status == "planned" {
@@ -186,6 +195,7 @@ impl Server {
                 for l in &fresh { assert!(l.start_ms >= 0 && l.end_ms >= l.start_ms, "時間不對：{l:?}"); assert!(!l.text.trim().is_empty(), "送了空白句"); }
                 if !fresh.is_empty() {
                     if fresh.iter().any(|l| bad.as_ref().is_some_and(|b| l.text.contains(b.as_str()))) { return no("refused"); }
+                    if r.closed { return no("candidate_closed"); }
                     if r.status != "live" { return no("not_live"); }
                     if r.no_consent { return no("no_consent"); }
                 }
@@ -193,6 +203,7 @@ impl Server {
                 Ok(Reply::Saved(lines.iter().map(|l| l.client_id.clone()).collect()))
             }
             Ask::Speaker { client_id, speaker, .. } => {
+                if r.closed { return no("candidate_closed"); }
                 if r.no_consent { return no("no_consent"); }
                 let Some(l) = r.lines.iter_mut().find(|l| l.client_id == *client_id) else { return no("not_found") };
                 l.speaker = *speaker;

@@ -106,9 +106,10 @@ async function companyJoin(t: Pages) {
   await web.getByRole("button", { name: "結案", exact: true }).click();
   await web.getByRole("heading", { name: "目前狀態" }).waitFor();
   const alert = app.locator('main [role="alert"]');
-  // 送字時先知道：字還在這台電腦，過一會兒才刪
+  // 送字時先知道，再查的那一次還沒問到（例如斷線）：字還在這台電腦
   await push({ phase: "idle", problem: "candidate_closed" });
-  await app.getByText(/還沒存的 2 句不會再存.*刪掉/).waitFor();
+  await app.getByText(/還沒存的 2 句不會再存.*連上網路.*刪掉/).waitFor();
+  assert.equal(await app.getByText(/10 分鐘/).count(), 0, "App 會馬上再查，不用等 10 分鐘");
   assert.equal(await app.getByText(/正在存|自動補送/).count(), 0);
   await t.look(app, "join-closed-waiting");
   // 查詢時知道：已經刪了

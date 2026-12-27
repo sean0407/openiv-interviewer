@@ -599,7 +599,8 @@ fn ending_an_interview_where_nobody_spoke() {
 
 #[test]
 fn when_the_server_will_not_take_any_more_it_stops_and_the_words_stay_on_screen() {
-    for code in ["not_live", "candidate_closed", "interview_ended"] {
+    // 結案要再查一次、刪掉沒存的，見 closed.rs
+    for code in ["not_live", "interview_ended"] {
         let mut w = World::live();
         for t in texts(8) { w.say(&t, 2.0); }
         w.server().refuse = Some(code.into());
@@ -655,9 +656,9 @@ fn one_404_alone_deletes_nothing() {
 #[test]
 fn any_other_answer_to_the_second_question_keeps_the_words() {
     // 第一次 404，之後一直是別的回答
-    let after: [(&str, fn(&mut kit::Server)); 4] = [
+    let after: [(&str, fn(&mut kit::Server)); 3] = [
         ("401", |s| s.signed_out = true), ("斷線或 5xx", |s| s.offline = true),
-        ("409 candidate_closed", |s| s.refuse = Some("candidate_closed".into())), ("409 not_live", |s| s.refuse = Some("not_live".into())),
+        ("409 not_live", |s| s.refuse = Some("not_live".into())),
     ];
     for (name, set) in after {
         let mut w = World::live();
