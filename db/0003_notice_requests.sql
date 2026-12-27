@@ -10,10 +10,14 @@ create function iv.follow_ups_ok(p jsonb) returns boolean language sql immutable
       e ?& array['ask', 'quote'] and e - 'ask' - 'quote' = '{}'
       and jsonb_typeof(e -> 'ask') = 'string' and e ->> 'ask' ~ '[^\s\u00a0\u3000]' and length(e ->> 'ask') <= 500
       and (jsonb_typeof(e -> 'quote') = 'null' or (jsonb_typeof(e -> 'quote') = 'string' and e ->> 'quote' ~ '[^\s\u00a0\u3000]' and length(e ->> 'quote') <= 500)), false) end) end $$;
--- 只給下面轉換用。空白的丟掉；超過新上限的截到 500 字、30 筆
+-- 只給下面轉換用。空白的丟掉
 create function iv.old_follow_ups(p text[]) returns jsonb language sql immutable set search_path = pg_catalog, pg_temp as $$
-  select coalesce(jsonb_agg(jsonb_build_object('ask', left(t, 500), 'quote', null) order by n), '[]')
-    from (select btrim(u, E' \t\r\n\u00a0\u3000') as t, n from unnest(p) with ordinality as x (u, n) where u ~ '[^\s\u00a0\u3000]' order by n limit 30) x $$;
+  select coalesce(jsonb_agg(jsonb_build_object('ask', btrim(u, E' \t\r\n\u00a0\u3000'), 'quote', null) order by n), '[]')
+    from unnest(p) with ordinality as x (u, n) where u ~ '[^\s\u00a0\u3000]' $$;
+-- 舊的追問超過 30 筆或單筆超過 500 字就停在這裡，整個更新都不生效：不默默截掉，先請人整理
+do $$ begin
+  if exists (select 1 from iv.resumes where not iv.follow_ups_ok(iv.old_follow_ups(follow_ups))) then raise exception 'old_follow_ups_too_long'; end if;
+end $$;
 alter table iv.resumes drop constraint resumes_follow_ups_check, alter column follow_ups drop default;
 alter table iv.resumes alter column follow_ups type jsonb using iv.old_follow_ups(follow_ups);
 alter table iv.resumes alter column follow_ups set default '[]', add constraint resumes_follow_ups_check check (iv.follow_ups_ok(follow_ups));
@@ -29,6 +33,16 @@ alter table iv.notices enable trigger check_notice;
 alter table iv.notices alter column contact_email set not null;
 -- not valid：不查既有的，之後新增、修改、發布都不能用無效的地址（舊草稿要先換掉才能發布）
 alter table iv.notices add constraint notices_real_contact check (contact_email !~* '\.invalid$') not valid;
+-- 沒有聯絡 Email 的舊版本不能再發新連結；已經發出去的照常可用
+create or replace function iv.check_invite() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_contact text;
+begin
+  if iv.from_site() and not iv.leads_candidate(new.candidate_id) then raise exception 'forbidden'; end if;
+  select contact_email into v_contact from iv.notices where id = new.notice_id and tenant_id = new.tenant_id and published_at is not null;
+  if not found then raise exception 'notice_not_published'; end if;
+  if v_contact ~* '\.invalid$' then raise exception 'old_notice'; end if;
+  return new;
+end $$;
 
 -- 要求刪除：可以不寫內容，未處理的最多一筆
 alter table iv.requests drop constraint requests_kind_check, drop constraint requests_body_check;
