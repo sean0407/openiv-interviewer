@@ -92,12 +92,15 @@ export default async function scores(t: Pages) {
   assert.match(before, /交分後/);
   await k.put(r, onJob, [1, 2, 2, 1], true, "同事寫的祕密理由");
   // AI 的分數由沒被指派的負責人請，和真的一樣；先看得到有幾句沒送
-  t.answer("score", reply([5, 4, 3, null], "機器寫的祕密理由"));
+  const twice = reply([5, 4, 3, null], "機器寫的祕密理由"), again = "我先道歉退費";
+  twice.scores[0]!.quotes.push({ line: 2, text: again }); // 同一句引兩段
+  t.answer("score", twice);
   await boss.goto(url);
   await region(boss, "AI 參考分數").getByText(/有 1 句提到私人事項，沒有送給 AI/).waitFor();
   assert.match(await region(boss, "AI 參考分數").innerText(), /程式可能會漏/);
   await button(boss, "請 AI").click();
   await region(boss, "AI 參考分數").getByText("機器寫的祕密理由1").waitFor();
+  for (const x of [QUOTES[0]!, again]) assert.equal(await region(boss, "AI 參考分數").getByText(x).count(), 1, `兩段都要顯示：${x}`);
   const raw = await (await page.goto(url))!.text();
   assert.equal(await text(page), before);
   for (const secret of ["祕密理由", onJob.me, "另一位面試官"]) assert.ok(!raw.includes(secret) && !(await page.content()).includes(secret), secret);
