@@ -271,3 +271,72 @@ fn while_it_asks_the_app_goes_on_and_a_changed_answer_deletes_nothing() {
     discard(app.handle(), json!({}));
     assert_eq!((others(&app), lock(&shell.desk).unsent()), ((1, 0), 1), "刪了另一個人的");
 }
+
+/// 乙留下的句子，每一句寫幾秒後滿 7 天
+fn left_by_them(soon: &[i64]) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let items: Vec<Value> = soon.iter().enumerate().map(|(i, s)| json!({ "interview": "22222222-2222-4222-8222-222222222222", "saved": false, "patch": false, "at": now - 7 * 86_400 + s,
+        "line": { "client_id": format!("33333333-3333-4333-8333-33333333333{i}"), "speaker": "candidate", "text": "乙留下的一句", "start_ms": 0, "end_ms": 900 } })).collect();
+    json!({ "left": [{ "who": them(), "items": items, "ends": [] }] }).to_string()
+}
+
+#[test]
+fn the_same_person_but_a_changed_list_deletes_nothing() {
+    // 開著的時候一句滿 7 天：問的是兩句，剩一句
+    let (app, b) = busy_with("http://127.0.0.1:9", true, Some(&left_by_them(&[4, 86_400])));
+    assert_eq!(others(&app), (2, 0));
+    *b.yes.lock().unwrap() = true;
+    let handle = app.handle().clone();
+    *b.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        assert!(until(Duration::from_secs(10), || lock(&handle.state::<Shell>().desk).state().others == 1));
+    }));
+    discard(app.handle(), json!({}));
+    assert_eq!((b.asked.lock().unwrap().len(), others(&app)), (1, (1, 0)), "清單變了還是刪");
+
+    // 換成乙錄一句再換回來，原本那句剛好滿 7 天：人一樣、句數一樣，已經不是問的那一句
+    for soon in [4, 86_400] {
+        let (app, b) = busy_with("http://127.0.0.1:9", false, Some(&left_by_them(&[soon])));
+        assert_eq!(others(&app), (1, 0));
+        *b.yes.lock().unwrap() = true;
+        let (handle, n) = (app.handle().clone(), if soon == 4 { 1 } else { 2 });
+        *b.meanwhile.lock().unwrap() = Some(Box::new(move || {
+            let shell = handle.state::<Shell>();
+            let wait = |what: &str, ok: &dyn Fn(&Desk) -> bool| assert!(until(Duration::from_secs(10), || ok(&lock(&shell.desk))), "{what}");
+            lock(&shell.desk).signed_in(them());
+            // 會滿 7 天的那句先等它刪掉，才開始錄新的
+            wait("換成乙", &|d| !d.listening() && d.state().others == 1 && d.unsent() == n - 1);
+            lock(&shell.desk).start("11111111-1111-4111-8111-111111111111", None, Lang::ZhTw);
+            wait("乙錄了一句", &|d| d.listening() && d.unsent() == n);
+            lock(&shell.desk).signed_in(me());
+            wait("換回甲", &|d| !d.listening() && d.unsent() == 1 && d.state().others == n);
+        }));
+        discard(app.handle(), json!({}));
+        assert_eq!((b.asked.lock().unwrap().len(), others(&app)), (1, (n, 0)), "刪了沒問過的");
+    }
+}
+
+#[test]
+fn the_menu_can_stop_while_it_asks() {
+    let (app, b) = busy_with("http://127.0.0.1:9", true, Some(OLD_FILE));
+    let (handle, stopped) = (app.handle().clone(), Arc::new(Mutex::new(false)));
+    let ok = stopped.clone();
+    // 選單的「停止收音」做的就是這一件事（lib.rs 的 on_menu_event）
+    *b.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        let shell = handle.state::<Shell>();
+        *ok.lock().unwrap() = until(Duration::from_secs(2), || shell.desk.try_lock().map(|mut d| d.stop()).is_ok()) && until(Duration::from_secs(3), || !lock(&shell.desk).listening());
+    }));
+    discard(app.handle(), json!({}));
+    assert!(*stopped.lock().unwrap(), "問的時候停不了");
+    assert_eq!(others(&app), (1, 1));
+}
+
+/// 真的視窗要人看（REAL-DEVICE.md 第 19 項）；這裡只看程式怎麼設按鍵
+#[test]
+fn no_button_answers_to_return_and_escape_cancels() {
+    let code: String = include_str!("../../src/system.rs").lines().map(|l| l.split("//").next().unwrap()).collect::<Vec<_>>().join("\n");
+    let mac = code.split("pub fn confirm").nth(1).unwrap();
+    assert!(!mac.contains(r#""\r""#) && !mac.contains(r#""\n""#), "有按鈕設成 Return");
+    let keys: Vec<&str> = mac.split(".setKeyEquivalent(").skip(1).map(|k| k.split(';').next().unwrap()).collect();
+    assert_eq!(keys.len(), 2, "兩顆都要自己設，不然系統會把第一顆當成 Return：{keys:?}");
+    assert!(keys[0].contains(r"\u{1b}") && !keys[1].contains(r"\u{1b}"), "第一顆「取消」才是 Esc：{keys:?}");
+}

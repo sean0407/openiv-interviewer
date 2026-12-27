@@ -549,3 +549,30 @@ fn words_do_not_wait_for_a_check_that_is_still_out() {
     w.until(10.0, "查詢還沒回，字與結束就要送完", |w| w.server().rooms[ROOM].ended == 1);
     w.all_once(&texts(60));
 }
+
+#[test]
+fn after_another_computer_had_its_turn_this_one_waits_to_be_asked() {
+    let mut w = World::live();
+    w.say("第 0 句", 2.0);
+    w.run(20.0);
+    w.server().offline = true;
+    for i in 1..4 { w.say(&format!("第 {i} 句"), 2.0); }
+    w.run(180.0);
+    // 另一台接手、收完、停了超過 2 分鐘，這台才連回來
+    { let mut s = w.server(); s.offline = false; s.took_over = true; }
+    w.until(30.0, "停止", |w| !w.mic().on);
+    w.run(60.0);
+    assert_eq!((w.problem(), w.page.phase, w.page.dropped, w.page.waiting, w.page.sending), (Some("taken_over"), Phase::Idle, 0, 0, Sending::Ok));
+    w.all_once(&texts(4));
+    let opens = w.mic().opens.len();
+    w.run(1300.0);
+    assert_eq!(w.mic().opens.len(), opens, "沒有人按，自己又開始收");
+    // 人按了才繼續，收得了新的字
+    w.server().took_over = false;
+    w.desk.start(ROOM, None, Lang::ZhTw);
+    w.until(10.0, "重新開始", |w| w.page.phase == Phase::Listening);
+    assert_eq!(w.problem(), None);
+    w.say("第 4 句", 2.0);
+    w.run(20.0);
+    w.all_once(&texts(5));
+}

@@ -262,7 +262,17 @@ export default async function liveLogin(t: Pages) {
     for (const [at, has] of [["?out", null], ["?out=token", /30 天/], ["?out=cookie", /失效/], ["?out=both", /30 天.*12 小時/s]] as const) {
       await page.goto(home + at);
       const s = await words(page);
-      assert.match(s, /已經登出/);
+      assert.match(s, /已經登出|已在這台電腦登出/);
+      // 沒通知到網站才說，而且要說怎麼辦；現在沒有單獨撤銷一台的畫面，不能叫人去找
+      const untold = at === "?out=token" || at === "?out=both";
+      for (const h of [/已在這台電腦登出，但沒能通知公司網站/, /請公司管理員.*「成員」.*停用/, /到期前.*重新啟用|重新啟用.*到期前/]) assert[untold ? "match" : "doesNotMatch"](s, h, at);
+      assert.doesNotMatch(s, /撤銷/, at);
+      if (untold) for (const [width, height] of [[320, 560], [375, 667]] as const) {
+        await page.setViewportSize({ width, height });
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${at} ${width}：可以橫向捲動`);
+        await page.getByRole("button", { name: "登入" }).scrollIntoViewIfNeeded();
+        await page.screenshot({ path: `shots/app-${at.replace("?out=", "out-")}-${width}.png`, fullPage: true });
+      }
       if (has) assert.match(s, has); else assert.doesNotMatch(s, /天|小時/);
       // 憑證作廢了，換出去的網頁登入跟著失效
       if (at === "?out=cookie") assert.doesNotMatch(s, /小時|30 天/);
