@@ -6,10 +6,13 @@
 //   cost：替身每打一次模型記的百萬分之一美元（預設可為 0）。claudeAi 的工廠用假的傳輸層接 script，並讓每次花費等於 cost
 //   Schema<T> ＝ { parse(value: unknown): T }（不合格就丟錯）
 //   db 只能用網站的身分 iv_app（正式環境沒有別的帳號）；上限是 iv.tenants.ai_limit_micro_usd（以台灣月份計），用量只經 iv.add_ai_usage 記到 iv.ai_usage
-//   ask 另收 consent?: boolean；purpose 是 resume、follow_up、score 時（會送出應徵者內容）沒有明確傳 true 就丟 AiOff('no_consent')，不打模型、不記用量
+//   resume、follow_up、score（會送出應徵者內容）要給 person: { name, email } 和 consent: () => Promise<boolean>：
+//   ask 自己遮蔽每一段 material 才送；每次送出前（含重試）重新呼叫 consent()，不是 true 或丟錯就丟 AiOff('no_consent')，不送出
+//   aiWith(send, db) 是真假替身共用的那一層；費用晚到的案例直接用它接自己的 send
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { AiOff, fakeAi, type Ai, type Material, type Purpose } from "../core/ai.ts";
+import { setTimeout as sleep } from "node:timers/promises";
+import { AiOff, aiWith, fakeAi, type Ai, type Material, type Purpose, type Send } from "../core/ai.ts";
 import { localDb, type Db, type Who } from "../core/db.ts";
 import { openCompany } from "../core/tenants.ts";
 
@@ -49,8 +52,9 @@ function aiContract(name: string, make: Make) {
       const seen: Req[] = [];
       return { seen, script: (r: Req) => { seen.push(r); return reply(r); } };
     };
-    const ask = (ai: Ai, who: Who, more: { signal?: AbortSignal; material?: Material[]; purpose?: Purpose; consent?: boolean } = {}) =>
-      ai.ask({ who, purpose: "score", consent: true, system: "依標準評分。", material: [{ label: "逐字稿", text: "我帶過八個人" }], schema, ...more });
+    const person = { name: "王小明", email: "ming.wang@example.com" };
+    const ask = (ai: Ai, who: Who, more: { signal?: AbortSignal; material?: Material[]; purpose?: Purpose; consent?: unknown; person?: unknown } = {}) =>
+      ai.ask({ who, purpose: "score", person, consent: async () => true, system: "依標準評分。", material: [{ label: "逐字稿", text: "我帶過八個人" }], schema, ...more } as any) as Promise<{ score: number }>;
     /** 直接放一筆用量；day 是相對台灣本月第一天的 SQL */
     const usage = (tenant: string, micro: number, day = "") =>
       on.tx((q) => q(`insert into iv.ai_usage (tenant_id, day, purpose, micro_usd) values ($1, (date_trunc('month', now() at time zone 'Asia/Taipei')${day})::date, 'resume', $2)`, [tenant, micro]));
@@ -111,18 +115,100 @@ function aiContract(name: string, make: Make) {
       await assert.rejects(ask(ai, c.who), off("limit"));
     });
 
-    test("resume、follow_up、score 沒有明確傳 consent: true 就丟 no_consent，不打模型也不記用量", async () => {
+    test("resume、follow_up、score：consent() 沒有回 true、丟錯或根本不是函式，都是 no_consent，不送出也不記用量", async () => {
       const c = await company();
       const s = calls(() => ({ score: 1 }));
       const ai = make(s.script, { db: app, cost: 9 });
+      const bad: [string, unknown][] = [
+        ["沒給", undefined], ["直接寫 true", true], ["回 false", async () => false], ["回字串", async () => "true"], ["回 1", async () => 1],
+        ["回 undefined", async () => {}], ["查詢失敗", async () => { throw new Error("db down"); }], ["同步丟錯", () => { throw new Error("db down"); }]
+      ];
       for (const purpose of ["resume", "follow_up", "score"] as const)
-        for (const consent of [undefined, false, "true" as unknown as boolean, 1 as unknown as boolean])
-          await assert.rejects(ask(ai, c.who, { purpose, consent }), off("no_consent"), `${purpose} ${String(consent)}`);
+        for (const [name, consent] of bad) await assert.rejects(ask(ai, c.who, { purpose, consent }), off("no_consent"), `${purpose} ${name}`);
       assert.equal(s.seen.length, 0);
       assert.equal(await spent(c.tenant), 0);
-      // 寫評分標準不送應徵者內容，不用同意
-      assert.deepEqual(await ask(ai, c.who, { purpose: "standard", consent: undefined }), { score: 1 });
+      // 寫評分標準不送應徵者內容，不用同意也不用 person
+      assert.deepEqual(await ask(ai, c.who, { purpose: "standard", consent: undefined, person: undefined }), { score: 1 });
       for (const purpose of ["resume", "follow_up", "score"] as const) assert.deepEqual(await ask(ai, c.who, { purpose }), { score: 1 });
+    });
+
+    test("resume、follow_up、score：每一段材料遮蔽過才送，重試也一樣；沒給 person 就不送", async () => {
+      const c = await company();
+      for (const purpose of ["resume", "follow_up", "score"] as const) {
+        let i = 0;
+        const s = calls(() => (i++ ? { score: 2 } : "不合格"));
+        const material = [{ label: "履歷", text: "王小明，手機 0912-345-678，熟悉庫存管理" }, { label: "逐字稿", text: "寄到 ming.wang@example.com 就好" }];
+        await ask(make(s.script, { db: app }), c.who, { purpose, material });
+        assert.equal(s.seen.length, 2);
+        for (const req of s.seen) {
+          assert.deepEqual(req.material.map((m) => m.label), ["履歷", "逐字稿"]);
+          const sent = JSON.stringify(req);
+          for (const secret of ["王小明", "小明", "345-678", "ming.wang"]) assert.ok(!sent.includes(secret), `${purpose} 送出了 ${secret}`);
+          assert.ok(req.material[0]!.text.includes("熟悉庫存管理"));
+        }
+      }
+      const s = calls(() => ({ score: 1 }));
+      await assert.rejects(ask(make(s.script, { db: app }), c.who, { person: undefined }));
+      assert.equal(s.seen.length, 0);
+    });
+
+    test("第一次格式不合格、重試前撤回（或查不到）就不再送；送出的那次照記", async () => {
+      for (const second of [async () => false, async () => { throw new Error("db down"); }]) {
+        const c = await company();
+        let asked = 0;
+        const s = calls(() => "不合格");
+        const consent = async () => (asked++ ? second() : true);
+        await assert.rejects(ask(make(s.script, { db: app, cost: 4 }), c.who, { consent }), off("no_consent"));
+        assert.deepEqual([asked, s.seen.length, await spent(c.tenant)], [2, 1, 4]);
+      }
+    });
+
+    test("第一次不合格又剛好用完額度：不重試", async () => {
+      const c = await company(10);
+      const s = calls(() => "不合格");
+      await assert.rejects(ask(make(s.script, { db: app, cost: 10 }), c.who), off("limit"));
+      assert.deepEqual([s.seen.length, await spent(c.tenant)], [1, 10]);
+    });
+
+    /** 等用量記到 want，再多等一下確認沒有重複記 */
+    const settles = async (tenant: string, want: number) => {
+      for (let i = 0; i < 100 && (await spent(tenant)) < want; i++) await sleep(10);
+      await sleep(80);
+      assert.equal(await spent(tenant), want);
+    };
+
+    test("取消後才回來的費用照記，而且只記一次（成功或失敗都一樣）", { timeout: 5000 }, async () => {
+      for (const fail of [false, true]) {
+        const c = await company();
+        const stop = new AbortController();
+        let sends = 0, returned = false;
+        const send: Send = async (_, spend) => {
+          sends += 1;
+          spend(3); // 取消時已經知道的
+          setTimeout(() => stop.abort(), 10);
+          await sleep(120);
+          spend(4); // 取消後才知道的
+          returned = true;
+          if (fail) throw new Error("overloaded");
+          return { score: 1 };
+        };
+        await assert.rejects(ask(aiWith(send, app), c.who, { signal: stop.signal }));
+        assert.equal(returned, false, "取消要立刻結束，不等模型回覆");
+        await settles(c.tenant, 7);
+        assert.equal(sends, 1);
+      }
+    });
+
+    test("送出後呼叫的人被停用：費用照記", async () => {
+      const c = await company();
+      const send: Send = async (_, spend) => {
+        spend(5);
+        await on.tx((q) => q("update iv.memberships set active = false where tenant_id = $1 and account_id = $2", [c.tenant, c.who.me]));
+        return { score: 1 };
+      };
+      // 結果要不要交給已停用的人，約定沒寫，這裡不管
+      await ask(aiWith(send, app), c.who).catch(() => {});
+      await settles(c.tenant, 5);
     });
 
     test("用到滿就停；上限是整家公司的、不分用途，也不影響別家", async () => {

@@ -108,7 +108,6 @@ test("the app holds exactly these rights and nothing else", async () => {
     "jobs INSERT created_by,description,id,tenant_id,title",
     "jobs UPDATE description,status,title",
     "lines INSERT client_id,end_ms,id,interview_id,speaker,start_ms,tenant_id,text",
-    "lines UPDATE edited_by,speaker",
     "memberships UPDATE active,can_hire,is_admin,name",
     "notices INSERT backup_days,body,id,tenant_id,version",
     "notices UPDATE backup_days,body,published_at",
@@ -126,7 +125,7 @@ test("the app holds exactly these rights and nothing else", async () => {
   const callable = await on.tx((q) => q(`select p.proname, p.provolatile from pg_proc p
     where p.pronamespace = 'iv'::regnamespace and p.prorettype <> 'trigger'::regtype and has_function_privilege('iv_app', p.oid, 'execute') order by p.proname`));
   assert.deepEqual(callable.filter((f) => f.provolatile === "v").map((f) => f.proname),
-    ["add_ai_usage", "add_member", "invite_consent", "invite_request", "sign_in", "start_interview", "withdraw_for"]);
+    ["add_ai_usage", "add_member", "invite_consent", "invite_request", "set_speaker", "sign_in", "start_interview", "withdraw_for"]);
   for (const name of ["company_overview", "device", "invite_consents","invite_requests", "invite_view", "my_tenants"]) assert.ok(callable.some((f) => f.proname === name), name);
   const role = (await on.tx((q) => q("select rolsuper, rolbypassrls, rolcreaterole, rolcreatedb from pg_roles where rolname = 'iv_app'")))[0]!;
   assert.deepEqual(Object.values(role), [false, false, false, false]);
@@ -169,7 +168,6 @@ test("no one reads or changes another company, in any table", async () => {
       "update iv.invites set revoked_at = now() where tenant_id = $1 returning 1",
       "update iv.requests set result = 'x' where tenant_id = $1 returning 1",
       "update iv.interviews set status = 'ended' where tenant_id = $1 returning 1",
-      "update iv.lines set speaker = 'unknown' where tenant_id = $1 returning 1",
       "update iv.scores set reason = 'x' where tenant_id = $1 returning 1",
       "update iv.closings set exported_at = now() where tenant_id = $1 returning 1",
       "update iv.devices set revoked_at = now() where tenant_id = $1 returning 1",

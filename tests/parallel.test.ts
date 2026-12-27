@@ -159,9 +159,10 @@ async function company(credits: number) {
     const x = await planned();
     await as(iv, start(x.id), app);
     await as(iv, say(x.id), app);
-    const line = (await sys("select id from iv.lines where interview_id = $1", [x.id]))[0]!.id as string;
-    return { ...x, line };
+    const { id: line, client_id: client } = (await sys("select id, client_id from iv.lines where interview_id = $1", [x.id]))[0]! as { id: string; client_id: string };
+    return { ...x, line, client };
   };
+  const setSpeaker = (x: { id: string; client: string }): Step => (q) => q("select iv.set_speaker($1, $2, 'interviewer')", [x.id, x.client]);
   const aiScore = (x: { id: string; line: string }, skillId = skills[0]!): Step => (q) =>
     q("insert into iv.ai_scores (tenant_id, interview_id, skill_id, standard_id, score, reason, line_ids, model) values ($1, $2, $3, $4, 3, '依原話', array[$5::uuid], 'fake')", [tenant, x.id, skillId, standard, x.line]);
   const score = (id: string, skillId: string, submitted: boolean): Step => (q) =>
@@ -169,7 +170,7 @@ async function company(credits: number) {
   const withdraw = (token: string, item: string): Step => (q) => q("select iv.invite_consent($1, $2, false)", [token, item]);
   const erase = (c: string): Step => (q) => q("delete from iv.candidates where id = $1", [c]);
   const used = () => n("select count(*)::int as n from iv.quota_ledger where tenant_id = $1 and kind = 'use'", [tenant]);
-  return { tenant, ids, admin, lead, iv, job,standard, skills, skill, notice, planned, live, start, say, aiScore, score, withdraw, erase, used };
+  return { tenant, ids, admin, lead, iv, job,standard, skills, skill, notice, planned, live, start, say, setSpeaker, aiScore,score, withdraw, erase, used };
 }
 
 describe("環境", () => {
@@ -475,8 +476,37 @@ describe("排隊等鎖的時候被取消指派：拿到鎖後要重查權限", (
   test("改說話者", async () => {
     const s = await company(1);
     const x = await s.live();
-    await unassignedWhileWaiting(s, x.c, ["lines", x.line], (q) => q("update iv.lines set speaker = 'interviewer', edited_by = $2 where id = $1 returning id", [x.line, s.ids[2]]));
+    const got = await unassignedWhileWaiting(s, x.c, ["lines", x.line], s.setSpeaker(x));
+    assert.equal(got.ok, false);
     assert.equal(await n("select count(*)::int as n from iv.lines where id = $1 and speaker = 'candidate'", [x.line]), 1);
+  });
+});
+
+describe("改說話者和撤回、刪除應徵者同時發生", () => {
+  test("先後兩種順序：後到的要等；撤回或刪除先到，改說話者就被拒", async () => {
+    const s = await company(8);
+    for (const kind of ["撤回", "刪除"] as const) {
+      const other = (x: { token: string; c: string }): [Who, Step] => (kind === "撤回" ? [NOBODY, s.withdraw(x.token, "transcript")] : [s.lead, s.erase(x.c)]);
+      const x = await s.live();
+      const after = await inTurn([s.iv, s.setSpeaker(x)], other(x));
+      assert.ok(after.ok, `${kind}：${after.message}`);
+      const y = await s.live();
+      const late = await inTurn(other(y), [s.iv, s.setSpeaker(y)]);
+      assert.equal(late.ok, false, kind);
+      noDeadlock([late]);
+      assert.equal(await n("select count(*)::int as n from iv.lines where id = $1 and speaker = 'interviewer'", [y.line]), 0);
+    }
+  });
+
+  test("一起來好幾輪也不死鎖", async () => {
+    const s = await company(10);
+    for (let round = 0; round < 3; round++) {
+      const x = await s.live(), y = await s.live();
+      noDeadlock(await together([
+        [s.iv, s.setSpeaker(x)], [s.iv, s.setSpeaker(x)], [NOBODY, s.withdraw(x.token, "transcript")], [s.iv, s.say(x.id)], [s.lead, s.aiScore(x)],
+        [s.iv, s.setSpeaker(y)], [s.iv, s.setSpeaker(y)], [s.lead, s.erase(y.c)], [s.iv, s.say(y.id)], [s.lead, s.aiScore(y)]
+      ]));
+    }
   });
 });
 

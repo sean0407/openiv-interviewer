@@ -153,6 +153,7 @@ async function world(tag: string) {
   const asked = await line(i1, "interviewer", "帶過幾個人？");
   const unknown = await line(i1, "unknown", "聽不出是誰");
   const said2 = await line(i2, "candidate", "第二場的回答");
+  const said2Client = (await sys("select client_id from iv.lines where id = $1", [said2]))[0]!.client_id as string;
 
   const score = async (n: Name, k: number, submitted: boolean) =>
     (await add("scores", { ...t, interview_id: i1, account_id: me[n], skill_id: std.skills[k], score: 3, reason: "有實例", submitted_at: submitted ? new Date() : null })).id as string;
@@ -177,7 +178,7 @@ async function world(tag: string) {
   await sys("insert into iv.quota_ledger (tenant_id, kind, amount, interview_id) values ($1, 'use', -1, $2) on conflict (interview_id) do nothing", [tenant, i1]);
   await add("ai_usage", { ...t, day: "2020-01-01", purpose: "resume", micro_usd: 10 });
 
-  return { tag, tenant, me, who, job, job2, std, draft, other, c1, c2, c4, notice, draftNotice, token, invite, request, i1, i2, i3, i4, said, asked, unknown, said2, said4, scoreOf, halfDraft, ai, decision, device };
+  return { tag, tenant, me, who, job, job2, std, draft, other, c1, c2, c4, notice, draftNotice, token, invite, request, i1, i2, i3, i4, said, asked, unknown, said2, said2Client, said4, scoreOf, halfDraft, ai, decision, device };
 }
 type World = Awaited<ReturnType<typeof world>>;
 let A: World, B: World;
@@ -310,7 +311,8 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
     read: [{ sql: by("lines", () => A.said), allow: SEE }],
     write: [
       { name: "寫逐字稿", sql: () => ins("lines", mine({ interview_id: A.i2, client_id: randomUUID(), speaker: "candidate", text: "新的一句", start_ms: 1, end_ms: 2 })), allow: TEAM },
-      { name: "改說話者", sql: (me) => ["lines", "update iv.lines set speaker = 'interviewer', edited_by = $2 where id = $1", [A.said2, me]], allow: TEAM },
+      { name: "改說話者（set_speaker）", sql: () => ["lines", "select iv.set_speaker($1, $2, 'interviewer')", [A.i2, A.said2Client]], allow: TEAM },
+      { name: "直接改說話者（要走 set_speaker）", sql: (me) => ["lines", "update iv.lines set speaker = 'interviewer', edited_by = $2 where id = $1", [A.said2, me]], allow: [] },
       { name: "改文字", sql: up("lines", "text = '竄改'", () => A.said), allow: [] },
       { name: "刪", sql: del("lines", () => A.said), allow: [] }
     ]
@@ -1069,6 +1071,45 @@ describe("逐字稿重送已存過的 client_id", () => {
   });
 });
 
+describe("iv.set_speaker：改說話者唯一的路", () => {
+  async function room() {
+    const s = await shop(2);
+    const x = await s.planned(), client = randomUUID();
+    await s.start(x.id, "room");
+    await s.say(x.id, client);
+    const set = (speaker: string, who: Who = s.iv) => as(who, (q) => q("select iv.set_speaker($1, $2, $3)", [x.id, client, speaker]), on);
+    const line = async () => (await sys("select speaker, edited_by, text from iv.lines where interview_id = $1 and client_id = $2", [x.id, client]))[0]!;
+    return { s, x, set, line };
+  }
+
+  test("被指派的人改得動、記下是誰改的，面試結束後仍可校正；說話者只能是那三種", async () => {
+    const { s, x, set, line } = await room();
+    await set("interviewer");
+    assert.deepEqual(await line(), { speaker: "interviewer", edited_by: s.iv.me, text: "一句" });
+    await s.end(x.id);
+    await set("unknown");
+    assert.equal((await line()).speaker, "unknown");
+    await assert.rejects(set("ai"));
+    assert.equal((await line()).speaker, "unknown");
+  });
+
+  type Room = Awaited<ReturnType<typeof room>>;
+  for (const [when, stop] of [
+    ["撤回同意", ({ s, x }: Room) => s.consent(x.c, "transcript", false)],
+    ["應徵者停用", ({ x }: Room) => sys("update iv.candidates set status = 'disabled' where id = $1", [x.c])],
+    ["應徵者結案", ({ x }: Room) => sys("update iv.candidates set status = 'closed' where id = $1", [x.c])],
+    ["取消指派", ({ s, x }: Room) => s.leave(s.lead, x.c, s.iv.me!)]
+  ] as const) test(`${when}後拒絕（進行中與結束後都一樣）`, async () => {
+    for (const ended of [false, true]) {
+      const r = await room();
+      if (ended) await r.s.end(r.x.id);
+      await stop(r);
+      await assert.rejects(r.set("interviewer"), denied, `${ended}`);
+      assert.equal((await r.line()).speaker, "candidate");
+    }
+  });
+});
+
 describe("iv.withdraw_for：招募負責人代為登記撤回", () => {
   const call = (s: Shop, c: string, item: string, who: Who = s.lead) => as(who, (q) => q("select iv.withdraw_for($1, $2)", [c, item]), on);
   const state = async (c: string, item: string) => (await sys("select granted from iv.consents where candidate_id = $1 and item = $2 order by seq desc limit 1", [c, item]))[0]?.granted ?? false;
@@ -1433,16 +1474,13 @@ describe("資料表：scores、decisions、只加不改", () => {
     }
   });
 
-  test("署名只能是自己：決定的人、逐字稿改過的人、覆核處理人都不能填別人", async () => {
+  test("署名只能是自己：決定的人、覆核處理人都不能填別人", async () => {
     const lead = A.who("lead");
     for (const n of ["lead2", "iv1", "admin", "gonelead"] as const) {
       const stmt = decide({ decided_by: A.me[n] });
       assert.equal(await writes(lead, ...stmt), false, `決定署名 ${n}`);
       assert.equal(await raw(...stmt, lead), false, `決定署名 ${n}（直接 SQL）`);
     }
-    const edit = (by: string) => writes(A.who("iv1"), "lines", "update iv.lines set speaker = 'interviewer', edited_by = $2 where id = $1", [A.said2, by]);
-    assert.equal(await edit(A.me.iv1), true);
-    assert.equal(await edit(A.me.peer), false);
     const handle = (by: string) => writes(lead, "requests", "update iv.requests set handled_by = $2, result = 'x' where id = $1", [A.request, by]);
     assert.equal(await handle(A.me.lead), true);
     assert.equal(await handle(A.me.lead2), false);
