@@ -1,0 +1,18 @@
+/* 購買場次。顏色與間距沿用 globals.css 的變數。 */
+.group { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: var(--s2); }
+.group legend { font-size: var(--fs-sm); font-weight: 500; padding: 0; margin-bottom: var(--s2); }
+/* 整塊都是單選鈕：真的 input 透明地蓋在上面，圓點另外畫 */
+.choice { position: relative; display: flex; align-items: center; gap: var(--s3); min-height: 52px; padding: var(--s2) var(--s3); border: 1px solid var(--edge); border-radius: var(--radius); font-size: var(--fs-base); font-weight: 400; }
+.choice::before { content: ""; box-sizing: border-box; flex: none; width: 20px; height: 20px; border: 2px solid var(--edge); border-radius: 50%; }
+.choice:has(:checked) { border-color: var(--main); background: var(--soft); }
+.choice:has(:checked)::before { border: 6px solid var(--main); }
+.choice:has(:focus-visible) { outline: 3px solid var(--main); outline-offset: 2px; }
+.choice input[type="radio"] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.price { margin-left: auto; white-space: nowrap; }
+.rules { list-style: disc; padding-left: 1.4em; display: grid; gap: var(--s1); }
+.orders { display: grid; grid-template-columns: minmax(0, 1fr); }
+.orders > li { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); padding: var(--s4) 0; border-top: 1px solid var(--line); }
+.orders > li:last-child { padding-bottom: 0; }
+.top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--s2); }
+.long { overflow-wrap: anywhere; }
+.small { font-size: var(--fs-sm); }

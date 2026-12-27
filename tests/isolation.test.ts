@@ -71,6 +71,9 @@ async function hiringRows() {
   await put("insert into iv.closings (tenant_id, job_id, candidate_id) values ($1, $2, $3)", [t, jobA, candidate]);
   await put("insert into iv.devices (tenant_id, account_id, token_hash) values ($1, $2, $3)", [t, A.iv, "b".repeat(64)]);
   await put("insert into iv.ai_usage (tenant_id, day, purpose, micro_usd) values ($1, current_date, 'resume', 1)", [t]);
+  const order = await put(`insert into iv.pay_orders (tenant_id, trade_no, plan, credits, amount, status, tax_id, buyer_name, carrier, created_by, ecpay_no, auth_no, paid_at)
+    values ($1, 'ISOLATION1', 'pack20', 20, 2490, 'paid', '90000001', '甲公司', 'ecpay', $2, 'E1', '1', now()) returning id`, [t, A.admin]);
+  await put("insert into iv.pay_invoices (order_id, tenant_id, relate_no) values ($1, $2, 'ISOLATION1')", [order, t]);
 }
 
 test("the app holds exactly these rights and nothing else", async () => {
@@ -110,6 +113,9 @@ test("the app holds exactly these rights and nothing else", async () => {
     "memberships UPDATE active,can_hire,is_admin,name",
     "notices INSERT backup_days,body,contact_email,id,tenant_id,version",
     "notices UPDATE backup_days,body,contact_email,published_at",
+    // 沒有綠界的編號與重試紀錄；一欄都寫不進
+    "pay_invoices SELECT ecpay_at,issued_at,number,order_id,status,tenant_id",
+    "pay_orders SELECT amount,barcode,carrier,created_at,created_by,credits,id,paid_at,plan,refunded_at,status,tax_id,tenant_id,trade_no",
     "requests UPDATE handled_by,result",
     "resumes INSERT body,candidate_id,follow_ups,id,tenant_id",
     "resumes UPDATE body,follow_ups",
@@ -124,17 +130,53 @@ test("the app holds exactly these rights and nothing else", async () => {
   const callable = await on.tx((q) => q(`select p.proname, p.provolatile from pg_proc p
     where p.pronamespace = 'iv'::regnamespace and p.prorettype <> 'trigger'::regtype and has_function_privilege('iv_app', p.oid, 'execute') order by p.proname`));
   assert.deepEqual(callable.filter((f) => f.provolatile === "v").map((f) => f.proname),
-    ["add_ai_usage", "add_member", "close_candidates", "delete_candidate", "invite_consent", "invite_request", "note_export", "set_speaker", "sign_in", "signup_check", "signup_open", "signup_purge", "signup_start", "start_interview", "withdraw_for"]);
-  for (const name of ["company_overview", "device", "invite_consents","invite_requests", "invite_view", "my_tenants"]) assert.ok(callable.some((f) => f.proname === name), name);
+    ["add_ai_usage", "add_member", "close_candidates", "delete_candidate", "invite_consent", "invite_request", "note_export", "pay_check", "pay_refund", "pay_start", "set_speaker", "sign_in", "signup_check", "signup_open", "signup_purge", "signup_start", "start_interview", "withdraw_for"]);
+  for (const name of ["company_overview", "device", "invite_consents","invite_requests", "invite_view", "my_tenants", "pay_refund_block", "pay_unfinished"]) assert.ok(callable.some((f) => f.proname === name), name);
   const role = (await on.tx((q) => q("select rolsuper, rolbypassrls, rolcreaterole, rolcreatedb from pg_roles where rolname = 'iv_app'")))[0]!;
   assert.deepEqual(Object.values(role), [false, false, false, false]);
+});
+
+test("收款與營運身分只有這幾個函式；加場次的函式網站一個都不能執行", async () => {
+  const held = async (role: string) => (await on.tx((q) => q(`select array(select p.proname::text from pg_proc p where p.pronamespace = 'iv'::regnamespace and has_function_privilege('$ROLE', p.oid, 'execute') order by 1) as functions,
+    array(select c.relname::text from pg_class c where c.relnamespace = 'iv'::regnamespace and c.relkind in ('r', 'p', 'v', 'm')
+      and (has_any_column_privilege('$ROLE', c.oid, 'select, insert, update, references') or has_table_privilege('$ROLE', c.oid, 'delete, truncate, trigger'))) as tables,
+    array(select g.rolname::text from pg_auth_members m join pg_roles g on g.oid = m.roleid where m.member = '$ROLE'::regrole) as groups,
+    array(select m.member::regrole::text from pg_auth_members m where m.roleid = '$ROLE'::regrole and m.member in ('iv_app'::regrole, 'iv_owner'::regrole, 'iv_pay'::regrole, 'iv_ops'::regrole)) as members,
+    (select rolsuper or rolbypassrls or rolcreaterole or rolcreatedb or rolreplication or rolcanlogin from pg_roles where rolname = '$ROLE') as wide`.replaceAll("$ROLE", role))))[0];
+  const functions = ["pay_auth_bad", "pay_checks_paused", "pay_invoice_done", "pay_invoice_next", "pay_invoice_to_ecpay", "pay_next", "pay_paid", "pay_pause", "pay_pause_checks", "pay_refund_failed", "pay_refund_seen", "pay_refunded", "pay_stuck", "pay_swept", "pay_unpaid"];
+  const rest = { tables: [], groups: [], members: [], wide: false };
+  assert.deepEqual(await held("iv_pay"), { functions, ...rest });
+  const ops = ["pay_close_refund", "pay_invoice_by_hand", "pay_invoice_ecpay", "pay_set_auth", "pay_stuck"];
+  assert.deepEqual(await held("iv_ops"), { functions: ops, ...rest });
+  for (const f of [...functions, ...ops, "pay_note", "pay_buyer", "pay_plan", "check_order_entry", "keep_payment"])
+    assert.deepEqual(await on.tx((q) => q("select proname from pg_proc where pronamespace = 'iv'::regnamespace and proname = $1 and has_function_privilege('iv_app', oid, 'execute')", [f])), [], f);
+});
+
+test("付款：別家公司、不是管理員的人，都不能下單、查或退；付款紀錄誰都不能刪改", async () => {
+  const [o] = await on.tx((q) => q("select id from iv.pay_orders where tenant_id = $1", [A.tenant])), at = new Date();
+  const start = (who: Who) => run(who, (q) => q("select id from iv.pay_start('pack20', 'ecpay', null, '90000001', '甲公司', $1)", [at]));
+  for (const who of [a("lead"), a("iv"), { me: B.admin, tenant: A.tenant }, { me: null, tenant: A.tenant }, { me: A.admin, tenant: null }, { me: null, tenant: null }]) {
+    await fails("forbidden", start(who));
+    await fails("forbidden", run(who, (q) => q("select iv.pay_refund($1, $2)", [o!.id, at])));
+    assert.equal((await run(who, (q) => q("select iv.pay_refund_block($1, $2) as no", [o!.id, at])))[0]!.no, "forbidden");
+    assert.deepEqual(await run(who, (q) => q("select id from iv.pay_orders")), []);
+    assert.deepEqual(await run(who, (q) => q("select order_id from iv.pay_invoices")), []);
+  }
+  await fails("not_found", run(b("admin"), (q) => q("select iv.pay_refund($1, $2)", [o!.id, at])));
+  assert.equal((await run(a("admin"), (q) => q("select id from iv.pay_orders")))[0]!.id, o!.id);
+  for (const sql of ["select ecpay_no from iv.pay_orders", "select closings from iv.pay_orders", "select * from iv.pay_state", "update iv.pay_state set swept_at = now()"]) await fails("forbidden", run(a("admin"), (q) => q(sql)));
+  for (const sql of ["delete from iv.pay_invoices", "delete from iv.pay_orders", "update iv.pay_orders set amount = 1", "update iv.pay_orders set credits = 60", "update iv.pay_orders set buyer_name = '別人'", `update iv.pay_orders set tenant_id = '${B.tenant}'`,
+    "update iv.pay_orders set ecpay_no = 'E2'", "update iv.pay_orders set id = gen_random_uuid()", "update iv.pay_invoices set relate_no = 'X'"]) {
+    await fails("forbidden", run(a("admin"), (q) => q(sql)));
+    await fails("append_only", on.tx((q) => q(sql)));
+  }
 });
 
 test("no one reads or changes another company, in any table", async () => {
   // 之後新增的表會自動被測到
   const tables = (await on.tx((q) => q("select table_name as t from information_schema.columns where table_schema = 'iv' and column_name = 'tenant_id' order by 1"))).map((r) => r.t as string);
   for (const need of ["memberships", "jobs", "job_members", "audit"]) assert.ok(tables.includes(need));
-  for (const need of ["standards", "skills", "candidates", "resumes", "notices", "invites", "consents", "requests", "interviews", "assignments", "lines", "scores", "ai_scores", "decisions", "closings", "quota_ledger", "devices", "ai_usage"]) assert.ok(tables.includes(need), need);
+  for (const need of ["standards", "skills", "candidates", "resumes", "notices", "invites", "consents", "requests", "interviews", "assignments", "lines", "scores", "ai_scores", "decisions", "closings", "quota_ledger", "devices", "ai_usage", "pay_orders", "pay_invoices"]) assert.ok(tables.includes(need), need);
   const strangers: Who[] = [
     b("admin"), b("lead"), b("iv"), b("both"),
     // 乙公司的人把公司換成甲公司；沒有身分；有公司沒有人；有人沒有公司
