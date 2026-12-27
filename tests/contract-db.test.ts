@@ -435,13 +435,14 @@ describe("誰看得到什麼：逐表、逐動作、逐身分", () => {
     }
   });
 
-  test("iv_app 沒有清表、建觸發器、外鍵參照的權限；函式不開給所有人且固定 search_path", async () => {
+  test("iv_app 沒有清表、建觸發器、外鍵參照的權限；函式不開給所有人，search_path 固定且 pg_temp 排最後", async () => {
     assert.ok((await sys("select 1 from pg_class where relnamespace = 'iv'::regnamespace and relname = 'candidates'"))[0], "0002 有套用");
     const wide = await sys(`select c.relname, x.privilege_type from pg_class c, aclexplode(c.relacl) x
       where c.relnamespace = 'iv'::regnamespace and x.grantee in (0, 'iv_app'::regrole) and x.privilege_type not in ('SELECT','INSERT','UPDATE','DELETE','USAGE')`);
     assert.deepEqual(wide, []);
     assert.deepEqual(await sys("select proname from pg_proc where pronamespace = 'iv'::regnamespace and (proacl is null or exists (select 1 from aclexplode(proacl) x where x.grantee = 0))"), []);
-    assert.deepEqual(await sys("select proname from pg_proc where pronamespace = 'iv'::regnamespace and not exists (select 1 from unnest(proconfig) c where c like 'search_path=%')"), []);
+    // 沒寫 pg_temp 的話它會排第一，網站身分建的暫存型別就能在擁有者權限下執行
+    assert.deepEqual(await sys("select proname from pg_proc where pronamespace = 'iv'::regnamespace and not coalesce(proconfig @> array['search_path=pg_catalog, pg_temp'], false) order by 1"), []);
   });
 
   test("收回招募權限、停權公司：立刻什麼都看不到", async () => {
@@ -467,8 +468,10 @@ describe("交分前看不到別人與 AI 的分數，也推測不出有沒有", 
   const view = async (who: Who) => {
     const out: Record<string, unknown> = {};
     for (const t of [...OLD.filter((t) => t !== "accounts"), ...NEW]) {
+      // 操作紀錄讀不到流水號，整列讀會被拒，所以只讀開放的欄位
+      const row = t === "audit" ? "row(t.actor, t.action, t.target, t.detail, t.at)" : "t";
       try {
-        out[t] = (await as(who, (q) => q(`select t::text as r from iv.${t} t order by 1`), on)).map((r) => r.r);
+        out[t] = (await as(who, (q) => q(`select ${row}::text as r from iv.${t} t order by 1`), on)).map((r) => r.r);
       } catch (e) {
         if ((e as any).code !== "42501") throw e;
         out[t] = "42501";
@@ -480,6 +483,8 @@ describe("交分前看不到別人與 AI 的分數，也推測不出有沒有", 
     const t = { tenant_id: A.tenant, interview_id: A.i2, skill_id: A.std.skills[skill] };
     await add("scores", { ...t, account_id: A.me.peer, score: 2, reason: "別人的", submitted_at: new Date() });
     await add("ai_scores", { ...t, standard_id: A.std.id, score: 5, reason: "AI 的", line_ids: [A.said2], model: "fake" });
+    // 真的打分一定會記用量
+    await as(A.who("lead"), (q) => q("select iv.add_ai_usage('score', 100)"), on);
   };
 
   test("沒交分的面試官：別人交分、AI 打分前後，他查得到的東西完全一樣", async () => {
@@ -492,11 +497,22 @@ describe("交分前看不到別人與 AI 的分數，也推測不出有沒有", 
     await sys("insert into iv.assignments (tenant_id, candidate_id, account_id) values ($1, $2, $3)", [A.tenant, A.c1, A.me.admin]);
     try {
       const before = await view(A.who("admin"));
+      assert.ok(Array.isArray(before.audit) && before.audit.length > 0, "管理員讀得到操作紀錄（不然這項比不出東西）");
       await addOthers(1);
       assert.deepEqual(await view(A.who("admin")), before);
     } finally {
       await sys("delete from iv.assignments where candidate_id = $1 and account_id = $2", [A.c1, A.me.admin]);
     }
+  });
+
+  test("操作紀錄：網站身分看不到任何用量紀錄，也讀不到流水號", async () => {
+    await as(A.who("iv1"), (q) => q("select iv.add_ai_usage('score', 7)"), on);
+    assert.ok((await sys("select 1 from iv.audit where tenant_id = $1 and action = 'ai_usage.insert'", [A.tenant]))[0], "紀錄本身有寫（對照）");
+    const admin = <T>(sql: string) => as(A.who("admin"), (q) => q(sql), on) as Promise<T>;
+    assert.ok((await admin<Row[]>("select actor, action, at from iv.audit order by at desc")).length > 0);
+    assert.deepEqual(await admin("select action from iv.audit where action like 'ai\\_usage%'"), []);
+    for (const sql of ["select id from iv.audit", "select * from iv.audit", "select action from iv.audit order by id"])
+      await assert.rejects(admin(sql), { code: "42501" }, sql);
   });
 
   test("只交了一部分、或同時是負責人但沒交分：都看不到別人與 AI 的", async () => {
@@ -928,9 +944,13 @@ describe("iv.company_overview()", () => {
     await s.start(open.id, "call");
     await s.start(manual.id, "manual");
     await as(s.lead2, (q) => h.addJob(q, { me: s.lead2.me!, tenant: s.tenant }, "另一個職缺", ""), on);
-    await as(s.iv, (q) => q("select iv.add_ai_usage('score', 1200)"), on);
-    await sys("insert into iv.ai_usage (tenant_id, day, purpose, micro_usd) values ($1, (date_trunc('month', now() at time zone 'Asia/Taipei') - interval '1 day')::date, 'score', 999999)", [s.tenant]);
-    const want = { interviews_left: 2, interviews_pending: 1, ai_used_micro_usd: 1200, ai_limit_micro_usd: 20_000_000, jobs: 2, candidates: 4, interviews: 4 };
+    // 今天的不算（不然看得出剛剛有人觸發 AI），昨天的算，上個月的不算；每月 1 日時昨天就是上個月
+    await as(s.iv, (q) => q("select iv.add_ai_usage('score', 555)"), on);
+    const today = "(now() at time zone 'Asia/Taipei')::date";
+    await sys(`insert into iv.ai_usage (tenant_id, day, purpose, micro_usd) values ($1, ${today} - 1, 'score', 1200)`, [s.tenant]);
+    await sys("insert into iv.ai_usage (tenant_id, day, purpose, micro_usd) values ($1, (date_trunc('month', now() at time zone 'Asia/Taipei') - interval '2 days')::date, 'score', 999999)", [s.tenant]);
+    const used = (await sys(`select extract(day from ${today}) > 1 as ok`))[0]!.ok ? 1200 : 0;
+    const want = { interviews_left: 2, interviews_pending: 1, ai_used_micro_usd: used, ai_limit_micro_usd: 20_000_000, jobs: 2, candidates: 4, interviews: 4 };
     for (const [name, who] of [["管理員", s.admin], ["負責人", s.lead], ["另一位負責人", s.lead2]] as const) {
       const rows = await overview(who);
       assert.equal(rows.length, 1, name);
@@ -954,6 +974,151 @@ describe("iv.company_overview()", () => {
     await sys("update iv.tenants set status = 'suspended' where id = $1", [s.tenant]);
     assert.ok(await refusedOr0(s.admin), "公司停權");
   });
+});
+
+type Shop = Awaited<ReturnType<typeof shop>>;
+/** 給這位應徵者發一條連結，回傳原始 token */
+async function linkFor(s: Shop, candidate_id: string) {
+  const token = randomUUID() + randomUUID();
+  const notice_id = (await sys("select id from iv.notices where tenant_id = $1", [s.tenant]))[0]!.id;
+  await add("invites", { tenant_id: s.tenant, candidate_id, notice_id, token_hash: sha(token) });
+  return token;
+}
+const open = (sql: string, params: unknown[]) => as(NOBODY, (q) => q(sql, params), on);
+const count = async (table: string, column: string, value: string) => (await sys(`select count(*)::int as n from iv.${table} where ${column} = $1`, [value]))[0]!.n as number;
+const denied = (e: any) => DENIED.includes(e.code);
+
+describe("面試 id 用過就不能再用", () => {
+  test("扣過場的 id，刪掉應徵者後本公司與別家公司都不能再建（不然就能免費開場）", async () => {
+    const s = await shop(1), other = await shop(1);
+    const x = await s.planned();
+    await s.start(x.id, "room");
+    await s.say(x.id);
+    await as(s.lead, (q) => q("delete from iv.candidates where id = $1", [x.c]), on);
+    assert.equal(await count("interviews", "id", x.id), 0);
+    for (const [name, shopNow] of [["本公司", s], ["別家公司", other]] as const) {
+      const y = await shopNow.planned();
+      const row = (id: string) => ins("interviews", { id, tenant_id: shopNow.tenant, candidate_id: y.c, standard_id: shopNow.standard, mode: "room" });
+      assert.equal(await writes(shopNow.lead, ...row(randomUUID())), true, `${name}：新的 id 可以（對照）`);
+      assert.equal(await writes(shopNow.lead, ...row(x.id)), false, name);
+      assert.equal(await raw(...row(x.id)), false, `${name}（直接 SQL）`);
+    }
+    assert.deepEqual(await s.used(), [[x.id, -1]]);
+  });
+});
+
+describe("停權公司、停用或結案的應徵者", () => {
+  test("停權公司的應徵者連結：看得到告知、能撤回、能提要求，不能新增同意", async () => {
+    const s = await shop(1);
+    const x = await s.planned();
+    const token = await linkFor(s, x.c);
+    await sys("update iv.tenants set status = 'suspended' where id = $1", [s.tenant]);
+    assert.equal((await open("select * from iv.invite_view($1)", [token])).length, 1);
+    for (const item of ["transcript", "ai_score", "keep"]) await assert.rejects(open("select iv.invite_consent($1, $2, true)", [token, item]), denied, item);
+    assert.equal(await count("consents", "candidate_id", x.c), 2);
+    await open("select iv.invite_consent($1, 'transcript', false)", [token]);
+    await open("select iv.invite_request($1, 'review', '請覆核')", [token]);
+    assert.deepEqual([await count("consents", "candidate_id", x.c), await count("requests", "candidate_id", x.c)], [3, 1]);
+  });
+
+  for (const status of ["disabled", "closed"]) test(`${status === "closed" ? "結案" : "停用"}的應徵者：不能開場、寫逐字稿、寫分數`, async () => {
+    const s = await shop(5);
+    const running = await s.planned(), waiting = await s.planned();
+    await s.start(running.id, "room");
+    await s.say(running.id);
+    const set = (v: string) => sys("update iv.candidates set status = $2 where id in ($1, $3)", [running.c, v, waiting.c]);
+    await set(status);
+    for (const mode of ["room", "call", "manual"]) await assert.rejects(s.start(waiting.id, mode), denied, mode);
+    assert.equal((await s.row(waiting.id)).status, "planned");
+    await assert.rejects(s.say(running.id), denied);
+    for (const submitted of [false, true]) assert.equal(await writes(s.iv, ...s.scoreStmt(s.iv, running.id, 0, submitted)), false, `分數 ${submitted}`);
+    assert.equal(await count("lines", "interview_id", running.id), 1);
+    await set("active");
+    await s.say(running.id);
+    await s.start(waiting.id, "room");
+    assert.equal(await writes(s.iv, ...s.scoreStmt(s.iv, running.id, 0, true)), true, "恢復後可以（對照）");
+  });
+});
+
+describe("逐字稿重送已存過的 client_id", () => {
+  const send = (s: Shop, interview_id: string, client_id: string, who: Who, tail = "") =>
+    as(who, (q) => q(`insert into iv.lines (tenant_id, interview_id, client_id, speaker, text, start_ms, end_ms) values ($1, $2, $3, 'interviewer', '重送時改過的字', 5, 9) ${tail}`, [s.tenant, interview_id, client_id]), on);
+  const stored = (id: string) => sys("select t::text as r from iv.lines t where interview_id = $1 order by 1", [id]);
+  const CONFLICT = "on conflict (interview_id, client_id) do nothing";
+
+  for (const [when, stop] of [
+    ["進行中", async () => {}],
+    ["面試結束後", async (s: Shop, x: { id: string }) => { await s.end(x.id); }],
+    ["撤回同意後", async (s: Shop, x: { c: string }) => { await s.consent(x.c, "transcript", false); }]
+  ] as const) test(`${when}：直接略過，不出錯、不改內容、不多扣；沒存過的照規則；沒權限的一律拒絕`, async () => {
+    const s = await shop(2), other = await shop(1);
+    const x = await s.planned(), client = randomUUID();
+    await s.start(x.id, "room");
+    await s.say(x.id, client);
+    await stop(s, x);
+    const was = await stored(x.id);
+    for (const tail of ["", CONFLICT]) await send(s, x.id, client, s.iv, tail);
+    assert.deepEqual(await stored(x.id), was);
+    assert.equal((await s.used()).length, 1);
+    if (when !== "進行中") await assert.rejects(send(s, x.id, randomUUID(), s.iv, CONFLICT), { code: "P0001" }, "沒存過的");
+    for (const [name, who] of [["沒被指派", s.iv2], ["沒被指派的負責人", s.lead], ["管理員", s.admin], ["別家公司", other.iv], ["沒登入", NOBODY]] as const)
+      for (const id of [client, randomUUID()]) await assert.rejects(send(s, x.id, id, who, CONFLICT), denied, `${name} ${id === client ? "存過的" : "沒存過的"}`);
+    await s.leave(s.lead, x.c, s.iv.me!);
+    await assert.rejects(send(s, x.id, client, s.iv, CONFLICT), denied, "取消指派後");
+    assert.deepEqual(await stored(x.id), was);
+  });
+});
+
+describe("iv.withdraw_for：招募負責人代為登記撤回", () => {
+  const call = (s: Shop, c: string, item: string, who: Who = s.lead) => as(who, (q) => q("select iv.withdraw_for($1, $2)", [c, item]), on);
+  const state = async (c: string, item: string) => (await sys("select granted from iv.consents where candidate_id = $1 and item = $2 order by seq desc limit 1", [c, item]))[0]?.granted ?? false;
+
+  test("連結作廢、過期也能登記；只能撤回；稽核記下是誰", async () => {
+    const s = await shop(3);
+    const x = await s.planned();
+    await linkFor(s, x.c);
+    await sys("update iv.invites set revoked_at = now() where candidate_id = $1", [x.c]);
+    const log = () => as(s.admin, (q) => q("select action from iv.audit where actor = $1 and action like 'consents.%'", [s.lead.me]), on);
+    assert.equal((await log()).length, 0);
+    await call(s, x.c, "transcript");
+    assert.equal(await state(x.c, "transcript"), false);
+    assert.equal((await log()).length, 1, "稽核記下是負責人登記的");
+    await assert.rejects(s.start(x.id, "room"), refused("no_consent"));
+    await call(s, x.c, "keep"); // 本來就沒同意，登記撤回也不會變成同意
+    assert.equal(await state(x.c, "keep"), false);
+    await assert.rejects(call(s, x.c, "video"));
+    const args = await sys("select pronargs::int as n from pg_proc where pronamespace = 'iv'::regnamespace and proname = 'withdraw_for'");
+    assert.deepEqual(args.map((r) => r.n), [2], "沒有可以傳「同意」的參數");
+  });
+
+  test("只有這個職缺的負責人可以", async () => {
+    const s = await shop(1), other = await shop(1);
+    const x = await s.planned();
+    await linkFor(s, x.c);
+    await sys("update iv.memberships set can_hire = true where tenant_id = $1 and account_id = $2", [s.tenant, s.iv2.me]);
+    await as(s.iv2, (q) => h.addJob(q, { me: s.iv2.me!, tenant: s.tenant }, "另一個職缺", ""), on);
+    for (const [name, who] of [
+      ["面試官", s.iv], ["管理員", s.admin], ["別的職缺的負責人", s.iv2], ["別家公司", other.lead], ["別家換公司", { me: other.lead.me, tenant: s.tenant }], ["沒登入", NOBODY]
+    ] as const) await assert.rejects(call(s, x.c, "transcript", who), denied, name);
+    assert.equal(await state(x.c, "transcript"), true);
+    assert.equal(await count("consents", "candidate_id", x.c), 2);
+    await call(s, x.c, "transcript", s.lead2);
+    assert.equal(await state(x.c, "transcript"), false);
+  });
+});
+
+test("同一位應徵者最多 20 筆未處理的要求（換連結也一樣），處理掉才能再提", async () => {
+  const s = await shop(0);
+  const x = await s.planned(), y = await s.planned();
+  const ask = (token: string) => open("select iv.invite_request($1, 'correct', '請更正')", [token]);
+  const token = await linkFor(s, x.c);
+  for (let i = 0; i < 20; i++) await ask(token);
+  await assert.rejects(ask(token), { code: "P0001" });
+  await assert.rejects(ask(await linkFor(s, x.c)), { code: "P0001" });
+  await ask(await linkFor(s, y.c));
+  await as(s.lead, (q) => q("update iv.requests set handled_by = $2, result = '已處理' where id = (select id from iv.requests where candidate_id = $1 limit 1)", [x.c, s.lead.me]), on);
+  await ask(token);
+  assert.equal(await count("requests", "candidate_id", x.c), 21);
 });
 
 describe("桌面 App 的裝置憑證：devices 與 iv.device(token)", () => {

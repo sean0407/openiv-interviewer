@@ -6,7 +6,7 @@
 //   cost：替身每打一次模型記的百萬分之一美元（預設可為 0）。claudeAi 的工廠用假的傳輸層接 script，並讓每次花費等於 cost
 //   Schema<T> ＝ { parse(value: unknown): T }（不合格就丟錯）
 //   db 只能用網站的身分 iv_app（正式環境沒有別的帳號）；上限是 iv.tenants.ai_limit_micro_usd（以台灣月份計），用量只經 iv.add_ai_usage 記到 iv.ai_usage
-//   ask 另收 consent?: boolean；purpose 是 follow_up 或 score 時沒有明確傳 true 就丟 AiOff('no_consent')，不打模型、不記用量
+//   ask 另收 consent?: boolean；purpose 是 resume、follow_up、score 時（會送出應徵者內容）沒有明確傳 true 就丟 AiOff('no_consent')，不打模型、不記用量
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { AiOff, fakeAi, type Ai, type Material, type Purpose } from "../core/ai.ts";
@@ -111,17 +111,18 @@ function aiContract(name: string, make: Make) {
       await assert.rejects(ask(ai, c.who), off("limit"));
     });
 
-    test("follow_up、score 沒有明確傳 consent: true 就丟 no_consent，不打模型也不記用量", async () => {
+    test("resume、follow_up、score 沒有明確傳 consent: true 就丟 no_consent，不打模型也不記用量", async () => {
       const c = await company();
       const s = calls(() => ({ score: 1 }));
       const ai = make(s.script, { db: app, cost: 9 });
-      for (const purpose of ["follow_up", "score"] as const)
+      for (const purpose of ["resume", "follow_up", "score"] as const)
         for (const consent of [undefined, false, "true" as unknown as boolean, 1 as unknown as boolean])
           await assert.rejects(ask(ai, c.who, { purpose, consent }), off("no_consent"), `${purpose} ${String(consent)}`);
       assert.equal(s.seen.length, 0);
       assert.equal(await spent(c.tenant), 0);
-      for (const purpose of ["standard", "resume"] as const) assert.deepEqual(await ask(ai, c.who, { purpose, consent: undefined }), { score: 1 });
-      for (const purpose of ["follow_up", "score"] as const) assert.deepEqual(await ask(ai, c.who, { purpose }), { score: 1 });
+      // 寫評分標準不送應徵者內容，不用同意
+      assert.deepEqual(await ask(ai, c.who, { purpose: "standard", consent: undefined }), { score: 1 });
+      for (const purpose of ["resume", "follow_up", "score"] as const) assert.deepEqual(await ask(ai, c.who, { purpose }), { score: 1 });
     });
 
     test("用到滿就停；上限是整家公司的、不分用途，也不影響別家", async () => {

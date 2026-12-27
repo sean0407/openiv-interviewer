@@ -78,7 +78,7 @@ test("the app holds exactly these rights and nothing else", async () => {
   const rows = await on.tx((q) => q(`select c.relname || ' ' || x.privilege_type as r from pg_class c, aclexplode(c.relacl) x
     where c.relnamespace = 'iv'::regnamespace and x.grantee = 'iv_app'::regrole order by 1`));
   assert.deepEqual(rows.map((r) => r.r), [
-    "ai_scores SELECT", "assignments DELETE", "assignments SELECT", "audit SELECT",
+    "ai_scores SELECT", "assignments DELETE", "assignments SELECT",
     "candidates DELETE", "candidates SELECT", "closings SELECT", "consents SELECT", "decisions SELECT", "devices SELECT",
     "interviews SELECT", "invites SELECT", "job_members DELETE", "job_members SELECT", "jobs SELECT", "lines SELECT",
     "memberships SELECT", "notices SELECT", "quota_ledger SELECT", "requests SELECT", "resumes SELECT", "scores SELECT",
@@ -90,6 +90,8 @@ test("the app holds exactly these rights and nothing else", async () => {
   assert.deepEqual(columns.map((r) => r.r), [
     "ai_scores INSERT id,interview_id,line_ids,model,reason,score,skill_id,standard_id,tenant_id",
     "assignments INSERT account_id,candidate_id,tenant_id",
+    // 沒有 id：流水號的缺號會透露有人寫了看不到的東西
+    "audit SELECT action,actor,at,detail,target,tenant_id",
     "candidates INSERT email,id,job_id,name,tenant_id",
     "candidates UPDATE email,name,status",
     "closings INSERT candidate_id,job_id,tenant_id",
@@ -124,7 +126,7 @@ test("the app holds exactly these rights and nothing else", async () => {
   const callable = await on.tx((q) => q(`select p.proname, p.provolatile from pg_proc p
     where p.pronamespace = 'iv'::regnamespace and p.prorettype <> 'trigger'::regtype and has_function_privilege('iv_app', p.oid, 'execute') order by p.proname`));
   assert.deepEqual(callable.filter((f) => f.provolatile === "v").map((f) => f.proname),
-    ["add_ai_usage", "add_member", "invite_consent", "invite_request", "sign_in", "start_interview"]);
+    ["add_ai_usage", "add_member", "invite_consent", "invite_request", "sign_in", "start_interview", "withdraw_for"]);
   for (const name of ["company_overview", "device", "invite_consents","invite_requests", "invite_view", "my_tenants"]) assert.ok(callable.some((f) => f.proname === name), name);
   const role = (await on.tx((q) => q("select rolsuper, rolbypassrls, rolcreaterole, rolcreatedb from pg_roles where rolname = 'iv_app'")))[0]!;
   assert.deepEqual(Object.values(role), [false, false, false, false]);
@@ -298,7 +300,7 @@ test("signing in needs an invitation and stays with one Google account", async (
 });
 
 test("changes are on record without their contents, and the record can't be changed", async () => {
-  const log = await run(a("admin"), (q) => q("select actor, action, detail from iv.audit order by id"));
+  const log = await run(a("admin"), (q) => q("select actor, action, detail from iv.audit order by at"));
   assert.ok(log.some((l) => l.action === "jobs.update" && l.actor === A.lead && l.detail.changed.includes("description")));
   assert.ok(!JSON.stringify(log).includes("庫存"));
   for (const sql of ["update iv.audit set action = 'x'", "delete from iv.audit"]) {

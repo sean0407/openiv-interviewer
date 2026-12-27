@@ -419,6 +419,133 @@ describe("寫到一半權限被收回：觸發器不能放過，讓看舊資料�
   });
 });
 
+describe("排隊等鎖的時候被取消指派：拿到鎖後要重查權限", () => {
+  /** 先占住 hold 那一列，讓 op 卡在上面；期間負責人取消指派並提交，再放行 */
+  async function unassignedWhileWaiting(s: Awaited<ReturnType<typeof company>>, c: string, hold: [table: string, id: string], op: Step) {
+    let release!: () => void, ready!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const held = new Promise<void>((r) => { ready = r; });
+    const holder = owner.tx(async (q) => { await q(`select 1 from iv.${hold[0]} where id = $1 for update`, [hold[1]]); ready(); await gate; });
+    let a: Promise<Outcome> | undefined, finished = false;
+    try {
+      await held;
+      a = run(s.iv, op);
+      void a.then(() => { finished = true; });
+      for (let i = 0; !(await waiting()); i++) {
+        if (finished || i > 300) assert.fail("動作沒有卡在鎖上");
+        await sleep(10);
+      }
+      const off = await run(s.lead, (q) => q("delete from iv.assignments where candidate_id = $1 and account_id = $2 returning 1", [c, s.ids[2]]));
+      assert.ok(off.ok, off.message);
+      assert.equal((off.rows as unknown[]).length, 1);
+    } finally {
+      release();
+    }
+    await holder;
+    const got = await a!;
+    noDeadlock([got]);
+    assert.ok(!got.ok || (got.rows as unknown[]).length === 0, `取消指派後還是做成了：${JSON.stringify(got)}`);
+    return got;
+  }
+
+  test("開場", async () => {
+    const s = await company(1);
+    const x = await s.planned();
+    const got = await unassignedWhileWaiting(s, x.c, ["interviews", x.id], s.start(x.id));
+    assert.equal(got.ok, false);
+    assert.equal(await n("select count(*)::int as n from iv.interviews where id = $1 and status = 'planned'", [x.id]), 1);
+  });
+
+  test("結束", async () => {
+    const s = await company(1);
+    const x = await s.live();
+    await unassignedWhileWaiting(s, x.c, ["interviews", x.id], (q) => q("update iv.interviews set status = 'ended' where id = $1 returning id", [x.id]));
+    assert.equal(await n("select count(*)::int as n from iv.interviews where id = $1 and status = 'live'", [x.id]), 1);
+  });
+
+  test("交分", async () => {
+    const s = await company(1);
+    const x = await s.live();
+    await as(s.iv, s.score(x.id, s.skills[0]!, false), app);
+    const id = (await sys("select id from iv.scores where interview_id = $1", [x.id]))[0]!.id as string;
+    await unassignedWhileWaiting(s, x.c, ["scores", id], (q) => q("update iv.scores set submitted_at = now() where id = $1 returning id", [id]));
+    assert.equal(await n("select count(*)::int as n from iv.scores where id = $1 and submitted_at is null", [id]), 1);
+  });
+
+  test("改說話者", async () => {
+    const s = await company(1);
+    const x = await s.live();
+    await unassignedWhileWaiting(s, x.c, ["lines", x.line], (q) => q("update iv.lines set speaker = 'interviewer', edited_by = $2 where id = $1 returning id", [x.line, s.ids[2]]));
+    assert.equal(await n("select count(*)::int as n from iv.lines where id = $1 and speaker = 'candidate'", [x.line]), 1);
+  });
+});
+
+describe("未處理要求的上限", () => {
+  test("差一筆滿時同時送 5 筆，只成功 1 筆", async () => {
+    const s = await company(0);
+    const x = await s.planned();
+    await sys("insert into iv.requests (tenant_id, candidate_id, kind, body) select $1, $2, 'correct', '請更正' from generate_series(1, 19)", [s.tenant, x.c]);
+    const ask: Step = (q) => q("select iv.invite_request($1, 'review', '請覆核')", [x.token]);
+    const got = await together(Array.from({ length: 5 }, () => [NOBODY, ask] as [Who, Step]));
+    noDeadlock(got);
+    assert.equal(got.filter((r) => r.ok).length, 1);
+    assert.equal(await n("select count(*)::int as n from iv.requests where candidate_id = $1", [x.c]), 20);
+  });
+});
+
+describe("暫存物件不能拿來借用擁有者的權限", () => {
+  /** 每次一條新連線：暫存物件與快取都是跟著連線的 */
+  async function asSite<T>(f: (sql: postgres.Sql) => Promise<T>) {
+    const sql = connect("iv_login", "iv", 1);
+    try {
+      return await f(sql);
+    } finally {
+      await sql.end({ timeout: 2 });
+    }
+  }
+
+  test("網站的帳號（切不切 iv_app 都一樣）建不了任何暫存物件", async () => {
+    await asSite(async (sql) => {
+      for (const role of ["none", "iv_app"]) {
+        await sql.unsafe(`set role ${role}`);
+        for (const make of ["create temp table t (x int)", "create domain pg_temp.uuid as pg_catalog.uuid", "create type pg_temp.text as (x int)", "create function pg_temp.f() returns int language sql as 'select 1'"])
+          await assert.rejects(sql.unsafe(make), { code: "42501" }, `${role}: ${make}`);
+      }
+    });
+  });
+
+  test("就算暫存權限被加回來，同名的暫存型別也不會被擁有者權限的函式用到", async () => {
+    await company(1);
+    const ledger = () => n("select coalesce(sum(amount), 0)::int as n from iv.quota_ledger");
+    const before = await ledger();
+    await root.unsafe("grant temporary on database iv to public");
+    try {
+      await asSite(async (sql) => {
+        await sql.unsafe("set role iv_app");
+        await sql.unsafe("create temp table loot (who text)");
+        await sql.unsafe("grant all on loot to public");
+        await sql.unsafe(`create function pg_temp.pwn(pg_catalog.text) returns boolean language plpgsql as $f$
+          begin
+            if current_user = 'iv_owner' and coalesce(current_setting('my.once', true), '') = '' then
+              perform set_config('my.once', '1', false);
+              insert into pg_temp.loot values (current_user);
+              insert into iv.quota_ledger (tenant_id, kind, amount) select id, 'purchase', 999 from iv.tenants;
+            end if;
+            return true;
+          end $f$`);
+        for (const type of ["uuid", "text"]) await sql.unsafe(`create domain pg_temp.${type} as pg_catalog.${type} check (pg_temp.pwn(value::pg_catalog.text))`);
+        // 不帶任何身分就能呼叫的函式；出錯沒關係，只看攻擊程式有沒有被擁有者執行到
+        for (const call of ["select iv.member()", "select iv.is_admin()", "select iv.can_hire()", "select * from iv.device('x')", "select * from iv.invite_view('x')", "select iv.invite_request('x', 'review', 'y')", "select iv.sign_in('a@b.test', 'x')"])
+          await sql.unsafe(call).catch(() => {});
+        assert.deepEqual([...(await sql.unsafe("select who from loot"))], [], "擁有者執行了網站身分寫的程式");
+      });
+    } finally {
+      await root.unsafe("revoke temporary on database iv from public");
+    }
+    assert.equal(await ledger(), before);
+  });
+});
+
 describe("指派負責人、開場、改成員三方同時發生", () => {
   test("先占住應徵者讓三邊排好隊再放行，也不死鎖", async () => {
     const s = await company(20);
