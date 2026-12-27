@@ -3,8 +3,9 @@
 import assert from "node:assert/strict";
 import type { Pages } from "../../scripts/pages-kit.ts";
 import { button, confirm, count, field, group, LONG, NAMES, newJob, press, reply, said, save, skill, versions } from "../jobs-pages-kit.ts";
+import { strict } from "../pages-strict.ts";
 
-export default async function (t: Pages) {
+async function run(t: Pages) {
   const page = await t.as("lead@a.test");
   page.on("dialog", (d) => void d.accept());
 
@@ -137,3 +138,4 @@ export default async function (t: Pages) {
   }
   await page.context().close();
 }
+export default strict(run);

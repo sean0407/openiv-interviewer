@@ -14,6 +14,7 @@ import { resolve } from "node:path";
 import { chromium, webkit, type Browser, type BrowserContext, type Page } from "playwright";
 import { watch, type Pages } from "../../scripts/pages-kit.ts";
 import { codeIn, mailTo, taxId, wrong } from "../signup-kit.ts";
+import { strict } from "../pages-strict.ts";
 
 type Filled = { company: string; tax: string; email: string; name: string };
 const filled = (more: Partial<Filled> = {}): Filled => ({ company: "虛構門市股份有限公司", tax: taxId(), email: mailTo(), name: "王測試", ...more });
@@ -450,4 +451,5 @@ export async function both(t: Pages): Promise<number> {
   assert.deepEqual(problems, []);
   return n;
 }
-export default async function signup(t: Pages) { await both(t); }
+async function signup(t: Pages) { await both(t); }
+export default strict(signup);

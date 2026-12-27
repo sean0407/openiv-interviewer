@@ -1,5 +1,6 @@
 // 真的同時：結案、交分、開始面試、匯出、刪除、撤回、排程。真的 Postgres、多條連線、網站身分。寫功能的人不能改這個檔。
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import * as c from "../core/closing.ts";
 import { as, jobDb, type Db, type Query, type Who } from "../core/db.ts";
@@ -7,7 +8,7 @@ import { codeOf } from "../core/errors.ts";
 import { assign } from "../core/hiring.ts";
 import type { Staff } from "../core/scores.ts";
 import * as s from "../core/scores.ts";
-import { closingKit } from "./closing-kit.ts";
+import { closingKit, DOWN, script, UP } from "./closing-kit.ts";
 import { openPostgres, settle, type Outcome } from "./quota-kit.ts";
 
 let pg: Awaited<ReturnType<typeof openPostgres>>;
@@ -324,4 +325,47 @@ test("jobDb：登入帳號只能是單純屬於 iv_job 的一般帳號，其他�
     await assert.rejects(job.tx((q) => q("select 1 from iv.candidates")), { code: "42501" });
     await assert.rejects(as({ me: null, tenant: null }, (q) => q("select 1"), job), { code: "42501" }, "切不成網站身分");
   });
+});
+
+/** 檔案第一個會鎖表的句子要是 lock table，照網站的順序。回傳鎖了哪些表。 */
+function lockedFirst(path: string): string[] {
+  const sql = readFileSync(path, "utf8").replace(/--[^\n]*/g, ""), at = sql.search(/^\s*lock table /im);
+  assert.ok(at >= 0, `${path} 沒有先鎖表`);
+  const early = /\b(?:alter table|drop (?:policy|trigger|index)|create (?:policy|trigger|index|unique index)|insert into|update iv|revoke [^;]* on (?:table )?iv\.)/i.exec(sql.slice(0, at));
+  assert.equal(early?.[0], undefined, `${path}：鎖表之前就動到表`);
+  const [, tables] = /lock table ([^;]+?) in access exclusive mode\s*;/i.exec(sql.slice(at)) ?? [];
+  assert.ok(tables, `${path}：要一次鎖好，而且是 access exclusive`);
+  return tables.split(",").map((t) => t.trim());
+}
+test("套用與回復 0009：開頭照網站的順序（應徵者 → 面試 → closings）鎖好會動到的每一張表", SLOW, async () => {
+  for (const path of [DOWN, UP]) {
+    const tables = lockedFirst(path), at = ["iv.candidates", "iv.interviews", "iv.closings"].map((t) => tables.indexOf(t));
+    assert.ok(at[0] === 0 && at[1]! > 0 && at[2]! > at[1]!, `${path}：${tables.join("、")}`);
+    // 真的跑一次，看鎖了哪些原有的表；新的鎖不能是中途才拿的
+    const held = await pg.owner.tx(async (q) => {
+      await script(q, path);
+      return (await q("select distinct 'iv.' || c.relname as t from pg_locks l join pg_class c on c.oid = l.relation where l.pid = pg_backend_pid() and c.relkind in ('r', 'p') and c.relnamespace = 'iv'::regnamespace and l.mode in ('ShareLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock')")).map((r) => r.t as string);
+    });
+    assert.deepEqual(held.filter((t) => !tables.includes(t)), [], `${path} 還會鎖別的表`);
+  }
+});
+for (const path of [DOWN, UP]) test(`${path === UP ? "套用" : "回復"} 0009 時剛好有人結案：排隊等，不會互相卡死`, SLOW, async () => {
+  if (path === UP) await pg.owner.tx((q) => script(q, DOWN));
+  const r = await k.ready();
+  let go!: () => void, ready!: () => void;
+  const gate = new Promise<void>((ok) => { go = ok; }), reached = new Promise<void>((ok) => { ready = ok; });
+  // 和結案一樣的順序：先鎖應徵者，等套用的人開始排隊，再寫 closings
+  const site = settle(pg.owner.tx(async (q) => {
+    await q("select 1 from iv.candidates where id = $1 for no key update", [r.candidate]);
+    ready();
+    await gate;
+    await q("insert into iv.closings (tenant_id, job_id, candidate_id) values ($1, $2, $3)", [r.tenant, r.job, r.candidate]);
+  }));
+  await reached;
+  const file = settle(pg.owner.tx((q) => script(q, path)));
+  try {
+    for (let i = 0; !(await pg.owner.tx((q) => q("select 1 from pg_stat_activity where datname = 'iv' and wait_event_type = 'Lock'")))[0]; i++) { assert.ok(i < 300, "套用的人沒有排隊"); await new Promise((ok) => setTimeout(ok, 10)); }
+  } finally { go(); }
+  won(await site, "結案"); won(await file, path);
+  if (path === DOWN) await pg.owner.tx((q) => script(q, UP));
 });

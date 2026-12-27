@@ -10,6 +10,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Page } from "playwright";
 import { openCompany } from "../../core/tenants.ts";
 import type { Pages } from "../../scripts/pages-kit.ts";
+import { strict } from "../pages-strict.ts";
 import { fixtures } from "../candidates-kit.ts";
 import { openJob } from "./candidates.ts";
 import { BRIDGE } from "./live.ts";
@@ -17,7 +18,7 @@ import { BRIDGE } from "./live.ts";
 const ASK = `challenge=${"A".repeat(43)}&state=s`, OUT = "tauri://localhost/sign-out";
 type App = { calls: [string, object][]; push: (m: object) => void };
 
-export default async function liveDevice(t: Pages) {
+async function liveDevice(t: Pages) {
   const tag = randomUUID().slice(0, 8), mail = `boss.${tag}@device.test`, one = `壬公司 ${tag}`, two = `癸公司 ${tag}`, f = fixtures(t.db);
   const site = { tx: <T,>(run: (q: Pages["db"]) => Promise<T>) => run(t.db), end: async () => {} };
   const a = await openCompany(site, one, [{ email: mail, name: "壬管理員", admin: true, hire: true }]), me = a.ids[0]!, own = { tenant_id: a.tenant };
@@ -145,3 +146,4 @@ export default async function liveDevice(t: Pages) {
   });
   assert.deepEqual(failed, []);
 }
+export default strict(liveDevice);

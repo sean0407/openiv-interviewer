@@ -3,6 +3,11 @@
 -- 注意：回復後，面試官又看得到「已停用」的人的履歷、逐字稿與分數。有已停用的人時，先由負責人刪除，或確認可以接受再執行。
 -- 最後把 public.migrations 裡 0009_closing.sql 那一列拿掉。iv_job 這個身分會留著，已經沒有任何權限；確定不再用、也沒有別的資料庫用到時，再自己執行 drop role iv_job（登入帳號會直接失去這個身分）。
 set local role iv_owner;
+-- 先照網站的上鎖順序（應徵者 → 面試 → 面試的內容 → 同意 → closings → 稽核）把會改到的表鎖好，再開始改（和 0009 一樣）。
+-- 不先鎖的話，會先拿到 closings 再等應徵者，和正在結案的人互相等死。真的卡住時整份取消，可以直接重跑。
+-- 等不到 5 秒就整份取消，不讓後面的人跟著排隊；請挑沒人用時套用
+set local lock_timeout = '5s';
+lock table iv.candidates, iv.interviews, iv.lines, iv.scores, iv.ai_scores, iv.resumes, iv.consents, iv.closings, iv.audit in access exclusive mode;
 drop policy see on iv.candidates;
 create policy see on iv.candidates for select to iv_app using (tenant_id = iv.tenant() and (iv.leads(job_id) or iv.assigned(id)));
 create policy remove on iv.candidates for delete to iv_app using (tenant_id = iv.tenant() and iv.leads(job_id));
@@ -38,10 +43,11 @@ begin
       where c.tenant_id = new.tenant_id and c.id = new.candidate_id and s.id = new.standard_id and s.status = 'final') then raise exception 'bad_standard'; end if;
   return new;
 end $$;
-drop index iv.audit_deleted_interviews;
+drop index iv.audit_deleted_interviews, iv.audit_exports;
 drop trigger note_keep on iv.consents;
 drop function iv.note_keep(), iv.close_candidates(uuid[], uuid[]), iv.note_export(uuid, text), iv.delete_candidate(uuid, text), iv.closing_run(integer), iv.closing_counts(),
-  iv.keep_time(uuid), iv.closing_due(timestamptz, timestamptz), iv.closing_last_day(timestamptz), iv.assigned_sees_interview(uuid), iv.assigned_sees(uuid);
+  iv.stopped(uuid), iv.last_export(uuid), iv.assigned_sees_interview(uuid), iv.assigned_sees(uuid), iv.stopped_at(uuid, timestamptz),
+  iv.keep_time(uuid), iv.closing_due(timestamptz, timestamptz), iv.closing_last_day(timestamptz);
 alter table iv.closings drop column disabled_at;
 revoke usage on schema iv from iv_job;
 reset role;

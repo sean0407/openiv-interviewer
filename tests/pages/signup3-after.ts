@@ -6,6 +6,7 @@ import { watch, type Pages } from "../../scripts/pages-kit.ts";
 import { unpack } from "../../core/signup.ts";
 import { codeIn, mailTo, taxId } from "../signup-kit.ts";
 import { safari } from "./signup.ts";
+import { strict } from "../pages-strict.ts";
 
 const NAMES = ["company", "tax", "email", "name"] as const;
 
@@ -283,4 +284,5 @@ export async function bothAfter(t: Pages): Promise<number> {
   if (failed.length) assert.fail(failed.join("\n"));
   return n;
 }
-export default async function after(t: Pages) { await bothAfter(t); }
+async function after(t: Pages) { await bothAfter(t); }
+export default strict(after);

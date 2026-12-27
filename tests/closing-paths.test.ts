@@ -141,6 +141,18 @@ describe("下載", () => {
 
 describe("每天的排程", () => {
   const call = async (auth?: string) => { need(SWEEP); const { GET } = (await import(`../${SWEEP}`)) as { GET: (r: Request) => Promise<Response> }; return GET(new Request("http://127.0.0.1:3210/closing/sweep", { headers: auth === undefined ? {} : { authorization: auth } })); };
+  test("設定範例有排程要的兩個名稱：有說明、沒有值；約定寫了怎麼部署", () => {
+    const env = readFileSync(join(root, ".env.example"), "utf8").split("\n");
+    for (const name of ["CRON_SECRET", "JOB_DATABASE_URL"]) {
+      const at = env.findIndex((l) => l.startsWith(`${name}=`));
+      assert.ok(at > 0, `.env.example 沒有 ${name}`);
+      assert.equal(env[at], `${name}=`, `${name} 不能放值`);
+      assert.match(env[at - 1]!, /^# .{8,}/, `${name} 上一行要有說明`);
+    }
+    const plan = readFileSync(join(root, "CONTRACT.md"), "utf8").split("**部署每天的停用**")[1]?.split("\n\n")[0] ?? "";
+    for (const has of [/沒接上之前不能上線/, /UTC 16:30/, /\/closing\/sweep/, /iv_job/, /NOINHERIT/i, /401/, /500/, /通知/]) assert.match(plan, has);
+  });
+
   test("沒有密鑰、密鑰不對、網站沒設密鑰都是 401，什麼都不做；對了只回數量；重跑是 0", LIMIT, async () => {
     const r = await k.ready(), key = randomBytes(24).toString("hex");
     await k.shut(r.lead, [r]); await k.aged(r, 31);

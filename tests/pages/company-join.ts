@@ -8,13 +8,14 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Page } from "playwright";
 import { openCompany } from "../../core/tenants.ts";
 import type { Pages } from "../../scripts/pages-kit.ts";
+import { strict } from "../pages-strict.ts";
 import { fixtures } from "../candidates-kit.ts";
 import { openJob } from "./candidates.ts";
 import { BRIDGE } from "./live.ts";
 
 const ALL = ["職缺", "應徵者", "面試", "評分", "成員", "購買場次", "告知頁"];
 
-export default async function companyJoin(t: Pages) {
+async function companyJoin(t: Pages) {
   const tag = randomUUID().slice(0, 8), mail = `boss.${tag}@join.test`, f = fixtures(t.db);
   const { tenant, ids } = await openCompany({ tx: (run) => run(t.db), end: async () => {} }, `子公司名稱特別長的零售股份有限公司 ${tag}`, [{ email: mail, name: "子管理員兼負責人", admin: true, hire: true }]);
   const me = ids[0]!, own = { tenant_id: tenant }, job = await openJob(t, tenant, me, `合併 ${tag}`);
@@ -122,3 +123,4 @@ export default async function companyJoin(t: Pages) {
   await t.look(web, "join-wipe");
   await ctx.close();
 }
+export default strict(companyJoin);

@@ -13,6 +13,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Page } from "playwright";
 import { openCompany } from "../../core/tenants.ts";
 import type { Pages } from "../../scripts/pages-kit.ts";
+import { strict } from "../pages-strict.ts";
 import { fixtures } from "../candidates-kit.ts";
 import { openJob } from "./candidates.ts";
 
@@ -50,7 +51,7 @@ const say = (text: string, start_ms: number, more = {}) => ({ client_id: randomU
 const LONG = "這一句特別長，中間沒有停下來，應徵者一口氣說完整個專案的來龍去脈以及每一個人負責的部分，".repeat(8) + "Averyveryverylongwordwithoutanyspaceswhatsoever".repeat(4);
 const PROBLEMS = ["no_permission", "no_device", "no_model", "hearing_failed", "missed", "slept", "lang_failed", "no_consent", "offline", "signed_out", "no_interviews_left", "interview_ended", "not_live", "candidate_closed", "already_started", "not_found", "other_device"];
 
-export default async function live(t: Pages) {
+async function live(t: Pages) {
   const f = fixtures(t.db), tag = randomUUID().slice(0, 8), mail = (who: string) => `${who}.${tag}@live.test`;
   const { tenant, ids } = await openCompany({ tx: (run) => run(t.db), end: async () => {} }, `戊公司 ${tag}`, [
     { email: mail("admin"), name: "戊管理員", admin: true }, { email: mail("lead"), name: "戊負責人", hire: true }, { email: mail("iv"), name: "戊面試官" }, { email: mail("else"), name: "沒被指派的人" }
@@ -329,3 +330,4 @@ export default async function live(t: Pages) {
   });
   assert.deepEqual(failed, []);
 }
+export default strict(live);

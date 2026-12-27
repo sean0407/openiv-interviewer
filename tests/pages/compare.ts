@@ -21,6 +21,7 @@ import type { Pages } from "../../scripts/pages-kit.ts";
 import { DECIDES, decisionKit, WHY } from "../decisions-kit.ts";
 import { QUOTES, SKILLS, TALK } from "../scores-kit.ts";
 import { openJob } from "./candidates.ts";
+import { strict } from "../pages-strict.ts";
 
 const LONG = "，並且說明當時的情況、負責的範圍、採取的做法與取捨，以及最後的結果";
 const NAME = "歐陽測試名字特別長的應徵者歐陽測試名字特別長的應徵者";
@@ -34,7 +35,7 @@ const until = async (what: string, ok: () => Promise<boolean>) => {
   assert.fail(what);
 };
 
-export default async function compare(t: Pages) {
+async function compare(t: Pages) {
   const site: Db = { tx: (run) => run(t.db), end: async () => {} };
   const k = decisionKit(() => site);
   const { tenant, ids } = await openCompany(site, "比較測試公司", [
@@ -355,3 +356,4 @@ async function foreignCandidate(t: Pages, site: Db): Promise<string> {
   const { tenant, ids } = await openCompany(site, "別家比較測試公司", [{ email: "lead@far-compare.test", name: "別家負責人", hire: true, admin: true }]);
   return decisionKit(() => site).f.candidate(tenant, await openJob(t, tenant, ids[0]!, "別家的職缺"), "別家的人");
 }
+export default strict(compare);

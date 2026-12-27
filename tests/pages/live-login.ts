@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { openCompany } from "../../core/tenants.ts";
 import type { Pages } from "../../scripts/pages-kit.ts";
+import { strict } from "../pages-strict.ts";
 
 /** 和 desktop/live/tests/check.rs 相同，要改就一起改。 */
 const CODES = [["E9Melhoa2OwvFrEMTJguCM0suHe9TGCo-dGC8wC5Y_w", "964 404"], ["t-voxhaGfBijXHrCNlFFjXBYALH1TzEC8q19Q_3se14", "074 192"], ["7lCL86-XJI0aGG8cDE35NyQB8NCS8fu7_flQ70NFM4Y", "933 265"]] as const;
@@ -16,7 +17,7 @@ const LINK = 'a[href^="opensaid:"]', ALLOW = "數字一樣，允許登入";
 const AGENTS = ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/140 Safari/537.36", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140 Safari/537.36"];
 const words = (page: Page) => page.locator("main").innerText();
 
-export default async function liveLogin(t: Pages) {
+async function liveLogin(t: Pages) {
   const tag = randomUUID().slice(0, 8), mail = (who: string) => `${who}.${tag}@login.test`, one = `己公司 ${tag}`, two = `庚公司 ${tag}`;
   const site = { tx: <T,>(run: (q: Pages["db"]) => Promise<T>) => run(t.db), end: async () => {} };
   await openCompany(site, one, [{ email: mail("admin"), name: "己管理員", admin: true }, { email: mail("iv"), name: "己面試官" }, { email: mail("both"), name: "兩家的人" }]);
@@ -272,3 +273,4 @@ export default async function liveLogin(t: Pages) {
   });
   assert.deepEqual(failed, []);
 }
+export default strict(liveLogin);

@@ -12,6 +12,8 @@
 //     面試官               404
 //   /closing/<id>          h1 是姓名。不是這個職缺的負責人是 404
 //     region「結案」       進行中的人才有：「N 場」面試會一起結束、誰還沒交分（寫姓名，並寫「不能再交」）、30 天後停用。按鈕「結案」，按了要再確認
+//     停用                 過了最後一天又沒有同意留用，就算排程還沒跑也寫「已停用」，分在「已停用」，沒有留存檔按鈕；應徵者名單、應徵者頁也寫「已停用」
+//     沒有結案紀錄         正常不會有；萬一有，首頁、/closing、/closing/<id> 都要打得開
 //     已結案的             寫出最後一天（2027 年 1 月 5 日這種寫法）；本人同意留用的寫「同意留用」；停用的寫「已停用」；本人要求刪除的寫「要求刪除」
 //     region「下載」       按鈕「下載給應徵者的副本」「下載公司留存檔」。停用的、自己欠分的沒有留存檔按鈕，改寫原因
 //     region「刪除資料」   還沒結案的寫「先結案」，沒有刪除按鈕。已結案：寫出會刪掉什麼（履歷、逐字稿、評分、決定）、不能復原、
@@ -29,6 +31,7 @@ import { openCompany } from "../../core/tenants.ts";
 import type { Pages } from "../../scripts/pages-kit.ts";
 import { closingKit, csv } from "../closing-kit.ts";
 import { openJob } from "./candidates.ts";
+import { strict } from "../pages-strict.ts";
 
 const NAME = "歐陽測試名字特別長的應徵者歐陽測試名字特別長的應徵者";
 const LONG = "負責北區通路業務拓展與經銷商關係維護並兼任教育訓練規劃的資深業務專員（結案測試）";
@@ -42,7 +45,7 @@ const until = async (what: string, ok: () => Promise<boolean>) => {
   assert.fail(what);
 };
 
-export default async function closing(t: Pages) {
+async function closing(t: Pages) {
   const site: Db = { tx: (run) => run(t.db), end: async () => {} };
   const k = closingKit(() => site);
   const { tenant, ids } = await openCompany(site, "結案測試公司", [
@@ -222,11 +225,46 @@ export default async function closing(t: Pages) {
   await t.look(boss, "closing-disabled");
   await boss.goto(`${t.base}/closing/${keep.candidate}`);
   assert.match(await text(boss), /同意留用/);
+  // 本人撤回會怎樣：最後一天整天還沒過，隔天起就是馬上停用
+  for (const [days, says, not, name] of [[30, /如果本人撤回，過了 \d+ 年 \d+ 月 \d+ 日就會停用/, /馬上停用/, "closing-keep"], [31, /如果本人撤回，會馬上停用/, /就會停用/, "closing-keep-late"]] as const) {
+    await k.aged(keep, days);
+    await boss.reload();
+    const now = await region(boss, "目前狀態").innerText();
+    assert.match(now, says);
+    assert.doesNotMatch(now, not);
+    await t.look(boss, name);
+  }
   await boss.goto(`${t.base}/closing/${owe.candidate}`);
   assert.equal(await button(boss, "下載公司留存檔").count(), 0);
   assert.match(await region(boss, "下載").innerText(), /交[^。]*評分|評分[^。]*交/);
   await boss.goto(`${t.base}/closing/${ask.candidate}`);
   assert.match(await text(boss), /要求刪除/);
+
+  // ---- 過了最後一天、排程還沒跑：已經算停用；沒有結案紀錄的：每一頁都打得開 ----
+  const over = await make("過期但排程沒跑的人"), bare = await make("沒有結案紀錄的人");
+  await shutAs(lead, [over.candidate, bare.candidate]);
+  const peek = await open("iv@closing.test");
+  assert.equal((await peek.goto(`${t.base}/candidates/${over.candidate}`))!.status(), 200, "前提：結案後 30 天內面試官看得到");
+  await k.aged(over, 31);
+  await t.db("delete from iv.closings where candidate_id = $1", [bare.candidate]);
+  assert.equal(await k.status(over), "closed", "前提：排程還沒跑");
+  assert.equal((await peek.goto(`${t.base}/candidates/${over.candidate}`))!.status(), 404, "面試官看不到");
+  await peek.context().close();
+  assert.equal((await boss.goto(t.base))!.status(), 200);
+  await home(boss).waitFor();
+  assert.equal((await boss.goto(`${t.base}/closing`))!.status(), 200);
+  assert.deepEqual([await region(boss, "已停用").getByRole("link", { name: "過期但排程沒跑的人" }).count(), await region(boss, "等待處理").getByRole("link", { name: "沒有結案紀錄的人" }).count()], [1, 1]);
+  await t.look(boss, "closing-list-late");
+  assert.equal((await boss.goto(`${t.base}/closing/${bare.candidate}`))!.status(), 200);
+  assert.equal(await boss.locator("h1").innerText(), "沒有結案紀錄的人");
+  await t.look(boss, "closing-no-record");
+  await boss.goto(`${t.base}/closing/${over.candidate}`);
+  assert.match(await text(boss), /已停用/);
+  assert.doesNotMatch(await text(boss), /可以處理的最後一天/);
+  assert.deepEqual(await Promise.all(["下載公司留存檔", "下載給應徵者的副本", "永久刪除"].map((n) => button(boss, n).count())), [0, 1, 1]);
+  await t.look(boss, "closing-late");
+  await boss.goto(`${t.base}/candidates/${over.candidate}`);
+  assert.match(await boss.locator("main .head").innerText(), /已停用/);
 
   // ---- 別人：面試官與別的負責人 404；管理員只有數量 ----
   for (const email of ["iv@closing.test", "other@closing.test"]) {
@@ -257,3 +295,4 @@ export default async function closing(t: Pages) {
   assert.match(note, /備份[^\n]*管理員/);
   assert.doesNotMatch(note, /備份[^\n]*\d+ ?天/);
 }
+export default strict(closing);

@@ -13,6 +13,9 @@ import { day } from "../words.ts";
 import { Save } from "./save.tsx";
 import { Wipe } from "./wipe.tsx";
 
+/** 今天的台灣日期，和最後一天同一種寫法（2027-01-05）。 */
+const today = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+
 function Close({ p }: { p: Person }) {
   const names = p.owing.map((o) => o.name ?? "已離開的成員").join("、");
   return (
@@ -48,7 +51,7 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
         <section className="card" aria-labelledby="now">
           <h2 id="now">目前狀態</h2>
           <p>{p.closed_at ? `${when(p.closed_at, false)}結案。` : "沒有結案時間的紀錄。"}{p.status === "disabled" ? `${p.disabled_at ? `${when(p.disabled_at, false)}已停用` : "已停用"}，面試官看不到這位應徵者的資料，也不能恢復。資料還在，要刪除請按最下面的「永久刪除」。`
-            : !p.last_day ? "系統不會自動停用這位應徵者，請自己決定要不要刪除資料。" : p.kept ? `本人同意留用資料，所以不會自動停用。如果本人撤回，過了 ${day(p.last_day)}就會停用。` : `可以處理的最後一天是 ${day(p.last_day)}。過了這天還沒處理，系統會停用這位應徵者，不會自動刪除。`}</p>
+            : !p.last_day ? "系統不會自動停用這位應徵者，請自己決定要不要刪除資料。" : p.kept ? `本人同意留用資料，所以不會自動停用。如果本人撤回，${p.last_day < today() ? "會馬上停用" : `過了 ${day(p.last_day)}就會停用`}。` : `可以處理的最後一天是 ${day(p.last_day)}。過了這天還沒處理，系統會停用這位應徵者，不會自動刪除。`}</p>
         </section>
       )}
       <section className="card stack" aria-labelledby="save">
