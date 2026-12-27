@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import { after, before, describe } from "node:test";
 import type { Trouble } from "./pay-ecpay.ts";
-import { checks, DAY, HOUR, no, openPay, PATH, type Pg, type World } from "./pay-kit.ts";
-import { settle } from "./quota-kit.ts";
+import { checks, DAY, hold, HOUR, MIN, no, openPay, overlap, PATH, type Pg, type World } from "./pay-kit.ts";
+import { refused, settle } from "./quota-kit.ts";
 import { taxId } from "./signup-kit.ts";
 
 let pg: Pg;
@@ -138,6 +138,162 @@ describe("發票服務出問題", () => {
     await later(w, DAY);
     for (const o of [a, b]) assert.equal((await w.show(o.id)).invoice!.status, "issued");
     assert.equal(w.ec.invoices.size, 2);
+  });
+});
+
+const CODE = "/ZZZZZZZ";
+/** 用手機條碼付款；wrong：下單後條碼停用了，發票開不成 */
+async function mobile(w: World, wrong = true) {
+  const o = await w.paid("pack20", { carrier: "mobile", barcode: CODE });
+  if (wrong) w.ec.wrong(CODE);
+  return o;
+}
+const barcode = async (w: World, o: { id: string }) => (await w.row(o)).barcode as string | null;
+const moved = async (w: World, o: { id: string }) => (await w.show(o.id)).moved;
+
+describe("手機條碼開不成", () => {
+  check("被拒 3 次而且條碼真的查不到：改存綠界載具開出來，畫面說得出來；只開一張，編號不變", async (w) => {
+    const o = await mobile(w);
+    await w.sweep();
+    await later(w);
+    assert.deepEqual([w.ec.invoices.size, await moved(w, o)], [0, false]);
+    await later(w);
+    await later(w);
+    const x = only(w);
+    assert.deepEqual([x.data.CarrierType, x.data.CarrierNum ?? "", x.data.CustomerIdentifier], ["1", "", w.tax]);
+    assert.deepEqual([(await w.show(o.id)).invoice, await moved(w, o)], [{ status: "issued", number: x.number }, true]);
+    assert.equal(new Set(w.ec.calls.filter((c) => c.path === PATH.issue).map((c) => c.ref)).size, 1);
+  });
+  check("條碼確定存在（別的原因被拒）：不換載具，之後照手機條碼開", async (w) => {
+    const o = await mobile(w, false);
+    w.ec.trouble(PATH.issue, "refuse", 5);
+    for (let i = 0; i < 8; i++) await later(w, 4 * HOUR);
+    assert.deepEqual([only(w).data.CarrierType, only(w).data.CarrierNum, await moved(w, o)], ["3", CODE, false]);
+  });
+  check("只是連不上，不算條碼的問題：不換載具", async (w) => {
+    const o = await mobile(w, false);
+    w.ec.trouble(PATH.issue, "down", 5);
+    for (let i = 0; i < 8; i++) await later(w, 4 * HOUR);
+    assert.deepEqual([only(w).data.CarrierNum, await moved(w, o)], [CODE, false]);
+  });
+  check("再驗證時綠界回 403：只停驗證，發票照樣開出來", async (w) => {
+    const o = await mobile(w), other = await w.paid("pack60");
+    w.ec.trouble(PATH.issue, "down");
+    w.ec.trouble(PATH.code, "403");
+    for (let i = 0; i < 6; i++) await later(w);
+    for (const x of [o, other]) assert.equal((await w.show(x.id)).invoice!.status, "issued");
+    assert.equal(w.ec.invoices.size, 2);
+  });
+});
+
+describe("營運處理發票", () => {
+  check("改用綠界載具重開：排程馬上開出來；誰、理由留紀錄；已經改過、已經開好的不能再改", async (w) => {
+    const o = await mobile(w);
+    await w.sweep();
+    await refused(w.toEcpay(o.t), "invoice_busy");
+    w.later(6 * MIN);
+    await refused(w.toEcpay(o.t, " "), "bad_reason");
+    await refused(w.toEcpay({ ...o.t, no: "NOSUCHORDER0000001" }), "not_found");
+    await w.toEcpay(o.t);
+    await refused(w.toEcpay(o.t), "invoice_state");
+    await w.sweep();
+    assert.deepEqual([only(w).data.CarrierType, await moved(w, o)], ["1", true]);
+    assert.deepEqual((await w.closings(o)).map((x) => [x.by, x.result, x.reason]), [["iv_boss", "invoice_ecpay", "客戶說條碼停用了"]]);
+    w.later(6 * MIN);
+    await refused(w.toEcpay(o.t), "invoice_state");
+    assert.equal((await w.closings(o)).length, 1);
+  });
+  check("本來就是綠界載具、還沒付款、已經退款的，不能改載具", async (w) => {
+    const plain = await w.paid(), unpaid = await w.order(), back = await mobile(w, false);
+    assert.ok((await w.refund(back.id)).ok);
+    for (const o of [plain, unpaid, back]) { await refused(w.toEcpay(o.t), "invoice_state"); assert.deepEqual(await w.closings(o), []); }
+  });
+  check("已人工開立：記下號碼，排程不再開；誰、理由留紀錄", async (w) => {
+    const o = await w.paid();
+    w.ec.trouble(PATH.issue, "down", 99);
+    await w.sweep();
+    await refused(w.byHand(o.t, "issued", "YY12345678"), "invoice_busy");
+    w.later(6 * MIN);
+    await refused(w.byHand(o.t, "issued", null), "pay_mismatch");
+    await assert.rejects(w.byHand(o.t, "issued", "12345678"), { code: "23514" });
+    await refused(w.byHand(o.t, "issued", "YY12345678", ""), "bad_reason");
+    for (const status of ["void", "allowance"]) await refused(w.byHand(o.t, status, null), "invoice_state");
+    for (const status of ["none", "todo", ""]) await refused(w.byHand(o.t, status, "YY12345678"), "pay_mismatch");
+    await w.byHand(o.t, "issued", "YY12345678");
+    await refused(w.byHand(o.t, "issued", "YY12345679"), "invoice_state");
+    w.ec.calm();
+    const n = w.ec.count(PATH.issue);
+    for (let i = 0; i < 3; i++) await later(w, DAY);
+    assert.deepEqual([w.ec.count(PATH.issue), w.ec.invoices.size], [n, 0]);
+    assert.deepEqual((await w.show(o.id)).invoice, { status: "issued", number: "YY12345678" });
+    assert.deepEqual((await w.closings(o)).map((x) => [x.by, x.result, x.reason]), [["iv_boss", "invoice_issued", "後台手動處理"]]);
+  });
+  for (const [status, label] of [["void", "作廢"], ["allowance", "折讓"]] as const)
+    check(`已人工${label}：退款之後才能記，排程不再處理`, async (w) => {
+      const o = await w.paid();
+      await w.sweep();
+      w.later(6 * MIN);
+      await refused(w.byHand(o.t, status, null), "invoice_state");
+      w.ec.trouble(PATH.find, "down", 99);
+      assert.ok((await w.refund(o.id)).ok);
+      await w.sweep();
+      w.later(6 * MIN);
+      await w.byHand(o.t, status, null);
+      const n = w.ec.calls.length;
+      for (let i = 0; i < 2; i++) await later(w, DAY);
+      assert.equal(w.ec.calls.length, n);
+      assert.equal((await w.show(o.id)).invoice!.status, status);
+    });
+  check("排程剛領走發票、還沒提交時，人說已經開好：要等，然後說剛送出；不會有兩張", async (w) => {
+    const o = await w.paid(), held = hold(w.d.sys, "none", w.c.tenant, /pay_invoice_next/);
+    const [a, b] = await overlap(pg, held, w.m.sweep({ ...w.d, sys: held.db }), () => w.byHand(o.t, "issued", "YY12345678"));
+    assert.equal(a.error, undefined);
+    assert.ok(["invoice_busy", "invoice_state"].includes(b.error?.message ?? ""), String(b.error ?? "沒有擋下"));
+    assert.deepEqual([(await w.show(o.id)).invoice!.number, await w.closings(o)], [only(w).number, []]);
+  });
+});
+
+describe("手機條碼用完就清掉", () => {
+  check("發票開好、過了 7 天退款期才清；7 天內還在；發票與統編不動，也不能再改成別的", async (w) => {
+    const o = await mobile(w, false);
+    await w.sweep();
+    await later(w, 7 * DAY - 2 * MIN);
+    assert.equal(await barcode(w, o), CODE);
+    await later(w, 4 * MIN);
+    assert.equal(await barcode(w, o), null);
+    const row = await w.row(o);
+    assert.deepEqual([row.carrier, row.tax_id, row.status, (await w.show(o.id)).invoice!.number], ["mobile", w.tax, "paid", only(w).number]);
+    await refused(w.sys("update iv.pay_orders set barcode = '/AAAAAAA' where id = $1", [o.id]), "append_only");
+  });
+  check("發票還沒開成就不清，過了 7 天也一樣", async (w) => {
+    const o = await mobile(w, false);
+    w.ec.trouble(PATH.issue, "down", 99);
+    for (let i = 0; i < 3; i++) await later(w, 5 * DAY);
+    assert.equal(await barcode(w, o), CODE);
+  });
+  check("退款而且發票作廢好就清；還沒作廢不清", async (w) => {
+    const o = await mobile(w, false);
+    await w.sweep();
+    assert.ok((await w.refund(o.id)).ok);
+    w.ec.trouble(PATH.void, "down");
+    await w.sweep();
+    assert.equal(await barcode(w, o), CODE);
+    await later(w);
+    await w.sweep();
+    assert.deepEqual([(await w.show(o.id)).invoice!.status, await barcode(w, o)], ["void", null]);
+  });
+  check("沒付成的（失敗、逾時）：下單滿 30 天清掉，29 天還在；待付款與發票沒開的不受影響", async (w) => {
+    const buy = () => w.order("pack20", { carrier: "mobile", barcode: CODE }), failed = await buy(), expired = await buy();
+    await w.m.notify(w.d, w.ec.notice(w.ec.decline(failed.t)));
+    w.ec.trouble(PATH.issue, "down", 999);
+    const paid = await mobile(w, false);
+    await later(w, 25 * HOUR);
+    assert.deepEqual([(await w.show(failed.id)).status, (await w.show(expired.id)).status], ["failed", "expired"]);
+    await later(w, 28 * DAY + 10 * HOUR);
+    for (const o of [failed, expired, paid]) assert.equal(await barcode(w, o), CODE, "還沒滿 30 天");
+    const pending = await buy();
+    await later(w, 14 * HOUR);
+    assert.deepEqual([await barcode(w, failed), await barcode(w, expired), await barcode(w, paid), await barcode(w, pending)], [null, null, CODE, CODE]);
   });
 });
 

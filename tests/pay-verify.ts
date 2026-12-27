@@ -6,10 +6,10 @@ import type { AddressInfo } from "node:net";
 import { createServer as http } from "node:http";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { openPages } from "../scripts/pages-kit.ts";
+import { openPages, type Pages } from "../scripts/pages-kit.ts";
 import { ecpay } from "./pay-ecpay.ts";
 import { ENV } from "./pay-kit.ts";
-import { CRON, whole } from "./pay-pages.ts";
+import { CRON, paused, whole } from "./pay-pages.ts";
 
 const only = process.argv.includes("--pages");
 function units(): number {
@@ -32,17 +32,21 @@ async function pages(): Promise<void> {
   await new Promise<void>((ok) => { net.listen(0, "127.0.0.1", ok); });
   Object.assign(process.env, ENV, { CRON_SECRET: CRON, IV_PAY_NET: `http://127.0.0.1:${(net.address() as AddressInfo).port}`, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(join(import.meta.dirname, "pay-net.ts")).href}`.trim() });
   try {
-    const { pages: t, problems, fresh, close } = await openPages();
-    try {
-      await fresh();
-      await whole(t, ec);
-      assert.deepEqual([...new Set(problems)], []);
-    } finally { await close(); }
+    // 網站的設定在啟動時決定，停賣要另外開一次
+    for (const [sales, run] of [["on", (t: Pages) => whole(t, ec)], ["off", paused]] as const) {
+      process.env.PAY_SALES = sales;
+      const { pages: t, problems, fresh, close } = await openPages();
+      try {
+        await fresh();
+        await run(t);
+        assert.deepEqual([...new Set(problems)], []);
+      } finally { await close(); }
+    }
   } finally { net.closeAllConnections(); net.close(); }
 }
 if (only) { await pages(); console.log("真瀏覽器通過"); }
 else {
   const n = units();
   await pages();
-  console.log(`單元與資料庫 ${n}、真瀏覽器 1 個流程\nVERIFY cases=${n + 1}`);
+  console.log(`單元與資料庫 ${n}、真瀏覽器 2 個流程\nVERIFY cases=${n + 2}`);
 }

@@ -5,8 +5,11 @@
 //       沒有統編或公司名稱超過 60 字才顯示的 name="buyer"（發票抬頭）；都有標籤。按鈕「前往付款」；錯誤是 role=alert，填的內容要留著
 //       按下後，瀏覽器把伺服器給的欄位用 POST 送到綠界的付款頁（同一個分頁）
 //     排程停了：按下後說「付款暫時不能使用」，不離開這一頁，填的內容留著，也不多一張訂單
+//     手機條碼查不到、統編檢查碼不對：付款前就說，不離開這一頁，填的內容留著，不多一張訂單
 //     每張訂單一個元素 data-order="<trade_no>"，裡面有狀態：待付款、已付款、付款失敗、已逾時、退款處理中、已退款；有發票時有發票號碼
 //       能退的有按鈕「退款」，按了再按「確定退款」才真的退；已付款但不能退的寫出原因
+//       手機條碼開不成、發票改存綠界載具的，在那張訂單寫出「手機條碼」「綠界載具」與寄到 Email
+//     停賣（PAY_SALES=off）時寫「暫停購買」，沒有「前往付款」，舊訂單還看得到、還能退款
 //     沒有收款設定時寫「還沒開放購買」，沒有「前往付款」，舊訂單還看得到
 //   POST /pay/notify：綠界的通知，不用登入；回覆就是 core/pay.ts notify() 的文字，text/plain
 //   GET /pay/sweep：排程，要有 Authorization: Bearer <CRON_SECRET>；沒設定、沒帶或不對都是 401 或 404，什麼都不做
@@ -124,6 +127,15 @@ export async function whole(t: Pages, ec: Ecpay) {
   assert.equal(arrived.length, 0);
   assert.equal((await t.db("select count(*)::int as n from iv.pay_orders where tenant_id = $1", [tenant_id]))[0]!.n, 0);
   assert.equal(await cron(CRON), 200);
+  // 格式對、可是沒有這個手機條碼：付款前就說
+  ec.wrong("/ZZZZZZZ");
+  await admin.locator("input[name=barcode]").fill("/ZZZZZZZ");
+  await pay.click();
+  await alert(/查不到這個手機條碼/);
+  assert.deepEqual([await admin.locator("input[name=barcode]").inputValue(), await admin.locator("input[name=tax]").inputValue()], ["/ZZZZZZZ", tax]);
+  await t.look(admin, "pay-barcode-unknown");
+  assert.equal((await t.db("select count(*)::int as n from iv.pay_orders where tenant_id = $1", [tenant_id]))[0]!.n, 0);
+  await admin.locator("input[name=barcode]").fill("/AB+1-.9");
   const big = await buy();
   assert.equal(big.amount, 5990);
 
@@ -201,4 +213,22 @@ export async function whole(t: Pages, ec: Ecpay) {
   assert.deepEqual(await asks(), [0, 0]);
   await t.look(admin, "pay-whole-many");
   assert.deepEqual(ec.problems, []);
+}
+
+/** 停賣（PAY_SALES=off）：不能買，紀錄與退款照常；其中一張的發票已改存綠界載具。 */
+export async function paused(t: Pages) {
+  const admin = await t.as("admin@a.test"), made = await crowd(t, "admin@a.test", 6);
+  const paid = made.find((x) => x.status === "paid")!, waiting = made.find((x) => x.status === "pending")!;
+  await t.db("update iv.pay_invoices set ecpay_at = now() where order_id = (select id from iv.pay_orders where trade_no = $1)", [paid.no]);
+  await go(t, admin);
+  await admin.getByText("暫停購買").first().waitFor();
+  assert.equal(await admin.getByRole("button", { name: "前往付款" }).count(), 0);
+  assert.match(await one(admin, paid.no).innerText(), /手機條碼[^]*綠界載具[^]*Email/);
+  assert.doesNotMatch(await one(admin, waiting.no).innerText(), /綠界載具/);
+  await t.look(admin, "pay-paused");
+  // 有一筆還在 7 天內：停賣也退得了
+  await t.db("insert into iv.quota_ledger (tenant_id, kind, amount, order_id) select tenant_id, 'purchase', credits, id from iv.pay_orders where trade_no = $1", [paid.no]);
+  await t.db("update iv.pay_orders set paid_at = now() where trade_no = $1", [paid.no]);
+  await admin.reload();
+  await one(admin, paid.no).getByRole("button", { name: "退款", exact: true }).waitFor();
 }

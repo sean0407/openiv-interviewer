@@ -1,8 +1,8 @@
-// 收款設定：測試環境不能連到正式收款網址；正式設定缺值拒絕啟動；錯誤訊息不含值。寫功能的人不能改 tests/pay*。
+// 收款設定：測試環境不能連到正式收款網址；設定有問題只關掉付款、不讓網站起不來；錯誤訊息不含值。寫功能的人不能改 tests/pay*。
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { BILL, SHOP } from "./pay-ecpay.ts";
-import { checks, clean, ENV, HOUR, openPay, payModule, type Pg } from "./pay-kit.ts";
+import { checks, clean, DAY, ENV, HOUR, openPay, payModule, type Pg } from "./pay-kit.ts";
 import { taxId } from "./signup-kit.ts";
 
 let pg: Pg;
@@ -23,7 +23,7 @@ test("完全沒有設定：還沒開放購買，不是錯誤", async () => {
   const { payConfig } = await payModule();
   for (const env of [{}, { NODE_ENV: "production", PUBLIC_BASE_URL: "https://pay.example.com" }, { ECPAY_MODE: "", ECPAY_HASH_KEY: "" }] as Env[]) assert.equal(payConfig(env), null);
 });
-test("正式：少任何一個都拒絕啟動，收款單位的名稱與統編也是", async () => {
+test("正式：少任何一個都不能用，收款單位的名稱與統編也是", async () => {
   const { payConfig } = await payModule(), c = payConfig(LIVE)!;
   assert.equal(c.mode, "live");
   assert.deepEqual(c.seller, { name: LIVE.ECPAY_SELLER_NAME, tax_id: LIVE.ECPAY_SELLER_TAX_ID });
@@ -50,19 +50,67 @@ test("正式的網站網址一定是 https，不能帶路徑；金鑰長度要�
   for (const k of ["ECPAY_HASH_KEY", "ECPAY_INVOICE_HASH_KEY", "ECPAY_INVOICE_HASH_IV", "ECPAY_HASH_IV"]) await stops({ ...LIVE, [k]: BILL.key.slice(1) }, new RegExp(k));
 });
 
+async function setup(env: Env) {
+  const m = await payModule();
+  assert.equal(typeof m.paySetup, "function", "沒有 paySetup");
+  return m.paySetup(env);
+}
+const READY: Env = { ...LIVE, PAY_DATABASE_URL: "postgres://fake", CRON_SECRET: "fake-cron-secret-0000" };
+test("設定寫錯只關掉付款：不丟錯，說得出是哪個變數，不含值", async () => {
+  const bad: [Env, RegExp][] = [...KEYS, "ECPAY_SELLER_NAME", "ECPAY_SELLER_TAX_ID", "PAY_DATABASE_URL", "CRON_SECRET"].map((k) => [{ ...READY, [k]: undefined }, new RegExp(k)]);
+  bad.push([{ ...READY, CRON_SECRET: "too-short" }, /CRON_SECRET/], [{ ...READY, ECPAY_MODE: "Live" }, /ECPAY_MODE/], [{ ...ENV, NODE_ENV: "production", VERCEL_ENV: "production" }, /ECPAY_MODE/], [{ ...ENV, ECPAY_HASH_IV: SHOP.iv.slice(1) }, /ECPAY_HASH_IV/]);
+  for (const [env, about] of bad) {
+    const s = await setup(env);
+    assert.deepEqual([s.config, s.sales], [null, false], String(about));
+    assert.match(s.wrong ?? "", about);
+    clean("錯誤訊息", s.wrong!);
+    assert.ok(!s.wrong!.includes("too-short"));
+  }
+});
+test("設定正確、完全沒設定：都不算寫錯", async () => {
+  assert.deepEqual(await setup({}), { config: null, sales: true, wrong: null });
+  for (const env of [READY, ENV]) { const s = await setup(env); assert.deepEqual([s.config?.base, s.sales, s.wrong], ["https://pay.example.com", true, null]); }
+});
+test("PAY_SALES：沒寫或 on 照賣；off 停賣；看不懂的當作停賣，也算寫錯，但其他付款功能照常", async () => {
+  for (const [v, sales, wrong] of [[undefined, true, false], ["", true, false], ["on", true, false], ["off", false, false], ["OFF", false, true], ["no", false, true]] as const) {
+    const s = await setup({ ...READY, PAY_SALES: v });
+    assert.deepEqual([s.config?.mode, s.sales, /PAY_SALES/.test(s.wrong ?? "")], ["live", sales, wrong], String(v));
+  }
+});
+check("網站啟動時設定寫錯：不丟錯，記一行變數名稱；拿設定也不丟", async (w) => {
+  await setup({});
+  const was = { ...process.env };
+  Object.assign(process.env, ENV, { ECPAY_MODE: "live", NEXT_RUNTIME: "nodejs" });
+  delete process.env.ECPAY_HASH_KEY;
+  try {
+    const { register } = await import("../instrumentation.ts");
+    const lines = await w.said(() => register());
+    assert.equal(lines.length, 1, lines.join("\n"));
+    assert.match(lines[0]!, /ECPAY_/);
+    clean("啟動時的記錄", lines[0]!);
+    assert.deepEqual([w.m.site().config, w.m.site().sales], [null, false]);
+    assert.match(w.m.site().wrong!, /ECPAY_/);
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in was)) delete process.env[k];
+    Object.assign(process.env, was);
+  }
+});
+
 for (const live of [false, true])
-  check(`${live ? "正式" : "測試"}設定：付款、查詢、退款、發票全部只連${live ? "正式" : "測試"}網址`, async (w) => {
+  check(`${live ? "正式" : "測試"}設定：付款、查詢、檢核、退款、發票全部只連${live ? "正式" : "測試"}網址`, async (w) => {
     // 替身只認得那一種網址，連到別的會記成錯誤
-    const a = await w.order(), b = await w.paid();
-    w.ec.pay(a.t);
+    const a = await w.order("pack20", { carrier: "mobile", barcode: "/AB+1-.9" }), b = await w.order();
+    for (const o of [a, b]) w.ec.pay(o.t);
     w.later(HOUR);
     await w.sweep();
-    assert.ok((await w.refund(b.id)).ok);
+    w.later(DAY);
+    await w.sweep();
+    assert.deepEqual(await w.refund(b.id), { ok: true, status: "refunded" });
     w.later(HOUR);
     await w.sweep();
     await w.books(20, [[a, "paid"], [b, "refunded"]]);
     const seen = new Set(w.ec.calls.map((c) => c.path));
-    assert.ok(["/Cashier/QueryTradeInfo/V5", "/CreditDetail/DoAction", "/B2CInvoice/Issue", "/B2CInvoice/Invalid"].every((p) => seen.has(p)), [...seen].join());
+    assert.ok(["/Cashier/QueryTradeInfo/V5", "/CreditDetail/DoAction", "/B2CInvoice/Issue", "/B2CInvoice/Invalid", "/B2CInvoice/CheckBarcode", "/B2CInvoice/GetCompanyNameByTaxID", "/1.0.0/CreditDetail/QueryTrade"].every((p) => seen.has(p)), [...seen].join());
   }, { live });
 
 test("網頁的安全規則：/pay 可以把表單送到綠界，而且只有綠界", async () => {

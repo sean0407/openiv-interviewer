@@ -411,7 +411,7 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
     read: [
       { sql: by("pay_orders", () => A.order), allow: ["admin"] },
       { name: "統編、金額、狀態", sql: () => ["select tax_id, amount, status from iv.pay_orders where id = $1", [A.order]], allow: ["admin"] },
-      ...["ecpay_no", "auth_no", "tries", "tried_at", "buyer_name", "closings", "refund_at"].map((c): Read => ({ name: `綠界的編號、重試與結案紀錄 ${c}`, sql: () => [`select ${c} from iv.pay_orders where id = $1`, [A.order]], allow: [] }))
+      ...["ecpay_no", "auth_no", "tries", "tried_at", "buyer_name", "closings", "refund_at", "auth_bad_at"].map((c): Read => ({ name: `綠界的編號、重試與結案紀錄 ${c}`, sql: () => [`select ${c} from iv.pay_orders where id = $1`, [A.order]], allow: [] }))
     ],
     write: [
       // 內容都是資料庫擁有者寫得進的，這樣被拒才是因為身分
@@ -422,8 +422,9 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
       // 寫到呼叫者自己目前這家公司
       { name: "經 pay_start 下單", sql: on1("pay_orders", "select iv.pay_start('pack20', 'ecpay', null, '90000001', '虛構買受人', now())", () => []), allow: ["admin", "Badmin"] },
       { name: "經 pay_refund 退甲公司的", sql: on1("pay_orders", "select iv.pay_refund($1, now())", () => [A.order]), allow: ["admin"] },
-      { name: "執行收款的函式：下一筆", sql: on1("pay_orders", "select iv.pay_next(now() + interval '1 day')", () => []), allow: [] },
+      { name: "執行收款的函式：下一筆", sql: on1("pay_orders", "select iv.pay_next(now() + interval '1 day', 'pending')", () => []), allow: [] },
       { name: "執行收款的函式：付款成立", sql: on1("pay_orders", "select iv.pay_paid('ACONTRACT1', 2490, 'AE1', '1', now())", () => []), allow: [] },
+      ...[["補授權單號", "iv.pay_set_auth('ACONTRACT1', '1', '理由', now())"], ["結案", "iv.pay_close_refund('ACONTRACT1', true, '理由', now())"]].map(([what, call]): Write => ({ name: `執行營運的函式：${what}`, sql: on1("pay_orders", `select ${call}`, () => []), allow: [] })),
       { name: "執行收款的函式：退款完成", sql: on1("pay_orders", "select iv.pay_refunded($1, now())", () => [A.order]), allow: [] }
     ]
   },
@@ -436,6 +437,8 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
       ...["status = 'void'", "tries = 9"].map((set): Write => ({ name: `直接改 ${set}`, sql: on1("pay_invoices", `update iv.pay_invoices set ${set} where order_id = $1`, () => [A.order]), allow: [] })),
       { name: "刪", sql: on1("pay_invoices", "delete from iv.pay_invoices where order_id = $1", () => [A.order]), allow: [] },
       { name: "執行收款的函式：領發票", sql: on1("pay_invoices", "select iv.pay_invoice_next(now() + interval '1 day')", () => []), allow: [] },
+      { name: "執行收款的函式：改存綠界載具", sql: on1("pay_invoices", "select iv.pay_invoice_to_ecpay($1, 0, now())", () => [A.order]), allow: [] },
+      ...[["改存綠界載具", "iv.pay_invoice_ecpay('ACONTRACT1', '理由', now())"], ["已人工開立", "iv.pay_invoice_by_hand('ACONTRACT1', 'issued', 'ZZ00000001', now(), '理由', now())"]].map(([what, call]): Write => ({ name: `執行營運的函式：${what}`, sql: on1("pay_invoices", `select ${call}`, () => []), allow: [] })),
       { name: "執行收款的函式：記發票結果", sql: on1("pay_invoices", "select iv.pay_invoice_done($1, 0, 'issued', 'ZZ00000001', now())", () => [A.order]), allow: [] }
     ]
   }
@@ -480,7 +483,7 @@ describe("誰看得到什麼：逐表、逐動作、逐身分", () => {
     }
     const logged = new Set((await sys("select distinct action from iv.audit")).map((r) => r.action));
     // 註冊申請還沒有公司，沒有 tenant_id，也不寫稽核（會留下個資）；pay_state 全站一列，只有排程的時間；只有這三張可以例外
-    assert.deepEqual((await sys("select column_name as c from information_schema.columns where table_schema = 'iv' and table_name = 'pay_state' order by 1")).map((r) => r.c), ["id", "paused_until", "swept_at"]);
+    assert.deepEqual((await sys("select column_name as c from information_schema.columns where table_schema = 'iv' and table_name = 'pay_state' order by 1")).map((r) => r.c), ["checks_paused_until", "id", "paused_until", "swept_at"]);
     for (const t of [...NEW, ...internal].filter((t) => !["signups", "signup_sends", "pay_state"].includes(t))) {
       assert.ok((await sys("select 1 from information_schema.columns where table_schema = 'iv' and table_name = $1 and column_name = 'tenant_id' and is_nullable = 'NO'", [t]))[0], `${t}.tenant_id not null`);
       assert.ok(logged.has(`${t}.insert`), `${t} 有稽核觸發器`);

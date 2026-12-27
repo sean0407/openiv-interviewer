@@ -20,19 +20,25 @@ export type Order = {
   /** 現在能不能退；不能的話 code 是原因，say(code) 是給人看的句子 */
   refund: { ok: true } | No;
   invoice: { status: "todo" | "issued" | "void" | "allowance" | "none"; number: string | null } | null;
+  /** 手機條碼開不成，發票已改存綠界載具 */
+  moved: boolean;
 };
 /** 其他欄位由寫的人決定。base 是 PUBLIC_BASE_URL；seller 是收款單位，正式一定要有。 */
 export type Config = { mode: "test" | "live"; base: string; seller: { name: string; tax_id: string } | null };
 /**
  * on：網站的連線，經 as() 用；下單與開始退款走這裡。sys：收款的連線（core/db.ts 的 payDb()，每個交易已經切成 iv_pay），記綠界的回覆與排程走這裡。
- * config 是 null：還沒開放購買。
+ * config 是 null：還沒開放購買。sales 是 false：只停止下單，其他照常。wrong：設定哪裡寫錯（只有變數名稱），這時排程的 done 是 false。
  * 所有時間（存進資料庫的 created_at、期限、間隔、送給綠界的時間）一律用 now()，不用資料庫的時鐘。
  */
-export type Deps = { on: Db; sys: Db; config: Config | null; fetch: typeof fetch; now: () => number };
+export type Deps = { on: Db; sys: Db; config: Config | null; fetch: typeof fetch; now: () => number; sales: boolean; wrong: string | null };
+export type Swept = { done: boolean; stuck: { kind: "refund" | "auth" | "invoice"; trade_no: string; since: Date }[] };
 export type PayModule = {
   PLANS: Record<Plan, { credits: number; amount: number }>;
   /** 沒有任何 ECPAY_ 設定回 null；設定不完整或混用就丟錯，訊息只能有變數名稱，不能有值。 */
   payConfig: (env: Record<string, string | undefined>) => Config | null;
+  /** 不丟錯：設定有問題時 config 是 null、wrong 寫出變數名稱。網站與 site() 都用它。 */
+  paySetup: (env: Record<string, string | undefined>) => Pick<Deps, "config" | "sales" | "wrong">;
+  site: () => Deps;
   /** input 是表單原文 { plan, carrier, barcode, tax, buyer }（tax 是統編，buyer 是發票抬頭），其他欄位一律不看。成功後瀏覽器把 fields 用 POST 送到 action。 */
   buy: (d: Deps, who: Staff, input: Record<string, unknown>) => Promise<{ ok: true; id: string; action: string; fields: Fields } | No>;
   /** 綠界通知的原文。回傳要回給綠界的整段文字：收下是 1|OK，其他都代表沒收下（綠界會再送）。不丟錯。 */
@@ -42,7 +48,7 @@ export type PayModule = {
   /** 全額退款。refunding：還沒有確定的結果，由 sweep 接著做完。 */
   refund: (d: Deps, who: Staff, id: unknown) => Promise<{ ok: true; status: "refunded" | "refunding" } | No>;
   /** 排程：補查沒收到通知的、做完退款、開發票與作廢或折讓；做完記下時間，並把卡住的筆數與訂單編號寫進記錄。一筆失敗不影響其他筆，不丟錯。 */
-  sweep: (d: Deps) => Promise<void>;
+  sweep: (d: Deps) => Promise<Swept>;
   /** 代碼變成給人看的一句話 */
   say: (code: string) => string;
 };
@@ -64,7 +70,7 @@ export const ENV: Record<string, string> = {
   ECPAY_MERCHANT_ID: SHOP.merchant, ECPAY_HASH_KEY: SHOP.key, ECPAY_HASH_IV: SHOP.iv, ECPAY_CREDIT_CHECK: SHOP.check,
   ECPAY_INVOICE_MERCHANT_ID: BILL.merchant, ECPAY_INVOICE_HASH_KEY: BILL.key, ECPAY_INVOICE_HASH_IV: BILL.iv
 };
-export const PATH = { query: "/Cashier/QueryTradeInfo/V5", detail: "/CreditDetail/QueryTrade/V2", act: "/CreditDetail/DoAction", issue: "/B2CInvoice/Issue", find: "/B2CInvoice/GetIssue", void: "/B2CInvoice/Invalid", allow: "/B2CInvoice/Allowance" };
+export const PATH = { query: "/Cashier/QueryTradeInfo/V5", detail: "/CreditDetail/QueryTrade/V2", act: "/CreditDetail/DoAction", issue: "/B2CInvoice/Issue", find: "/B2CInvoice/GetIssue", void: "/B2CInvoice/Invalid", allow: "/B2CInvoice/Allowance", more: "/1.0.0/CreditDetail/QueryTrade", code: "/B2CInvoice/CheckBarcode", tax: "/B2CInvoice/GetCompanyNameByTaxID" };
 
 /** 程式印出來的每一行，最後檢查有沒有卡號、金鑰與個資。 */
 const said: string[] = [];
@@ -93,8 +99,8 @@ export const broken = (db: Db, what: RegExp): Db => ({
   end: async () => {}, tx: (run) => db.tx((q) => run(async (sql, params) => { if (what.test(sql)) throw Object.assign(new Error("connection lost"), { code: "08006" }); return q(sql, params); }))
 });
 
-/** 讓第一個「看得到這種帳」的交易停在提交之前，等 go() 才提交。不看程式怎麼寫，只看帳本有沒有多一筆還沒提交的。 */
-export function hold(db: Db, kind: "purchase" | "refund" | "none", tenant: string) {
+/** 讓第一個「看得到這種帳」的交易停在提交之前，等 go() 才提交。不看程式怎麼寫，只看帳本有沒有多一筆還沒提交的。kind 是 none：第一個用到 sql 的交易。 */
+export function hold(db: Db, kind: "purchase" | "refund" | "none", tenant: string, sql = /./) {
   let go!: () => void, got!: () => void, used = false;
   const gate = new Promise<void>((r) => { go = r; }), reached = new Promise<void>((r) => { got = r; });
   const look = async (q: Query) => (await q("select 1 from iv.quota_ledger where tenant_id = $1 and kind = $2 and xmin::text = pg_current_xact_id()::xid::text", [tenant, kind])).length > 0;
@@ -104,7 +110,7 @@ export function hold(db: Db, kind: "purchase" | "refund" | "none", tenant: strin
     if (!(await q("select has_table_privilege('iv.quota_ledger', 'select') as ok"))[0]!.ok) await q("set local role none");
     return look(q);
   };
-  const it: Db = { end: async () => {}, tx: (run) => db.tx(async (q) => { const r = await run(q); if (!used && (await mine(q))) { used = true; got(); await gate; } return r; }) };
+  const it: Db = { end: async () => {}, tx: (run) => db.tx(async (q) => { let hit = false; const r = await run((text, params) => { hit ||= sql.test(text); return q(text, params); }); if (!used && hit && (await mine(q))) { used = true; got(); await gate; } return r; }) };
   return { db: it, reached, go };
 }
 /** 每個呼叫的第一個交易都到齊才一起往下。 */
@@ -144,8 +150,8 @@ export async function world(pg: Pg, { credits = 0, tax = taxId(), at, live = fal
   const now = () => start + ahead + Date.now() - began;
   const ec = ecpay({ now, live }), c = await company(pg.owner, credits);
   if (tax) await c.sys("update iv.tenants set tax_id = $1 where id = $2", [tax, c.tenant]);
-  const env = live ? { ...ENV, ECPAY_MODE: "live", ECPAY_SELLER_NAME: "虛構收款有限公司", ECPAY_SELLER_TAX_ID: taxId(), NODE_ENV: "production" } : ENV;
-  const d: Deps = { on: pg.app, sys: roleOf(pg.owner, "iv_pay"), config: m.payConfig(env), fetch: ec.fetch, now };
+  const env = live ? { ...ENV, PAY_DATABASE_URL: "postgres://fake", CRON_SECRET: "fake-cron-secret-0000", ECPAY_MODE: "live", ECPAY_SELLER_NAME: "虛構收款有限公司", ECPAY_SELLER_TAX_ID: taxId(), NODE_ENV: "production" } : ENV;
+  const d: Deps = { on: pg.app, sys: roleOf(pg.owner, "iv_pay"), config: m.payConfig(env), fetch: ec.fetch, now, sales: true, wrong: null };
   const from = said.length, own = () => said.slice(from), name = c.name, ops = roleOf(pg.owner, "iv_ops");
   const w = {
     m, c, d, ec, tax, now, ops, sys: c.sys,
@@ -156,6 +162,14 @@ export async function world(pg: Pg, { credits = 0, tax = taxId(), at, live = fal
     neverSwept: () => c.sys("update iv.pay_state set swept_at = null"),
     /** 營運人員結案 */
     close: (t: Trade, done: boolean | null, reason: string | null = "後台查過了", on: Db = ops) => on.tx((q) => q("select iv.pay_close_refund($1, $2, $3, $4)", [t.no, done, reason, new Date(now())])),
+    /** 營運人員補授權單號、處理發票 */
+    setAuth: (t: Trade, auth: string, reason = "後台查到的") => ops.tx((q) => q("select iv.pay_set_auth($1, $2, $3, $4)", [t.no, auth, reason, new Date(now())])),
+    toEcpay: (t: Trade, reason = "客戶說條碼停用了") => ops.tx((q) => q("select iv.pay_invoice_ecpay($1, $2, $3)", [t.no, reason, new Date(now())])),
+    byHand: (t: Trade, status: string, number: string | null, reason = "後台手動處理") => ops.tx((q) => q("select iv.pay_invoice_by_hand($1, $2, $3, $4, $5, $6)", [t.no, status, number, number && new Date(now()), reason, new Date(now())])),
+    /** 訂單整列，網站讀不到的也有 */
+    row: async (o: { id: string }) => (await c.sys("select * from iv.pay_orders where id = $1", [o.id]))[0]!,
+    /** 誰做了什麼、理由 */
+    closings: async (o: { id: string }) => (await w.row(o)).closings as Record<string, string>[],
     /** 這段時間程式印出來的 */
     said: async (f: () => Promise<unknown>) => { const from = said.length; await f(); return said.slice(from); },
     /** 往後撥；碰到不能退款的時段就再多 20 分鐘 */
@@ -204,7 +218,7 @@ export async function world(pg: Pg, { credits = 0, tax = taxId(), at, live = fal
       assert.deepEqual(ec.problems, []);
       clean("程式的記錄", said.join("\n"));
       const about = await c.sys("select email as x from iv.memberships where tenant_id = $1 union select name from iv.tenants where id = $1 union select tax_id from iv.pay_orders where tenant_id = $1 union select buyer_name from iv.pay_orders where tenant_id = $1 union select barcode from iv.pay_orders where tenant_id = $1", [c.tenant]);
-      for (const x of [name, ...about.map((r) => r.x as string | null), "餘額不足", "系統忙碌", "無法作廢", "Forbidden", "<html"]) if (x) assert.ok(!own().some((l) => l.includes(x)), `記錄裡有個資或綠界的原文：${x}`);
+      for (const x of [name, ...about.map((r) => r.x as string | null), "餘額不足", "系統忙碌", "載具有誤", "檢查碼驗證失敗", "無法作廢", "Forbidden", "<html"]) if (x) assert.ok(!own().some((l) => l.includes(x)), `記錄裡有個資或綠界的原文：${x}`);
       const tables = await c.sys("select relname from pg_class where relnamespace = 'iv'::regnamespace and relkind = 'r'");
       for (const { relname } of tables) clean(`資料表 ${relname} `, (await c.sys(`select t::text as x from iv.${relname} t`)).map((r) => r.x).join("\n"));
       assert.ok((await c.sum()) >= 0, "餘額是負的");
@@ -220,6 +234,7 @@ const quiet = (pg: Pg) => pg.owner.tx(async (q) => {
   // 失敗與逾時的 7 天內還會再查，所以也要收掉
   await q("update iv.pay_orders set status = 'paid', ecpay_no = coalesce(ecpay_no, 'Q' || left(md5(id::text), 19)), paid_at = coalesce(paid_at, created_at) where status <> 'paid'");
   await q("update iv.pay_state set swept_at = null, paused_until = null");
+  if ((await q("select 1 from pg_attribute where attrelid = 'iv.pay_state'::regclass and attname = 'checks_paused_until'")).length) await q("update iv.pay_state set checks_paused_until = null");
 });
 /** 一條檢查：開一家公司與一個綠界替身，做完再核對一次。 */
 export const checks = (pg: () => Pg) => (name: string, f: (w: World) => Promise<void>, setup: Setup = {}) =>

@@ -115,7 +115,7 @@ test("the app holds exactly these rights and nothing else", async () => {
     "notices INSERT backup_days,body,contact_email,id,tenant_id,version",
     "notices UPDATE backup_days,body,contact_email,published_at",
     // 沒有綠界的編號與重試紀錄；一欄都寫不進
-    "pay_invoices SELECT issued_at,number,order_id,status,tenant_id",
+    "pay_invoices SELECT ecpay_at,issued_at,number,order_id,status,tenant_id",
     "pay_orders SELECT amount,barcode,carrier,created_at,created_by,credits,id,paid_at,plan,refunded_at,status,tax_id,tenant_id,trade_no",
     "requests UPDATE handled_by,result",
     "resumes INSERT body,candidate_id,follow_ups,id,tenant_id",
@@ -131,8 +131,8 @@ test("the app holds exactly these rights and nothing else", async () => {
   const callable = await on.tx((q) => q(`select p.proname, p.provolatile from pg_proc p
     where p.pronamespace = 'iv'::regnamespace and p.prorettype <> 'trigger'::regtype and has_function_privilege('iv_app', p.oid, 'execute') order by p.proname`));
   assert.deepEqual(callable.filter((f) => f.provolatile === "v").map((f) => f.proname),
-    ["add_ai_usage", "add_member", "invite_consent", "invite_request", "pay_refund", "pay_start", "set_speaker", "sign_in", "signup_check", "signup_open", "signup_purge", "signup_start", "start_interview", "withdraw_for"]);
-  for (const name of ["company_overview", "device", "invite_consents","invite_requests", "invite_view", "my_tenants", "pay_refund_block"]) assert.ok(callable.some((f) => f.proname === name), name);
+    ["add_ai_usage", "add_member", "invite_consent", "invite_request", "pay_check", "pay_refund", "pay_start", "set_speaker", "sign_in", "signup_check", "signup_open", "signup_purge", "signup_start", "start_interview", "withdraw_for"]);
+  for (const name of ["company_overview", "device", "invite_consents","invite_requests", "invite_view", "my_tenants", "pay_refund_block", "pay_unfinished"]) assert.ok(callable.some((f) => f.proname === name), name);
   const role = (await on.tx((q) => q("select rolsuper, rolbypassrls, rolcreaterole, rolcreatedb from pg_roles where rolname = 'iv_app'")))[0]!;
   assert.deepEqual(Object.values(role), [false, false, false, false]);
 });
@@ -144,11 +144,12 @@ test("收款與營運身分只有這幾個函式；加場次的函式網站一�
     array(select g.rolname::text from pg_auth_members m join pg_roles g on g.oid = m.roleid where m.member = '$ROLE'::regrole) as groups,
     array(select m.member::regrole::text from pg_auth_members m where m.roleid = '$ROLE'::regrole and m.member in ('iv_app'::regrole, 'iv_owner'::regrole, 'iv_pay'::regrole, 'iv_ops'::regrole)) as members,
     (select rolsuper or rolbypassrls or rolcreaterole or rolcreatedb or rolreplication or rolcanlogin from pg_roles where rolname = '$ROLE') as wide`.replaceAll("$ROLE", role))))[0];
-  const functions = ["pay_invoice_done", "pay_invoice_next", "pay_next", "pay_paid", "pay_pause", "pay_refund_failed", "pay_refunded", "pay_stuck", "pay_swept", "pay_unpaid"];
+  const functions = ["pay_auth_bad", "pay_checks_paused", "pay_invoice_done", "pay_invoice_next", "pay_invoice_to_ecpay", "pay_next", "pay_paid", "pay_pause", "pay_pause_checks", "pay_refund_failed", "pay_refunded", "pay_stuck", "pay_swept", "pay_unpaid"];
   const rest = { tables: [], groups: [], members: [], wide: false };
   assert.deepEqual(await held("iv_pay"), { functions, ...rest });
-  assert.deepEqual(await held("iv_ops"), { functions: ["pay_close_refund", "pay_stuck"], ...rest });
-  for (const f of [...functions, "pay_close_refund", "pay_buyer", "pay_plan", "check_order_entry", "keep_payment"])
+  const ops = ["pay_close_refund", "pay_invoice_by_hand", "pay_invoice_ecpay", "pay_set_auth", "pay_stuck"];
+  assert.deepEqual(await held("iv_ops"), { functions: ops, ...rest });
+  for (const f of [...functions, ...ops, "pay_note", "pay_buyer", "pay_plan", "check_order_entry", "keep_payment"])
     assert.deepEqual(await on.tx((q) => q("select proname from pg_proc where pronamespace = 'iv'::regnamespace and proname = $1 and has_function_privilege('iv_app', oid, 'execute')", [f])), [], f);
 });
 

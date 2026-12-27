@@ -59,20 +59,105 @@ describe("排程停了就不收新訂單", () => {
     await w.sweep();
     await w.neverSwept();
     await w.sweep();
-    assert.equal(w.ec.calls.length, 1);
+    assert.equal(w.ec.asked(), 1);
     await opens(w, "暫停中");
   });
-  check("做滿 45 秒、還有沒做完的：也算跑完，剩下的下次做", async (w) => {
+  check("做滿時間、還有沒做完的：也算跑完，剩下的下次做", async (w) => {
     const all = [await w.order(), await w.order(), await w.order()];
     for (const o of all) w.ec.pay(o.t);
     w.later(11 * MIN);
     await w.neverSwept();
     const slow = { ...w.d, fetch: (async (...a: Parameters<typeof fetch>) => { const r = await w.ec.fetch(...a); w.later(50_000); return r; }) as typeof fetch };
     await w.m.sweep(slow);
-    assert.equal(w.ec.count(PATH.query), 1, "過了 45 秒還在領");
+    assert.equal(w.ec.count(PATH.query), 1, "時間到了還在領");
     await opens(w, "做滿時間");
     for (let i = 0; i < 2; i++) await w.m.sweep(slow);
     assert.equal(await w.c.sum(), 60);
+  });
+  /** 退款沒有授權單號而且要取消關帳、發票要先查再開、待付款與逾時：每一種都是最花時間的情況 */
+  const SLOW = { at: "2027-03-03T10:00:00+08:00" };
+  async function busy(w: World) {
+    const late = [await w.order(), await w.order()];
+    w.later(25 * HOUR);
+    for (let i = 0; i < 3; i++) { await w.sweep(); w.later(MIN); }
+    const back = [await w.order(), await w.order(), await w.order()];
+    for (const o of back) w.ec.pay(o.t);
+    w.later(11 * MIN);
+    await w.sweep();
+    for (const o of late) assert.equal((await w.show(o.id)).status, "expired");
+    w.until("2027-03-05T07:00:00+08:00");
+    w.ec.trouble(PATH.more, "down", back.length);
+    for (const o of back) { w.ec.settle(o.t, "要關帳"); assert.deepEqual(await w.refund(o.id), { ok: true, status: "refunding" }); }
+    w.ec.trouble(PATH.issue, "down", 2);
+    for (let i = 0; i < 2; i++) await w.paid();
+    await w.sweep();
+    w.later(2 * HOUR);
+    await w.alive();
+    return { late, back };
+  }
+  check("綠界每次都拖到快 10 秒才回：整次不超過 170 秒（平台 180 秒就強制停止），排程還是記得到跑完", async (w) => {
+    for (let i = 0; i < 2; i++) { for (let k = 0; k < 5; k++) await w.order(); w.later(61 * MIN); }
+    await busy(w);
+    const slow = { ...w.d, fetch: (async (...a: Parameters<typeof fetch>) => { const r = await w.ec.fetch(...a); w.later(9900); return r; }) as typeof fetch }, n = w.ec.calls.length, from = w.now();
+    assert.equal((await w.m.sweep(slow)).done, true);
+    assert.ok(w.ec.calls.length - n >= 6, "太早停");
+    assert.ok(w.now() - from <= 170_000, `用了 ${Math.round((w.now() - from) / 1000)} 秒`);
+  }, SLOW);
+  check("待付款再多：退款與發票先輪到，查待付款每次最多 10 筆，沒輪到的下次接著", async (w) => {
+    const all = [];
+    for (let i = 0; i < 3; i++) { for (let k = 0; k < 5; k++) all.push(await w.order()); w.later(61 * MIN); }
+    const back = await w.paid(), bill = await w.paid("pack60");
+    w.ec.trouble(PATH.detail, "down");
+    assert.deepEqual(await w.refund(back.id), { ok: true, status: "refunding" });
+    for (const o of all) w.ec.pay(o.t);
+    w.later(11 * MIN);
+    const n = w.ec.calls.length;
+    await w.sweep();
+    const seen = w.ec.calls.slice(n).map((c) => c.path), first = (path: string) => seen.indexOf(path);
+    assert.ok(first(PATH.act) >= 0 && first(PATH.act) < first(PATH.issue) && first(PATH.issue) < first(PATH.query), seen.join(" "));
+    const asked = seen.filter((p) => p === PATH.query).length;
+    assert.ok(asked >= 5 && asked <= 10, `一次問了 ${asked} 筆`);
+    assert.deepEqual([(await w.show(back.id)).status, (await w.show(bill.id)).invoice!.status], ["refunded", "issued"]);
+    for (let i = 0; i < 2; i++) { w.later(11 * MIN); await w.sweep(); }
+    await w.books(60 + 300, all.map((o) => [o, "paid"]));
+  });
+  check("每次查待付款都被 403：退款與發票還是做得完，不會一直輪不到", async (w) => {
+    for (let i = 0; i < 4; i++) await w.order();
+    const back = await w.paid(), bill = await w.paid("pack60");
+    w.ec.trouble(PATH.detail, "down");
+    await w.refund(back.id);
+    w.ec.trouble(PATH.query, "403", 99);
+    for (let i = 0; i < 2; i++) { w.later(31 * MIN); await w.sweep(); }
+    assert.deepEqual([(await w.show(back.id)).status, (await w.show(bill.id)).invoice!.status], ["refunded", "issued"]);
+  });
+  check("停賣（PAY_SALES=off）：只停下單，不去問綠界；付款通知、退款、發票與排程照常", async (w) => {
+    const a = await w.paid(), b = await w.order("pack60");
+    await w.alive();
+    const d = { ...w.d, sales: false }, n = w.ec.calls.length;
+    no(await w.m.buy(d, w.c.admin, { plan: "pack20", carrier: "mobile", barcode: "/AB+1-.9" }), "sales_off");
+    assert.match(w.m.say("sales_off"), /暫停購買.*沒有扣款/);
+    assert.equal(w.ec.calls.length, n);
+    assert.equal((await w.m.orders(d, w.c.admin)).length, 2);
+    assert.equal(await w.m.notify(d, w.ec.notice(w.ec.pay(b.t))), "1|OK");
+    assert.deepEqual(await w.m.refund(d, w.c.admin, a.id), { ok: true, status: "refunded" });
+    assert.equal((await w.m.sweep({ ...d, wrong: "PAY_SALES must be on or off" })).done, false, "寫錯的值要讓人知道");
+    assert.equal((await w.m.sweep(d)).done, true);
+    await w.books(60, [[a, "refunded"], [b, "paid"]]);
+    assert.equal((await w.show(b.id)).invoice!.status, "issued");
+  });
+  check("設定寫錯：不能下單、通知不收，舊訂單看得到；排程說沒做完，記錄只寫變數名稱", async (w) => {
+    const o = await w.paid();
+    await w.alive();
+    const d = { ...w.d, config: null, sales: false, wrong: "ECPAY_HASH_KEY is missing" }, n = w.ec.calls.length;
+    assert.equal((await w.m.buy(d, w.c.admin, { plan: "pack20", carrier: "ecpay" })).ok, false);
+    assert.notEqual(await w.m.notify(d, w.ec.notice(o.t)), "1|OK");
+    assert.equal((await w.m.orders(d, w.c.admin)).length, 1);
+    await w.neverSwept();
+    let r: Awaited<ReturnType<typeof w.m.sweep>>;
+    const lines = (await w.said(async () => { r = await w.m.sweep(d); })).join("\n");
+    assert.equal(r!?.done, false);
+    assert.match(lines, /ECPAY_HASH_KEY/);
+    assert.deepEqual([await w.swept(), w.ec.calls.length], [null, n]);
   });
   check("一筆的金額對不起來：不加場次，也不會讓所有公司都不能買", async (w) => {
     const o = await w.order();
@@ -226,7 +311,7 @@ describe("卡住的退款由營運人員結案", () => {
     await w.books(20, [[o, "paid"]]);
     assert.equal((await closings(w, o.id)).length, 1);
   });
-  check("網站、收款身分、別家公司的管理員都不能結案；營運身分也只有這兩個函式", async (w) => {
+  check("網站、收款身分、別家公司的管理員都不能結案；營運身分也只有那幾個函式；補授權單號、處理發票也一樣只有營運可以", async (w) => {
     const o = await stuck(w, false), denied = { code: "42501" };
     w.later(6 * MIN);
     const call = "select iv.pay_close_refund($1, false, '理由', $2)", args = [o.t.no, new Date(w.now())];
@@ -237,8 +322,22 @@ describe("卡住的退款由營運人員結案", () => {
       for (const role of ["iv_ops", "iv_pay"]) await assert.rejects(as(who, (q) => q(`set local role ${role}`), pg.app), denied);
     }
     await assert.rejects(w.close(o.t, false, "理由", w.d.sys), denied);
-    for (const sql of ["select 1 from iv.pay_orders", "select 1 from iv.pay_state", "select 1 from iv.candidates", "select iv.pay_next(now())", "select iv.pay_refunded(gen_random_uuid(), now())", "select iv.pay_swept(now())"]) await assert.rejects(w.ops.tx((q) => q(sql)), denied, sql);
+    for (const sql of ["select 1 from iv.pay_orders", "select 1 from iv.pay_state", "select 1 from iv.candidates", "select iv.pay_next(now(), 'refund')", "select iv.pay_invoice_to_ecpay(gen_random_uuid(), 1, now())", "select iv.pay_note(gen_random_uuid(), 'x', '理由', now())", "select iv.pay_refunded(gen_random_uuid(), now())", "select iv.pay_swept(now())"]) await assert.rejects(w.ops.tx((q) => q(sql)), denied, sql);
+    for (const sql of ["select iv.pay_set_auth('X', '1', '理由', now())", "select iv.pay_invoice_ecpay('X', '理由', now())", "select iv.pay_invoice_by_hand('X', 'void', null, null, '理由', now())"]) {
+      await assert.rejects(as(w.c.admin, (q) => q(sql), pg.app), denied, sql);
+      await assert.rejects(w.d.sys.tx((q) => q(sql)), denied, sql);
+      await refused(w.ops.tx((q) => q(sql)), "not_found");
+    }
     await w.books(0, [[o, "refunding"]]);
+  });
+  check("營運的紀錄（帳號與理由）不會跟著退款或看訂單回到網站", async (w) => {
+    const o = await stuck(w, false);
+    w.later(6 * MIN);
+    await w.close(o.t, false, "內部理由");
+    const [row] = await as(w.c.admin, (q) => q("select t::text as x from iv.pay_refund($1, $2) t", [o.id, new Date(w.now())]), pg.app);
+    for (const text of [row!.x as string, JSON.stringify(await w.m.orders(w.d, w.c.admin))]) assert.ok(!/內部理由|iv_boss/.test(text), text);
+    await assert.rejects(as(w.c.admin, (q) => q("select closings from iv.pay_orders"), pg.app), { code: "42501" });
+    assert.equal((await w.closings(o)).length, 1);
   });
   check("卡超過 24 小時的退款與發票：排程的記錄寫出筆數與訂單編號，最久的在前；沒卡住的不列", async (w) => {
     const voided = await w.paid();
@@ -278,21 +377,25 @@ function opsHeld(w: World) {
 
 describe("綠界回 403：停 30 分鐘", () => {
   check("排程遇到就停手，發票也不送；30 分鐘內怎麼跑都不問，時間到就全部補上", async (w) => {
-    const all = [await w.order(), await w.order(), await w.order()], done = await w.paid("pack60");
+    const all = [await w.order(), await w.order()], done = await w.paid("pack60");
     for (const o of all) w.ec.pay(o.t);
     w.later(11 * MIN);
     w.ec.trouble(PATH.query, "403");
     await w.sweep();
-    assert.equal(w.ec.calls.length, 1, "被擋了還在問");
+    assert.equal(w.ec.count(PATH.query), 1, "被擋了還在問");
+    const n = w.ec.calls.length;
+    const unpaid = await w.paid();
     for (let i = 0; i < 2; i++) { w.later(14 * MIN); await w.sweep(); }
-    assert.equal(w.ec.calls.length, 1, "不到 30 分鐘又問");
+    assert.equal(w.ec.calls.length, n, "不到 30 分鐘又問");
     // 暫停中照樣能下單、收通知
     const more = await w.order();
     assert.equal(await w.m.notify(w.d, w.ec.notice(w.ec.pay(more.t))), "1|OK");
-    await w.books(80, [[done, "paid"], [more, "paid"], ...all.map((o) => [o, "pending"] as [typeof o, "pending"])]);
+    await w.books(100, [[done, "paid"], [unpaid, "paid"], [more, "paid"], ...all.map((o) => [o, "pending"] as [typeof o, "pending"])]);
     w.later(3 * MIN);
     await w.sweep();
     await w.books(140, all.map((o) => [o, "paid"]));
+    w.later(11 * MIN);
+    await w.sweep();
     assert.equal(w.ec.invoices.size, 5);
   });
   check("開發票遇到 403：一樣全部停；時間到再開，剛好一張", async (w) => {
@@ -301,7 +404,7 @@ describe("綠界回 403：停 30 分鐘", () => {
     await w.sweep();
     w.later(20 * MIN);
     await w.sweep();
-    assert.equal(w.ec.calls.length, 1);
+    assert.equal(w.ec.asked(), 1);
     w.later(11 * MIN);
     await w.sweep();
     w.later(DAY);

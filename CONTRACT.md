@@ -136,37 +136,67 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 綠界信用卡一次付清。20 場 NT$2,490、60 場 NT$5,990（含稅），價格與場數寫在 `iv.pay_plan`，網站送來的一律不看；改價要開新的 SQL 檔，`core/pay.ts` 的 `PLANS` 也要一起改。
 
 - **編號與順序**：0006 用到 0005 的 `tenants.tax_id` 與 `iv.tax_id_ok`，一定在 0005 之後套用，不能先上；0005 已經合併，不能再改。回復檔放在 `db/rollback/`（放在 `db/` 會被當成要套用的檔），先回復 0006 才能回復 0005；有任何一張訂單就不能回復。先套用 SQL，再上新版網站。
-- **身分**：`iv_pay` 只能執行下面的函式，沒有任何資料表的權限，不能登入。正式環境另開一個 `NOINHERIT`、只屬於 `iv_pay` 的登入帳號，放 `PAY_DATABASE_URL`；程式用 `core/db.ts` 的 `payDb()`，只用來記綠界的回覆與排程；下單、開始退款走 `as()`。網站的帳號切不成 `iv_pay`。`iv_ops` 是營運人員用的，一樣沒有資料表權限、不能登入，只能執行 `iv.pay_stuck` 與 `iv.pay_close_refund`；要用時另開只屬於 `iv_ops` 的登入帳號，一人一個（結案紀錄記的是登入帳號），網站與排程都不能拿到。
-- `pay_orders`：一筆訂單。`trade_no` 由資料庫產生，就是綠界的 `MerchantTradeNo`；狀態 `pending`、`paid`、`failed`、`expired`、`refunding`、`refunded`。`pay_invoices`：一張訂單最多一張發票，`relate_no` 重試時不變；狀態 `todo`、`issued`、`void`、`allowance`、`none`。只有公司管理員讀得到自己公司的，網站寫不進任何一欄。`pay_state`：全站一列，排程上次跑完的時間與暫停到何時，不屬於公司，沒有 `tenant_id`、不寫稽核，誰都不能直接讀寫。訂單與發票都不能刪，下單內容、綠界編號、發票號碼存了就不能改。不存卡號、銀行授權碼與金鑰。
+- **身分**：`iv_pay` 只能執行下面的函式，沒有任何資料表的權限，不能登入。正式環境另開一個 `NOINHERIT`、只屬於 `iv_pay` 的登入帳號，放 `PAY_DATABASE_URL`；程式用 `core/db.ts` 的 `payDb()`，只用來記綠界的回覆與排程；下單、開始退款走 `as()`。網站的帳號切不成 `iv_pay`。`iv_ops` 是營運人員用的，一樣沒有資料表權限、不能登入，只能執行 `iv.pay_stuck` 與下面「人工處理」的四個函式；要用時另開只屬於 `iv_ops` 的登入帳號，一人一個（結案紀錄記的是登入帳號），網站與排程都不能拿到。
+- `pay_orders`：一筆訂單。`trade_no` 由資料庫產生，就是綠界的 `MerchantTradeNo`；狀態 `pending`、`paid`、`failed`、`expired`、`refunding`、`refunded`。`pay_invoices`：一張訂單最多一張發票，`relate_no` 重試時不變；狀態 `todo`、`issued`、`void`、`allowance`、`none`。只有公司管理員讀得到自己公司的，網站寫不進任何一欄。`pay_state`：全站一列，排程上次跑完的時間與暫停到何時，不屬於公司，沒有 `tenant_id`、不寫稽核，誰都不能直接讀寫。訂單與發票都不能刪，下單內容、綠界編號、發票號碼存了就不能改；例外只有兩個：手機條碼用完清成空的、人工補的授權單號可以更正（要和紀錄一起改）。`auth_no` 不加唯一索引：綠界可能回重複的單號，付款照樣要記。不存卡號、銀行授權碼與金鑰。
 - 帳本帶 `order_id` 的列由觸發器核對：購買一張訂單只有一筆，場數和訂單一樣；退回只能收回整筆，或把剛收回的整筆加回來，而且訂單狀態要相符；收回後不能少於進行中還沒扣的場數。
 
 | 函式 | 誰用 | 做什麼 | 會丟的代碼 |
 |---|---|---|---|
-| `iv.pay_start(plan, carrier, barcode, tax_id, buyer_name, now)` → 訂單 | 網站 | 下單。發票統編用公司登記的，沒有才用填的（不會寫回公司資料）；抬頭見下面「發票抬頭」 | 依檢查順序：`forbidden`、`bad_plan`、`bad_carrier`、`bad_tax_id`、`bad_buyer_name`、`buyer_email_too_long`（下單的人 Email 超過 80 字）、`too_many_orders`（一家公司最多 20 筆待付款）、`pay_stopped`（排程超過 60 分鐘沒跑完，或從來沒跑過） |
+| `iv.pay_check(和 pay_start 一樣)` → 要檢核的統編 | 網站 | 下單前先叫，提交之後才去問綠界，見下面「下單前檢核」。內容的檢查和 `pay_start` 完全一樣，不合格就丟原因、不算次數。回空的是暫停中：不要問，照格式收 | 和 `pay_start` 一樣，最後加 `check_limit`（這家公司一小時內已經 10 次） |
+| `iv.pay_start(plan, carrier, barcode, tax_id, buyer_name, now)` → 訂單 | 網站 | 下單。發票統編用公司登記的，沒有才用填的（不會寫回公司資料）；抬頭見下面「發票抬頭」 | 依檢查順序：`forbidden`、`bad_plan`、`bad_carrier`、`bad_tax_id`、`bad_buyer_name`、`buyer_email_too_long`（下單的人 Email 超過 80 字）、`too_many_orders`（一家公司最近 1 小時內下單的待付款最多 5 筆；更早的不算，請人稍後再試）、`pay_stopped`（排程超過 60 分鐘沒跑完，或從來沒跑過） |
+| `iv.pay_unfinished()` → 有沒有 | 網站 | 全站還有沒有待付款、退款中、發票沒處理完的。只回有沒有，沒有設定收款時排程用它決定 `done` | |
 | `iv.pay_refund_block(id, now)` → 代碼或 `null` | 網站 | 現在為什麼不能退，`null` 是可以；畫面用 | |
-| `iv.pay_refund(id, now)` → 訂單 | 網站 | 開始退款：鎖公司、重查、收回場次、狀態變 `refunding`。提交之後才能問綠界，記下回傳的 `tries`。回傳的 `tried_at` 是 `null` 時，綠界正要求暫停：不要送，直接回處理中，留給排程 | `forbidden`、`not_found`、`refund_state`、`refund_late`、`refund_used` |
-| `iv.pay_paid(trade_no, 金額, ecpay_no, auth_no, paid_at)` → 是不是第一次 | 收款 | 付款成立：加場次、建立待開的發票。通知與查詢都用它；重複送回 `false`。失敗或逾時之後才到的成功照算，退款後的不算 | `pay_mismatch` |
+| `iv.pay_refund(id, now)` → 訂單 | 網站 | 開始退款：鎖公司、重查、收回場次、狀態變 `refunding`。提交之後才能問綠界，記下回傳的 `tries`。回傳的 `tried_at` 是 `null` 時，綠界正要求暫停：不要送，直接回處理中，留給排程。回傳的 `closings` 一律是空的，營運的紀錄不給網站 | `forbidden`、`not_found`、`refund_state`、`refund_late`、`refund_used` |
+| `iv.pay_paid(trade_no, 金額, ecpay_no, auth_no, paid_at)` → 是不是第一次 | 收款 | 付款成立：加場次、建立待開的發票。通知與查詢都用它；重複送回 `false`，但授權單號原本是空的就補上，補過不能再改。失敗或逾時之後才到的成功照算，退款後的不算 | `pay_mismatch` |
 | `iv.pay_unpaid(trade_no, 'failed' 或 'expired', now)` | 收款 | 只動 `pending`；`expired` 要下單滿一天 | `pay_mismatch` |
-| `iv.pay_next(now)` → 0 或 1 筆訂單 | 收款 | 領一筆該問綠界的：先 `refunding`（接著做），再 `pending`（去查），10 分鐘內不會再被領走；都沒有了才給下單 7 天內的 `failed`、`expired`，每筆 12 小時一次，查到付款成功照樣用 `pay_paid`，其他結果不用記。暫停中一律 0 筆 | |
+| `iv.pay_next(now, 種類)` → 0 或 1 筆訂單 | 收款 | 領一筆該問綠界的，最久沒問的先。`refund`：退款中的，每 10 分鐘。`pending`：待付款的，下單一小時內每 10 分鐘、之後每小時。`late`：下單 7 天內的 `failed`、`expired`，每 12 小時，查到付款成功照樣用 `pay_paid`。暫停中一律 0 筆。不回公司、抬頭、統編與手機條碼 | |
+| `iv.pay_auth_bad(id, tries, now)` | 收款 | 退款時發現授權單號是別筆的：記下來，`pay_stuck` 馬上列出 | |
 | `iv.pay_refunded(id, now)` | 收款 | 綠界確定退完 | `refund_state` |
 | `iv.pay_refund_failed(id, tries)` | 收款 | 確定一毛都沒退：場次加回來，回到 `paid`。`tries` 不是最後一次就回 `false`，什麼都不做 | |
 | `iv.pay_invoice_next(now)` → 0 或 1 張 | 收款 | 領一張要開（`issue`）或要作廢、折讓（`cancel`）的，帶抬頭 `buyer_name` 與購買人的 Email。暫停中一律 0 張。`tries` 大於 1，或 `cancel` 但沒有號碼時，先用 `relate_no` 查綠界有沒有開過 | |
+| `iv.pay_invoice_to_ecpay(id, tries, now)` | 收款 | 手機條碼開不成，改存綠界載具（`ecpay_at`），馬上可以再領；自訂編號不變 | |
 | `iv.pay_invoice_done(id, tries, 狀態, 號碼, 開立時間)` | 收款 | 記結果。`cancel` 查到其實開過，先記 `issued`，下一次領到再作廢；查過確定沒開記 `none` | `pay_mismatch` |
-| `iv.pay_swept(now)` → 無 | 收款 | 記下排程跑完了，見下面「排程」 | |
+| `iv.pay_swept(now)` → 無 | 收款 | 記下排程跑完了，見下面「排程」；順便清掉用完的手機條碼 | |
 | `iv.pay_pause(now)` → 無 | 收款 | 綠界回 403 時呼叫：從 `now` 起 30 分鐘，`pay_next` 與 `pay_invoice_next` 都不給工作。每筆自己的重試時間不動；下單、通知、記結果照常 | |
-| `iv.pay_stuck(now)` → 每筆一列 `kind`（`refund` 或 `invoice`）、`trade_no`、`since` | 收款、營運 | 唯讀，最久的在前。退款從按下退款算，要開的發票從付款算，要作廢的從退款完成算，超過 24 小時才列 | |
-| `iv.pay_close_refund(trade_no, 已退款, 理由, now)` → 無 | 營運 | 只結 `refunding` 的。`true`：變 `refunded`，發票照常作廢或不開。`false`：場次加回來，回到 `paid`。理由 1 到 500 字，連同時間、登入帳號、結果加進訂單的 `closings`（只加不改，網站讀不到） | `pay_mismatch`（沒說退了沒）、`bad_reason`、`not_found`、`refund_state`（不在退款中，包括已經結過）、`refund_busy`（5 分鐘內剛領走或送出） |
+| `iv.pay_pause_checks(now)`、`iv.pay_checks_paused(now)` | 收款 | 檢核統編、手機條碼收到 403：只停檢核 30 分鐘。每次檢核前先看有沒有在停（全部暫停時也算） | |
+| `iv.pay_stuck(now)` → 每筆一列 `kind`（`refund`、`auth` 或 `invoice`）、`trade_no`、`since` | 收款、營運 | 唯讀，最久的在前。退款從按下退款算，要開的發票從付款算，要作廢的從退款完成算，超過 24 小時才列；`auth` 是授權單號有問題的退款：要不到滿 1 小時，或查到是別筆的（馬上列） | |
+| `iv.pay_close_refund(trade_no, 已退款, 理由, now)` → 無 | 營運 | 只結 `refunding` 的。`true`：變 `refunded`，發票照常作廢或不開。`false`：場次加回來，回到 `paid`。理由的規則見「人工處理」 | `pay_mismatch`（沒說退了沒）、`not_found`、`refund_state`（不在退款中，包括已經結過）、`refund_busy`（5 分鐘內剛領走或送出）、`bad_reason` |
+| `iv.pay_set_auth(trade_no, 授權單號, 理由, now)` | 營運 | 補授權單號，或更正人工補錯的；排程接著退。前面的零去掉再比、再存 | `pay_mismatch`（不是 1 到 12 位數字）、`not_found`、`auth_state`（還沒付款、已經退完、和原本一樣，或原本是綠界給的）、`refund_busy`（正在用原本的單號退）、`auth_taken`（別張訂單已經有）、`bad_reason` |
+| `iv.pay_invoice_ecpay(trade_no, 理由, now)` | 營運 | 手機條碼的發票改存綠界載具，由排程重開 | `not_found`、`invoice_busy`（5 分鐘內剛領走）、`bad_reason`、`invoice_state` |
+| `iv.pay_invoice_by_hand(trade_no, 狀態, 號碼, 開立時間, 理由, now)` | 營運 | 已經在後台自己開好（`issued`）、作廢（`void`）或折讓（`allowance`，兩個都要訂單已退款），排程不再做 | `pay_mismatch`、`not_found`、`invoice_busy`、`invoice_state`、`bad_reason` |
 
 - **退款**：綠界的付款時間起未滿 168 小時，而且那一筆買的場次完全沒用過，才能退，一律全額。用掉的（含進行中還沒扣的）先算贈送的，再照付款先後算買的。
+- **退款怎麼送**（文件 /2885/）：明細是「已授權」送 `N`；「要關帳」送 `E` 再 `N`；「已關帳」送 `R`；「操作取消」送 `N`；其他狀態不送。20:15 到 20:30 不送；`E` 要在授權隔天 06:00 之後（都是台灣時間）。沒到時間就停在 `refunding`，由排程接手。退刷後明細多一筆負的或正的金額都當作已經退了；認不出來就不再送。明細的授權單號前面可能補零，要當作同一筆。
+- **授權單號**（`gwsr`，退款要用）：下單帶 `NeedExtraPaidInfo=Y`。查詢訂單會不會回，文件說法不一（/2890/ 沒列、/5675/ 說會），有回就存。沒有的話，退款時用訂單編號查 `/1.0.0/CreditDetail/QueryTrade`（文件 /9088/，網域 `ecpayment`，用付款那一組金鑰加密），取 `TradeID`。還是要不到：照樣收下退款、停在 `refunding`，沒送過任何動作，排程每 10 分鐘再要一次，滿 1 小時列進 `auth`。
+- **授權單號是別筆的**：不管是綠界給的還是人補的，明細的授權時間（`authtime`）和這張訂單的付款時間差超過 1 天，就不看它的狀態、不送任何動作、不當成退完，停在 `refunding` 並馬上列進 `auth` 通知人。`authtime` 兩種格式都要認：24 小時制，和文件 /2894/ 範例的「2016/5/12 下午 07:09:17」（月、日不補零；下午 12 點是中午、上午 12 點是凌晨）。沒有或看不懂就不猜：不送任何動作，停在 `refunding`，記錄寫 `auth_time_unreadable`，滿 24 小時列進 `refund`。
+- **下單前檢核**：先 `iv.pay_check`、提交，再問綠界。統編用 `GetCompanyNameByTaxID`（文件 /32089/，登記的也問），`RtnCode` 是 `1200125`（檢查碼錯）才擋，代碼 `tax_id_unknown`；`7`（查無資料）、`9000001`（財政部維護）照收，`2027000`（不是 8 碼）不會發生，前面已經驗過。手機條碼用 `CheckBarcode`（文件 /7886/），`RtnCode` 是 1 而且 `IsExist` 是 `N` 才擋，代碼 `barcode_unknown`。連不上、看不懂、暫停中，照格式收下。被擋的不成立訂單，填的內容留著。
+- **檢核的上限**：每家公司任意 1 小時最多 10 次（一次下單算一次，統編與條碼合計；內容不對、暫停中的不算），超過是 `check_limit`，說明稍後再試。收到 403 只停檢核 30 分鐘，退款與發票照送。
+- **手機條碼發票開不成**：第 3 次以後還是被明確拒絕，就再驗證一次條碼：確定存在代表是別的原因（例如字軌用完），不換、等人處理；不存在或問不到，改存綠界載具重開，頁面在那張訂單寫明已改存、寄到購買人的 Email（`orders()` 的 `moved`）。只是連不上不算被拒。
+- **手機條碼用完就清**：發票開好而且付款滿 7 天，或退款與作廢／折讓都處理完，下一次排程就清掉；還沒處理完的留到處理完。沒付成的（`failed`、`expired`）下單滿 30 天清掉。統編與抬頭是公司作帳資料，保留；訂單沒有 Email 副本。
 - **發票抬頭**：公司有登記統編時就是公司名稱，不看填的。沒有登記統編時，統編與抬頭都要填。登記的公司名稱超過 60 字（綠界的上限）或有控制字元時，抬頭改成必填，由買的人自己決定怎麼縮短，程式不截斷；畫面要在這時顯示抬頭欄位。抬頭存進訂單後不能改，之後公司改名也不影響。
-- **排程**：`/pay/sweep` 兩種工作都領到沒有（或做滿時間上限），中間沒有資料庫錯誤，才呼叫 `iv.pay_swept`；個別訂單問不到綠界或金額對不起來、遇到 403 或暫停中也算跑完。最後用 `iv.pay_stuck` 回報筆數與訂單編號。
-- **人工結案**：營運人員先到綠界後台確認錢到底退了沒，再呼叫 `iv.pay_close_refund`。`now` 一律填資料庫的 `now()`。選「沒退」代表一毛都沒退，而且這筆仍會請款；結錯會同時給錢又給場次。綠界後台若顯示已取消請款（取消關帳做完、放棄授權沒做），先在後台重新關帳再選「沒退」，或放棄授權後選「已退」。結案後訂單若回到 `paid` 又再次退款、再次卡住，可以再結一次，紀錄會多一筆。
+- **排程**：`/pay/sweep` 照順序做退款 → 發票 → 待付款 → 失敗與逾時，各有自己的份：約 12、12、10、4 個綠界要求，最多 20、20、15、5 秒（做到一半的那筆做完）。所以待付款再多、或查待付款一直被 403，退款與發票都輪得到；綠界每次都拖到快 10 秒，整次也不超過 170 秒（`maxDuration` 是 180）。剩下的下次再做，也算跑完；個別訂單問不到綠界、金額對不起來、遇到 403 或暫停中也算。中間沒有資料庫錯誤才呼叫 `iv.pay_swept`。最後用 `iv.pay_stuck` 回報筆數與訂單編號。
+- **人工處理**：營運人員先用 `select * from iv.pay_stuck(now())` 看清單，到綠界後台確認那一筆，再執行下面其中一個；一定要在後台看到結果才動手。`now` 一律填資料庫的 `now()`，5 分鐘內剛送出的不能動。理由 1 到 500 字，連同時間 `at`、資料庫自己的時間 `db_at`、登入帳號、做了什麼（授權單號另記新的與原本的）加進訂單的 `closings`，只加不改，網站讀不到。`at` 和 `db_at` 差很多時要查。
+
+| 情況 | 執行 |
+|---|---|
+| `auth`：後台查得到授權單號 | `iv.pay_set_auth('<訂單編號>', '<授權單號>', '<理由>', now())`，排程接著退 |
+| `auth`：人工補的單號填錯，還沒退成 | 再執行一次 `iv.pay_set_auth`，填對的單號與理由。綠界自己給的單號不能改，到後台退好再結案 |
+| `auth`、`refund`：錢已經在後台退了，或確定一毛都沒退 | `iv.pay_close_refund('<訂單編號>', <true 已退｜false 沒退>, '<理由>', now())` |
+| `invoice`：手機條碼有問題 | `iv.pay_invoice_ecpay('<訂單編號>', '<理由>', now())`；先通知購買人 |
+| `invoice`：字軌用完 | 到後台補字軌，不用執行什麼，排程會再開 |
+| `invoice`：已經在後台自己開好 | `iv.pay_invoice_by_hand('<訂單編號>', 'issued', '<發票號碼>', '<開立時間>', '<理由>', now())` |
+| `invoice`：退款後自己作廢或折讓了 | 同上，狀態是 `'void'` 或 `'allowance'`，號碼與時間填 `null`。自己開的發票自訂編號不同，排程找不到，一定要由人作廢 |
+
+- **結案選「沒退」**代表一毛都沒退，而且這筆仍會請款；結錯會同時給錢又給場次。綠界後台若顯示已取消請款（取消關帳做完、放棄授權沒做），先在後台重新關帳再選「沒退」，或放棄授權後選「已退」。結案後訂單若回到 `paid` 又再次退款、再次卡住，可以再結一次，紀錄會多一筆。
 - **記錄**：付款相關的記錄只要有對應的訂單，就帶我方訂單編號（`trade_no`）；領不到工作、記不了完成時間的那兩行沒有訂單，寫原因。找不到訂單或資料對不上時寫「沒有這張訂單，或資料對不上」（收款身分分不出是哪一種），不能照抄外面送來的編號。不能有 Email、公司名稱、抬頭、統編、手機條碼、卡號、金鑰或綠界的原文。
 - 不能在資料庫交易裡等綠界：領一筆、提交、問綠界、再開新的交易記結果。沒有明確結果就不記，留給下一次。綠界回「待確認」的代碼不算成功也不算失敗，照沒有明確結果處理。每天 20:15 到 20:30 不送退款，那段時間的退款留到之後再做。
 - `now` 由程式傳入，只能用伺服器的時鐘，不能來自瀏覽器。
 - 上鎖順序是公司、訂單、發票。
 - 停用的管理員、停權的公司：已經付的錢照樣加場次。
-- 設定（`.env.example`）：`ECPAY_` 一個都沒有就是還沒開放購買；缺一部分就不啟動。正式網站不能用 `test`，正式一定要有收款公司的名稱與統編。
+- 設定（`.env.example`）：正式網站不能用 `test`，正式一定要有收款公司的名稱與統編、`PAY_DATABASE_URL` 與 `CRON_SECRET`。
+  - `PAY_SALES`：沒寫或 `on` 照賣；`off` 只停止下單（代碼 `sales_off`，頁面寫「暫停購買」，沒有「前往付款」），看紀錄、退款、通知、發票、排程照常。寫成別的先當作 `off`，也算寫錯，排程照做但 `done` 是 false。
+  - 沒有任何 `ECPAY_`：還沒開放購買。還有待付款、退款中、發票沒處理完的，排程回 `done: false`；要停賣請用 `PAY_SALES=off`，不要拿掉金鑰。
+  - 缺一部分、寫錯或混用：只關掉付款，網站照常啟動。啟動時與每次排程記一行 `[pay]` 與變數名稱（不含值），排程回 `done: false`。`paySetup(env)` 不丟錯，回 `{config, sales, wrong}`；`site()` 與 `checkPay()` 都用它。
 - `next.config.mjs` 只替 `/pay` 這一頁放行一個綠界網址（依 `ECPAY_MODE`，建置時決定）。進 `/pay` 的連結要用一般的 `<a href="/pay">`，用 `<Link>` 會沿用上一頁的規則，表單送不出去。
 - 主選單的「購買場次」（`/pay`）只有公司管理員看得到，排在「成員」後面。
 
@@ -176,7 +206,9 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 3. 設 `CRON_SECRET` 與排程：每 10 分鐘用 `Authorization: Bearer <CRON_SECRET>` 呼叫 `GET /pay/sweep`，間隔不能超過 30 分鐘。沒有排程就不能下單（`pay_stopped`）；上線後先跑一次，確認能下單。
 4. 有人看 `/pay/sweep`：不能只看狀態碼，回覆的 `stuck` 有東西、或記錄出現 `[pay]` 錯誤就要處理。綠界整個連不上時排程仍算跑完、照收新訂單，只有記錄看得出來。排程停了也要有人知道。
 5. 在綠界測試環境用含括號、`.`、`,` 的公司名稱開一張發票，確認收得下；被拒就先改抬頭規則再上線。
-6. 預覽網站與本機不可以接正式資料庫：`DATABASE_URL`、`PAY_DATABASE_URL` 的正式值只放在正式環境。測試收款接到正式資料庫，會用假的錢加真的場次。
+6. 在綠界測試環境核對文件沒寫清楚的：查詢訂單有沒有回授權單號；用訂單編號查明細（/9088/）對一般信用卡付款有沒有用，`TradeID` 是不是同一個授權單號；明細的 `authtime` 是 24 小時制還是上午、下午（/2894/ 的說明和範例不同），和付款時間差多少；退刷在明細裡是負的還是正的金額；授權當天能不能送 `N`；`10200047` 是不是還沒到過付款頁；統編檢核的 `1200125`、`7`、`9000001`；手機條碼不存在時，開立是被拒還是照開但歸戶失敗；查無發票、自訂編號重複、超過可折讓金額各回什麼；查詢與退款的回覆有沒有編碼。
+7. 用正式金鑰小額實付、實退一次，看到發票開立與作廢，再公開。
+8. 預覽網站與本機不可以接正式資料庫：`DATABASE_URL`、`PAY_DATABASE_URL` 的正式值只放在正式環境。測試收款接到正式資料庫，會用假的錢加真的場次。
 
 ## 範圍
 `db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`scripts/`、`components/`、`next.config.mjs`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。

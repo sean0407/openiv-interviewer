@@ -6,8 +6,9 @@ import { after, before, describe, test } from "node:test";
 import { as, type Db } from "../core/db.ts";
 import { startInterview } from "../core/quota.ts";
 import { form, mac, signed, SHOP, type Fields } from "./pay-ecpay.ts";
-import { checks, DAY, hold, HOUR, meet, MIN, no, openPay, overlap, PATH, payModule, world, type Pg } from "./pay-kit.ts";
+import { broken, checks, DAY, hold, HOUR, meet, MIN, no, openPay, overlap, PATH, payModule, world, type Pg } from "./pay-kit.ts";
 import { refused, settle } from "./quota-kit.ts";
+import { taxId } from "./signup-kit.ts";
 
 let pg: Pg;
 before(async () => { pg = await openPay(); }, { timeout: 40000 });
@@ -42,14 +43,18 @@ describe("下單", () => {
     for (const plan of ["", "pack21", "PACK20", "__proto__", "constructor", "toString", null, undefined, 20, ["pack20"], {}]) no(await w.m.buy(w.d, w.c.admin, { plan, carrier: "ecpay" }), "bad_plan");
     assert.deepEqual(await w.m.orders(w.d, w.c.admin), []);
   });
-  check("一家公司最多 20 筆待付款；逾時之後又可以買，別家公司不受影響", async (w) => {
-    for (let i = 0; i < 20; i++) await w.order();
+  check("一家公司一小時內最多 5 筆待付款，請他稍後再試；過了一小時就可以買，不必等逾時，別家公司不受影響", async (w) => {
+    for (let i = 0; i < 5; i++) await w.order();
     no(await w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "ecpay" }), "too_many_orders");
+    assert.match(w.m.say("too_many_orders"), /5 筆.*稍後再試/);
     await (await world(pg)).order();
+    w.later(HOUR + MIN);
+    await w.order();
+    assert.equal((await w.m.orders(w.d, w.c.admin)).filter((o) => o.status === "pending").length, 6);
     w.later(DAY + HOUR);
     await w.sweep();
     await w.order();
-    assert.equal((await w.m.orders(w.d, w.c.admin)).filter((o) => o.status === "expired").length, 20);
+    assert.equal((await w.m.orders(w.d, w.c.admin)).filter((o) => o.status === "expired").length, 6);
   });
   check("只有在職的公司管理員能買、能看訂單", async (w) => {
     const o = await w.paid();
@@ -83,15 +88,134 @@ describe("下單", () => {
     await b.books(60, [[theirs, "paid"]]);
     await b.done();
   });
-  check("還沒開放購買（沒有設定）：不能買，通知不收，排程不出錯，舊訂單還看得到", async (w) => {
+  check("還沒開放購買（沒有設定）：不能買，通知不收，舊訂單還看得到；還有沒做完的，排程就不能說做完", async (w) => {
     const o = await w.order(), d = { ...w.d, config: null };
     no(await w.m.buy(d, w.c.admin, { plan: "pack20", carrier: "ecpay" }), "pay_off");
     assert.notEqual(await w.m.notify(d, w.ec.notice(w.ec.pay(o.t))), "1|OK");
     w.later(HOUR);
-    await w.m.sweep(d);
+    const done = async () => (await w.m.sweep(d))?.done;
+    assert.equal(await done(), false, "還有人在付款");
     assert.equal((await w.m.orders(d, w.c.admin)).length, 1);
-    assert.equal(w.ec.calls.length, 0);
+    assert.equal(w.ec.asked(), 0);
     await w.books(0, [[o, "pending"]]);
+    assert.equal(await w.m.notify(w.d, w.ec.notice(w.ec.pay(o.t))), "1|OK");
+    assert.equal(await done(), false, "發票還沒開");
+    await w.sweep();
+    assert.equal(await done(), true, "都做完了");
+    w.ec.trouble(PATH.detail, "down");
+    assert.deepEqual(await w.refund(o.id), { ok: true, status: "refunding" });
+    assert.equal(await done(), false, "還在退款");
+    w.later(HOUR);
+    w.ec.trouble(PATH.void, "down");
+    await w.sweep();
+    assert.equal((await w.show(o.id)).status, "refunded");
+    assert.equal(await done(), false, "發票還沒作廢");
+    w.later(DAY);
+    await w.sweep();
+    assert.equal(await done(), true);
+    assert.equal((await w.m.sweep({ ...d, on: broken(w.d.on, /./) }))?.done, false, "資料庫連不上時不能當作沒有");
+  });
+  check("手機條碼不存在、統編檢查碼不對：付款前就擋，說得清楚，不成立訂單；改對了就能買", async (w) => {
+    await w.alive();
+    w.ec.wrong("/ZZZZZZZ");
+    no(await w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "mobile", barcode: "/ZZZZZZZ" }), "barcode_unknown");
+    assert.match(w.m.say("barcode_unknown"), /查不到這個手機條碼.*沒有扣款/);
+    const o = await w.order("pack20", { carrier: "mobile", barcode: "/AB+1-.9" });
+    assert.equal((await w.row(o)).barcode, "/AB+1-.9");
+    assert.deepEqual([w.ec.count(PATH.code), w.ec.count(PATH.tax)], [2, 2]);
+    w.ec.wrong(w.tax!);
+    no(await w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "ecpay" }), "tax_id_unknown");
+    assert.match(w.m.say("tax_id_unknown"), /統一編號.*沒有扣款/);
+    assert.equal((await w.m.orders(w.d, w.c.admin)).length, 1);
+  });
+  check("公司沒有登記統編：檢核的是填的那一個", async (w) => {
+    const tax = taxId();
+    await w.order("pack20", { tax: ` ${tax} `, buyer: "虛構買受人" });
+    assert.deepEqual(w.ec.calls.filter((c) => c.path === PATH.tax).map((c) => c.ref), [tax]);
+    w.ec.wrong(tax);
+    no(await w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "ecpay", tax, buyer: "虛構買受人" }), "tax_id_unknown");
+  }, { tax: null });
+  check("檢核連不上、財政部維護中、回得看不懂、查不到公司名稱：照格式收下", async (w) => {
+    const mobile = () => w.order("pack20", { carrier: "mobile", barcode: "/AB+1-.9" });
+    w.ec.treasury("down");
+    await mobile();
+    w.ec.treasury("ok");
+    for (const how of ["down", "garbage", "refuse"] as const) { w.ec.trouble(PATH.code, how); w.ec.trouble(PATH.tax, how); await mobile(); }
+    assert.deepEqual([w.ec.count(PATH.code), w.ec.count(PATH.tax)], [4, 4]);
+  });
+  check("格式不對、沒有權限：不去問，也不算次數；選綠界載具就不驗證條碼", async (w) => {
+    await w.alive();
+    const buy = (who = w.c.admin, more: Record<string, unknown> = {}) => w.m.buy(w.d, who, { plan: "pack20", carrier: "mobile", barcode: "/AB+1-.9", ...more });
+    for (let i = 0; i < 6; i++) { no(await buy(w.c.admin, { barcode: "/abc" }), "bad_carrier"); no(await buy(w.c.admin, { plan: "pack21" }), "bad_plan"); no(await buy(w.c.lead), "forbidden"); }
+    assert.equal(w.ec.calls.length, 0);
+    await w.order("pack20", { carrier: "ecpay", barcode: "/AB+1-.9" });
+    assert.deepEqual([w.ec.count(PATH.tax), w.ec.count(PATH.code)], [1, 0]);
+  });
+  check("每家公司一小時最多驗證 10 次：超過就請他稍後再試，不去問、不成立訂單；別家不受影響，過一小時又可以", async (w) => {
+    await w.alive();
+    w.ec.wrong("/ZZZZZZZ");
+    const buy = () => w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "mobile", barcode: "/ZZZZZZZ" });
+    for (let i = 0; i < 10; i++) { no(await buy(), "barcode_unknown"); w.later(MIN); }
+    await w.alive();
+    const n = w.ec.calls.length;
+    no(await buy(), "check_limit");
+    no(await w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "ecpay" }), "check_limit");
+    assert.match(w.m.say("check_limit"), /稍後再試.*沒有扣款/);
+    assert.equal(w.ec.calls.length, n, "超過了就不能再問");
+    await (await world(pg)).order();
+    assert.equal((await w.m.orders(w.d, w.c.admin)).length, 0);
+    w.later(HOUR - 9 * MIN);
+    await w.order();
+  });
+  check("第 10 次同時按兩下：只有一個能去問，另一個請他稍後再試", async (w) => {
+    await w.alive();
+    w.ec.wrong("/ZZZZZZZ");
+    const buy = (on = w.d.on) => w.m.buy({ ...w.d, on }, w.c.admin, { plan: "pack20", carrier: "mobile", barcode: "/ZZZZZZZ" });
+    for (let i = 0; i < 9; i++) no(await buy(), "barcode_unknown");
+    const held = hold(w.d.on, "none", w.c.tenant, /pay_check\(/);
+    const [a, b] = await overlap(pg, held, buy(held.db), () => buy());
+    assert.deepEqual([a.value, b.value], [{ ok: false, code: "barcode_unknown" }, { ok: false, code: "check_limit" }]);
+  });
+  check("驗證時綠界回 403：照格式收下，30 分鐘內不再驗證；退款與發票照常，不跟著停", async (w) => {
+    const paid = await w.paid(), mobile = () => w.order("pack20", { carrier: "mobile", barcode: "/AB+1-.9" });
+    w.ec.trouble(PATH.tax, "403");
+    await mobile();
+    const n = w.ec.calls.length;
+    await mobile();
+    assert.equal(w.ec.calls.length, n, "暫停中不能再驗證");
+    await w.sweep();
+    assert.equal(w.ec.count(PATH.issue), 1, "發票照開");
+    assert.deepEqual(await w.refund(paid.id), { ok: true, status: "refunded" });
+    w.later(31 * MIN);
+    await mobile();
+    assert.deepEqual([w.ec.count(PATH.tax), w.ec.count(PATH.code)], [3, 1]);
+  });
+  check("暫停驗證時沒有去問，就不算次數", async (w) => {
+    await w.alive();
+    w.ec.wrong("/ZZZZZZZ");
+    w.ec.trouble(PATH.tax, "403");
+    for (let i = 0; i < 4; i++) await w.order();
+    w.later(31 * MIN);
+    const buy = () => w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "mobile", barcode: "/ZZZZZZZ" });
+    for (let i = 0; i < 9; i++) no(await buy(), "barcode_unknown");
+    no(await buy(), "check_limit");
+  });
+  check("綠界要求全部暫停時：下單不驗證，照格式收下", async (w) => {
+    await w.paid();
+    w.ec.trouble(PATH.issue, "403");
+    await w.sweep();
+    const n = w.ec.calls.length;
+    await w.order("pack20", { carrier: "mobile", barcode: "/AB+1-.9" });
+    assert.equal(w.ec.calls.length, n);
+  });
+  check("等檢核回覆的時候不佔住資料庫：同公司照樣能下單", async (w) => {
+    await w.alive();
+    w.ec.trouble(PATH.tax, "hang");
+    const going = settle(w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "ecpay" }));
+    await Promise.race([w.ec.hanging(), going.then((x) => assert.fail(`沒有檢核：${JSON.stringify(x)}`))]);
+    await w.order();
+    w.ec.release();
+    assert.equal((await going).value?.ok, true);
   });
 });
 
@@ -275,6 +399,37 @@ describe("漏掉的通知用查詢補上", () => {
     assert.equal(refs.filter((x) => x === "回頭查").length, 3);
     await w.books(20, [[back, "refunded"], [fresh, "paid"], ...lost.map((o) => [o, "failed"] as [typeof o, "failed"])]);
   });
+  check("待付款愈久查得愈慢：下單一小時內每 10 分鐘，之後每小時", async (w) => {
+    await w.order();
+    for (let i = 0; i < 24; i++) { w.later(11 * MIN); await w.sweep(); }
+    const n = w.ec.count(PATH.query);
+    assert.ok(n >= 7 && n <= 10, `4 個多小時問了 ${n} 次`);
+  });
+  // 授權單號（退款要用）：文件對「查詢訂單會不會回」的說法不一，兩種都要能用
+  check("查詢的回覆有授權單號就存起來", async (w) => {
+    const o = await w.order();
+    w.ec.extra();
+    w.ec.pay(o.t);
+    w.later(11 * MIN);
+    await w.sweep();
+    assert.equal((await w.row(o)).auth_no, String(o.t.auth));
+    await w.books(20, [[o, "paid"]]);
+  });
+  check("靠查詢成立的沒有授權單號：晚到的通知要補上，不多加場次；補過就不能再被改掉", async (w) => {
+    const o = await w.order();
+    w.ec.pay(o.t);
+    w.later(11 * MIN);
+    await w.sweep();
+    assert.deepEqual([(await w.row(o)).status, (await w.row(o)).auth_no], ["paid", null]);
+    // 沒有驗證過的不能拿來補
+    assert.notEqual(await w.m.notify(w.d, form({ ...signed(w.ec.news(o.t)), gwsr: "777" })), "1|OK");
+    assert.equal((await w.row(o)).auth_no, null);
+    assert.equal(await w.m.notify(w.d, w.ec.notice(o.t)), "1|OK");
+    assert.equal((await w.row(o)).auth_no, String(o.t.auth));
+    assert.equal(await w.m.notify(w.d, w.ec.notice(o.t, { gwsr: "777" })), "1|OK");
+    assert.equal((await w.row(o)).auth_no, String(o.t.auth));
+    await w.books(20, [[o, "paid"]]);
+  });
   check("查到沒有成立：算失敗，不加場次", async (w) => {
     const o = await w.order();
     w.ec.decline(o.t);
@@ -349,7 +504,7 @@ describe("權限在資料庫", () => {
 
 test("每個代碼都有給人看的中文句子；不能退的原因說得清楚", async () => {
   const { say } = await payModule(), other = say("no_such_code");
-  for (const code of ["pay_off", "bad_plan", "bad_carrier", "bad_tax_id", "forbidden", "not_found", "too_many_orders", "pay_stopped", "bad_buyer_name", "buyer_email_too_long", "refund_busy", "bad_reason", "pay_mismatch", "refund_late", "refund_used", "refund_state", "refund_failed"]) {
+  for (const code of ["pay_off", "bad_plan", "bad_carrier", "bad_tax_id", "forbidden", "not_found", "too_many_orders", "pay_stopped", "bad_buyer_name", "buyer_email_too_long", "refund_busy", "bad_reason", "pay_mismatch", "refund_late", "refund_used", "refund_state", "refund_failed", "sales_off", "barcode_unknown", "tax_id_unknown", "check_limit", "auth_state", "auth_taken", "invoice_state", "invoice_busy"]) {
     assert.match(say(code), /[一-鿿]{4}/, code);
     assert.notEqual(say(code), other, code);
   }
