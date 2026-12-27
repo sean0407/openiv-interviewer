@@ -135,6 +135,44 @@ describe("內部介面 core/redact.ts", () => {
     for (const k of keep) assert.equal(redact(k, zh), k);
   });
 
+  test("唸的和打的混在一起、多空格與斷行、混合分隔", () => {
+    each([
+      ["ming at gmail.com", ["ming", "gmail"]], ["ming 小老鼠 gmail.com", ["ming", "gmail"]], ["ming.wang at gmail.com", ["ming", "wang", "gmail"]],
+      ["ming.wang (at) gmail (dot) com", ["ming", "gmail"]],
+      ["LINE ID：   ming_88", ["ming_88"]], ["LINE ID：\nming_88", ["ming_88"]], ["LINE   ID ：  \n  ming_88", ["ming_88"]],
+      ["加我 LINE ming0912", ["ming0912"]], ["line的ID是ming0912", ["ming0912"]],
+      ["我的生日是一九九零年零三月零五日", ["九九零", "零三月", "零五日"]],
+      ["聯絡我 09 12 34 56 78", ["34", "56"]], ["聯絡我 09-12 34.56-78", ["34", "56"]],
+      ["身分證 A 123 456 789", ["456", "789"]], ["A 123 456 789", ["456", "789"]],
+      ["作品集 xiaoming.dev", ["xiaoming"]], ["地址是台北市大安區和平東路二段", ["和平東路"]]
+    ]);
+  });
+
+  test("看起來像個資的一般文字不能誤刪", () => {
+    const keep = ["I was good at ASP dot NET", "Look at Node dot js", "民國108年次月升任", "production line ID: A1234", "熟悉 C++ 2019–2022"];
+    for (const k of keep) assert.equal(redact(k, zh), k);
+  });
+
+  test("「1990 年代」年份遮不遮都可以，但不能剩半個「代」", () => {
+    for (const t of ["出生於 1990 年代", "出生於1990年代"]) {
+      const out = redact(t, zh);
+      assert.ok(out === t || !out.includes("代"), `「${t}」→「${out}」`);
+    }
+  });
+
+  test("地址遮到門牌樓層為止，後面的經歷留著", () => {
+    check(zh, "地址：台北市信義區松仁路100號，曾管理十二家門市，負責年度預算。", ["松仁路", "100號"], ["曾管理十二家門市", "負責年度預算"]);
+    check(zh, "地址是台北市信義區松仁路100號5樓，曾任店長三年", ["松仁路", "100號", "5樓"], ["曾任店長三年"]);
+    check(zh, "通訊地址：台北市大安區和平東路二段一百號三樓。做過五年門市", ["和平東路", "一百號", "三樓"], ["做過五年門市"]);
+  });
+
+  test("名字剛好是常用詞：全名與姓加稱謂要遮，一般的詞留著", () => {
+    const who = { name: "林成功", email: "lin@example.com" };
+    check(who, "林成功成功導入庫存系統，專案很成功", ["林成功"], ["成功導入庫存系統", "專案很成功"]);
+    check(who, "主管稱讚林先生很細心", ["林"], ["很細心"]);
+    for (const k of ["成功導入庫存系統", "上線後很成功"]) assert.equal(redact(k, who), k);
+  });
+
   test("一份混在一起的履歷，處理兩次結果一樣", () => {
     const text = "姓名：王小明\nEmail：ming.wang@example.com\n手機：0912-345-678\n生日：1990年3月5日\n地址：台北市信義區松仁路100號5樓\n身分證：A123456789\n2019 年起任店長，年營收 12,500,000 元，熟 Excel VBA。";
     check(zh, text, ["王小明", "ming.wang", "345-678", "1990年", "松仁路", "A123456789"], ["2019 年起任店長", "12,500,000 元", "Excel VBA"]);

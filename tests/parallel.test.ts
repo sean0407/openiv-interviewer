@@ -218,7 +218,7 @@ describe("扣場", () => {
     assert.equal(await s.used(), 1);
     const client = randomUUID();
     const same = await together(Array.from({ length: 10 }, () => [s.iv, s.say(y.id, client)] as [Who, Step]));
-    noDeadlock(same);
+    assert.deepEqual(same.filter((r) => !r.ok), [], "重送要直接略過，不能有任何一個失敗");
     assert.equal(await n("select count(*)::int as n from iv.lines where interview_id = $1", [y.id]), 1);
     assert.equal(await s.used(), 2);
   });
@@ -473,12 +473,118 @@ describe("排隊等鎖的時候被取消指派：拿到鎖後要重查權限", (
     assert.equal(await n("select count(*)::int as n from iv.scores where id = $1 and submitted_at is null", [id]), 1);
   });
 
+  test("寫逐字稿：寫不進、不扣場", async () => {
+    const s = await company(1);
+    const x = await s.planned();
+    await as(s.iv, s.start(x.id), app);
+    await unassignedWhileWaiting(s, x.c, ["interviews", x.id], s.say(x.id));
+    assert.equal(await n("select count(*)::int as n from iv.lines where interview_id = $1", [x.id]), 0);
+    assert.equal(await s.used(), 0);
+  });
+
+  test("寫 AI 分數", async () => {
+    const s = await company(1);
+    const x = await s.live();
+    for (const skill of s.skills) await as(s.iv, s.score(x.id, skill, true), app);
+    const got = await unassignedWhileWaiting(s, x.c, ["candidates", x.c], s.aiScore(x));
+    assert.equal(got.ok, false);
+    assert.equal(await n("select count(*)::int as n from iv.ai_scores where interview_id = $1", [x.id]), 0);
+  });
+
   test("改說話者", async () => {
     const s = await company(1);
     const x = await s.live();
     const got = await unassignedWhileWaiting(s, x.c, ["lines", x.line], s.setSpeaker(x));
     assert.equal(got.ok, false);
     assert.equal(await n("select count(*)::int as n from iv.lines where id = $1 and speaker = 'candidate'", [x.line]), 1);
+  });
+});
+
+describe("應徵者連結：排隊中的同意與要求，拿到鎖後要重查連結與公司", () => {
+  type Company = Awaited<ReturnType<typeof company>>;
+  type Link = { c: string; token: string };
+  /**
+   * 占住應徵者那一列，讓 op 排隊；期間做 meanwhile，再放行。
+   * committed：meanwhile 在 op 還排隊時就提交了（這時 op 一定要看得到）。
+   * 寫法若先鎖住公司等列，meanwhile 會排在 op 後面，那樣 op 先生效也算對。
+   */
+  async function whileQueued(x: Link, op: Step, meanwhile: () => Promise<unknown>) {
+    let release!: () => void, ready!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const held = new Promise<void>((r) => { ready = r; });
+    const holder = owner.tx(async (q) => { await q("select 1 from iv.candidates where id = $1 for update", [x.c]); ready(); await gate; });
+    let a: Promise<Outcome> | undefined, b: Promise<unknown> | undefined, finished = false, committed = false;
+    try {
+      await held;
+      a = run(NOBODY, op);
+      void a.then(() => { finished = true; });
+      for (let i = 0; !(await waiting()); i++) {
+        if (finished || i > 300) assert.fail("動作沒有卡在鎖上");
+        await sleep(10);
+      }
+      let done = false;
+      b = meanwhile().then(() => { done = true; });
+      await Promise.race([b, sleep(500)]);
+      committed = done;
+    } finally {
+      release();
+    }
+    await holder;
+    const got = await a!;
+    await b;
+    noDeadlock([got]);
+    return { ...got, committed };
+  }
+  const grant = (x: Link): Step => (q) => q("select iv.invite_consent($1, 'keep', true)", [x.token]);
+  const takeBack = (x: Link): Step => (q) => q("select iv.invite_consent($1, 'transcript', false)", [x.token]);
+  const ask = (x: Link): Step => (q) => q("select iv.invite_request($1, 'review', '請覆核')", [x.token]);
+  const written = async (x: Link) => [
+    await n("select count(*)::int as n from iv.consents where candidate_id = $1", [x.c]),
+    await n("select count(*)::int as n from iv.requests where candidate_id = $1", [x.c])
+  ];
+  const gone: [string, (s: Company, x: Link) => Promise<unknown>][] = [
+    ["作廢", async (s, x) => {
+      const got = await run(s.lead, (q) => q("update iv.invites set revoked_at = now() where candidate_id = $1 returning 1", [x.c]));
+      assert.ok(got.ok, got.message);
+    }],
+    ["過期", (_, x) => sys("update iv.invites set created_at = now() - interval '31 days', expires_at = now() - interval '1 day' where candidate_id = $1", [x.c])]
+  ];
+
+  for (const [how, cut] of gone) test(`排隊時連結${how}：同意、撤回、要求都被拒`, async () => {
+    const s = await company(0);
+    for (const [name, op] of [["同意", grant], ["撤回", takeBack], ["要求", ask]] as const) {
+      const x = await s.planned();
+      const got = await whileQueued(x, op(x), () => cut(s, x));
+      if (!got.committed) continue;
+      assert.equal(got.ok, false, name);
+      assert.deepEqual(await written(x), [2, 0], name);
+    }
+  });
+
+  test("排隊時公司停權：新增同意被拒；撤回與要求照收", async () => {
+    for (const [name, op, ok, want] of [["同意", grant, false, [2, 0]], ["撤回", takeBack, true, [3, 0]], ["要求", ask, true, [2, 1]]] as const) {
+      const s = await company(0);
+      const x = await s.planned();
+      const got = await whileQueued(x, op(x), () => sys("update iv.tenants set status = 'suspended' where id = $1", [s.tenant]));
+      // 停權排在這次同意後面的話，同意先生效是對的
+      const early = name === "同意" && !got.committed;
+      assert.equal(got.ok, early || ok, `${name}：${got.message}`);
+      assert.deepEqual(await written(x), early ? [3, 0] : want, name);
+    }
+  });
+});
+
+describe("結束時間", () => {
+  test("結束的交易比開場早開始（排隊等待時就是這樣）：結束時間仍不早於開始", async () => {
+    const s = await company(1);
+    const x = await s.planned();
+    await as(s.iv, async (q) => {
+      await q("select 1");
+      await as(s.iv, s.start(x.id), app);
+      await q("update iv.interviews set status = 'ended' where id = $1", [x.id]);
+    }, app);
+    const [r] = await sys("select started_at is not null as started, ended_at >= started_at as ok from iv.interviews where id = $1", [x.id]);
+    assert.deepEqual([r!.started, r!.ok], [true, true]);
   });
 });
 

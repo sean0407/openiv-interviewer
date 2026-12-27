@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AiOff, aiWith, fakeAi, type Ai, type Material, type Purpose, type Send } from "../core/ai.ts";
+import { codeOf, messageOf } from "../core/errors.ts";
 import { localDb, type Db, type Who } from "../core/db.ts";
 import { openCompany } from "../core/tenants.ts";
 
@@ -282,3 +283,13 @@ function aiContract(name: string, make: Make) {
 }
 
 aiContract("fakeAi", (script, opts) => fakeAi(script, opts));
+
+test("互相等死（40P01）有「請再試一次」的句子", () => {
+  const log = console.error;
+  console.error = () => {};
+  try {
+    assert.match(messageOf(codeOf({ code: "40P01" }))!, /請再試一次/);
+  } finally {
+    console.error = log;
+  }
+});
