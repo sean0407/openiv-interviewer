@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
-import { COOKIE, say, unpack } from "../../../core/signup.ts";
+import { afterEnter, COOKIE, say, unpack } from "../../../core/signup.ts";
+import { Clear } from "../clear.tsx";
 import { Enter } from "./enter.tsx";
 
 export const dynamic = "force-dynamic";
@@ -23,14 +24,15 @@ export default async function Code() {
       <p>請用 {kept.done} 這個 Google 帳號登入。</p>
       {/* 一般連結：這是會轉到 Google 的 API，不能讓 Next 預先載入 */}
       <a href="/api/google/start" className="button main">用 Google 帳號登入</a>
+      <Clear />
     </main>
   );
   return (
     <main className="login">
       <h1>輸入驗證碼</h1>
-      <Enter email={kept.email} unsent={kept.sent ? null : say("signup_mail")} />
+      <Enter email={kept.email} unsent={kept.sent ? null : say("signup_mail")} unsure={afterEnter("unavailable")} />
       <p>Email 填錯了？<a href="/signup">回去改資料</a></p>
-      <p>按下確認後斷線的話，公司可能已經開好了，請先<a href="/login">試著登入</a>。</p>
+      <Clear />
     </main>
   );
 }

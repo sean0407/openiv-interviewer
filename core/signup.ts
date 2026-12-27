@@ -94,10 +94,18 @@ const SAY: Record<string, string> = {
   signup_ip: "這個網路在一小時內試了太多次，請一小時後再試。",
   signup_lost: "找不到你的申請，可能是超過一小時，或瀏覽器清掉了紀錄。請重新填寫一次。",
   signup_other: "你在另一個分頁用了別的 Email 申請，這次沒有送出。請重新整理這一頁，再繼續。",
-  signup_mail: "驗證信沒有寄出，請按「重寄驗證碼」再試一次。"
+  signup_mail: "驗證信沒有寄出，請按「重寄驗證碼」再試一次。",
+  // 猜對過、已經開通的申請會刪掉，所以真的過期和「其實已經開好」分不出來，兩種都要說
+  signup_expired: "這組驗證碼已失效。如果剛才按過確認，公司可能已經開好了，請先試著登入；登不進去，再按「重寄驗證碼」。",
+  signup_unsure: "沒有收到結果，公司可能已經開好了。請先試著登入；登不進去，再按一次「確認」。"
 };
-/** 給人看的一句話，包含下一步。errors.ts 有的用那一句；這裡另外有 signup_off、signup_ip、signup_lost、signup_other、signup_mail。 */
+/** 給人看的一句話，包含下一步。errors.ts 有的用那一句；這裡另外有 signup_off、signup_ip、signup_lost、signup_other、signup_mail、signup_unsure。 */
 export const say = (code: string): string => (Object.hasOwn(SAY, code) ? SAY[code]! : messageOf(code || "unavailable")!);
+/** 按下確認之後的說明。開通可能已經成立、只是沒收到回覆時，data 是 login，畫面要給登入的連結。只看代碼，不會透露別人的統編或 Email 註冊過沒有。 */
+export function afterEnter(code: string): { error: string; data?: "login" } {
+  const why = code === "unavailable" ? "signup_unsure" : code;
+  return { error: say(why), ...(["signup_expired", "signup_unsure", "tax_id_taken"].includes(why) && { data: "login" as const }) };
+}
 
 /**
  * 只相信部署平台自己寫的標頭；使用者能自己填的（X-Forwarded-For 等）一律不看。認不出來就是 null。
@@ -122,14 +130,22 @@ function source(ip: string | null): string {
 }
 /**
  * 記在記憶體的次數限制：每個 IP 一小時 10 次申請、30 次輸入碼，分開算。認不出 IP 的全部算同一個。IPv6 以 /64 計。
- * store 的鍵只能是加了隨機鹽的雜湊；過了一小時的要清掉。
+ * store 的鍵只能是加了隨機鹽的雜湊；過了一小時的要清掉，一分鐘最多掃一次，不然來源一多，每次都要全部看過。
+ * 最多記 most 個來源，再多的新來源和認不出 IP 的算同一個：寧可擋到人，也不讓記憶體一直長。
  */
-export function memoryLimits({ now = Date.now, store = new Map() }: { now?: () => number; store?: Map<string, number[]> } = {}): Limiter {
+export function memoryLimits({ now = Date.now, store = new Map(), most = 10_000 }: { now?: () => number; store?: Map<string, number[]>; most?: number } = {}): Limiter {
   const salt = randomBytes(32);
+  const name = (what: string, ip: string | null) => createHmac("sha256", salt).update(`${what} ${source(ip)}`).digest("base64url");
+  let swept = -Infinity;
   return {
     hit(what, ip) {
-      const at = now(), key = createHmac("sha256", salt).update(`${what} ${source(ip)}`).digest("base64url");
-      for (const [k, times] of store) if (times.at(-1)! <= at - HOUR) store.delete(k);
+      const at = now();
+      if (at - swept >= 60_000) {
+        swept = at;
+        for (const [k, times] of store) if (times.at(-1)! <= at - HOUR) store.delete(k);
+      }
+      let key = name(what, ip);
+      if (!store.has(key) && store.size >= most) key = name(what, null);
       const recent = (store.get(key) ?? []).filter((t) => t > at - HOUR);
       if (recent.length >= MOST[what]) return false;
       store.set(key, [...recent, at]);

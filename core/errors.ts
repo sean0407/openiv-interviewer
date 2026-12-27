@@ -69,12 +69,12 @@ export const MESSAGES: Record<string, string> = {
   free_email: "請用公司 Email，不能用 Gmail、Yahoo 這類個人信箱。",
   signup_wait: "驗證碼寄得太頻繁，請一小時後再試。",
   signup_wait_day: "這個 Email 今天寄太多次驗證碼了，請明天再試。",
-  signup_busy: "現在申請的人太多，請明天再試，或直接聯絡我們。",
+  signup_busy: "現在申請的人太多，請明天再試。",
   signup_expired: "驗證碼已失效，請重新寄一次。",
   signup_tries: "輸入錯誤太多次，這組驗證碼已失效，請重新寄一次。",
   bad_code: "驗證碼不正確，請看信裡的 6 位數字。",
   signup_same_step: "這次沒有完成，請再按一次。",
-  tax_id_taken: "這個統編已經註冊，請聯絡你們的管理員。"
+  tax_id_taken: "這個統編已經註冊。如果是你剛剛開通的，直接登入就可以；不是的話，請聯絡你們公司的管理員。"
 };
 
 export class UserError extends Error {

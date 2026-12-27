@@ -3,7 +3,7 @@
 import { cookies, headers } from "next/headers";
 import { redirect, RedirectType } from "next/navigation";
 import type { Result } from "../../core/act.ts";
-import { COOKIE, cookieOptions, enter, ipOf, pack, say, site, start, unpack, type Deps, type Kept, type Waiting } from "../../core/signup.ts";
+import { afterEnter, COOKIE, cookieOptions, enter, ipOf, pack, say, site, start, unpack, type Deps, type Kept, type Waiting } from "../../core/signup.ts";
 
 const deps = async (): Promise<Deps> => {
   const { mailer, limits } = site();
@@ -35,9 +35,15 @@ export async function confirm(f: FormData): Promise<Result> {
   const now = await waiting(f);
   if (!now) return { error: say("signup_other") };
   const r = await enter(await deps(), now.token, f.get("code"));
-  if (!r.ok) return { error: say(r.code) };
+  if (!r.ok) return afterEnter(r.code);
   await keep({ done: now.email });
   return again();
+}
+/** 清掉這個瀏覽器記得的申請，回到空白的表單。 */
+export async function clear(): Promise<Result> {
+  const { path } = cookieOptions();
+  (await cookies()).delete({ name: COOKIE, path });
+  redirect("/signup", RedirectType.replace);
 }
 /** 用原本填的內容再寄一次。 */
 export async function resend(f: FormData): Promise<Result> {
