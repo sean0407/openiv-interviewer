@@ -278,12 +278,14 @@ describe("30 天", () => {
     await k.daily();
     assert.equal(await k.status(no), "disabled");
     await keep(yes, false);
-    assert.equal(await k.status(yes), "closed", "撤回當下不停用，等下一次排程");
+    assert.equal(await k.status(yes), "closed", "狀態等下一次排程才補記");
+    assert.equal((await k.person(c.lead, yes)).status, "disabled", "過了最後一天才撤回：馬上算停用");
     await k.daily();
     assert.equal(await k.status(yes), "disabled");
   });
 
   test("分批：每次最多幾位，more 說還有沒有；sweep 會做完；所有公司都處理", LIMIT, async () => {
+    await k.daily(); // 前面的檢查留下的先做完
     const a = await k.ready(), b = await k.ready(), rs: Room[] = [a, b];
     for (let i = 0; i < 3; i++) rs.push(await k.interview(a, { talk: [] }));
     for (const r of rs) { await k.shut(r.lead, [r]); await k.aged(r, 31); }
@@ -324,6 +326,119 @@ test("停用後：面試官什麼都看不到，負責人還看得到、能刪�
   assert.ok((await k.closing(r))!.exported_at);
   await k.drop(r.lead, r);
   assert.equal(await k.status(r), undefined);
+});
+
+describe("過了最後一天就算停用，不等排程", () => {
+  const TABLES = [["candidates", "id"], ["resumes", "candidate_id"], ["consents", "candidate_id"], ["interviews", "id"], ["lines", "interview_id"], ["scores", "interview_id"], ["ai_scores", "interview_id"]] as const;
+  const seen = (who: Who, r: Room) => Promise.all(TABLES.map(async ([t, c]) => (await k.run(who, (q) => q(`select 1 from iv.${t} where ${c} = $1`, [c === "candidate_id" || t === "candidates" ? r.candidate : r.id]))).length > 0));
+  const ALL = TABLES.map(() => true), NONE = TABLES.map(() => false);
+  /** 每一種內容都有一份、已經結案的人。 */
+  async function closed(more: { keep?: boolean } = {}) {
+    const r = await k.ready();
+    await add(r, "resumes", { body: "履歷" });
+    await k.put(r, r.iv, [3, 3, 3, 3]); await k.putAi(r);
+    await keep(r, more.keep === true);
+    await k.run(r.lead, (q) => q("insert into iv.decisions (tenant_id, candidate_id, decided_by, decision, reason) values ($1, $2, $3, 'no', '面試後決定不錄取')", [r.tenant, r.candidate, r.lead.me]));
+    await k.shut(r.lead, [r]);
+    return r;
+  }
+  const exports = async (r: Room) => (await k.audits(r.candidate)).filter((x) => /export/.test(x.action)).length;
+
+  test("台灣日期的界線：最後一天 23:59 還沒停用，隔天 0:00 停用；同意留用的不停用；和電腦的時區無關", LIMIT, async () => {
+    const r = await closed(), kept = await closed({ keep: true }), open = await k.ready();
+    for (const x of [r, kept]) await k.sys("update iv.closings set closed_at = '2026-03-01T23:59:59+08' where candidate_id = $1", [x.candidate]);
+    for (const zone of ["UTC", "America/Los_Angeles", "Asia/Taipei"]) await on.tx(async (q) => {
+      await q(`set local time zone '${zone}'`);
+      const off = async (x: Room, at: string) => (await q("select iv.stopped_at($1, $2::timestamptz) as x", [x.candidate, at]))[0]!.x;
+      assert.deepEqual([await off(r, "2026-03-31T23:59:59.999+08"), await off(r, "2026-04-01T00:00+08")], [false, true], zone);
+      assert.deepEqual([await off(kept, "2026-04-01T00:00+08"), await off(open, "2036-04-01T00:00+08")], [false, false], zone);
+    });
+  });
+
+  test("排程沒跑：面試官看不到任何內容，留存檔不能下載；負責人還看得到、能給副本、能刪除，畫面是已停用", LIMIT, async () => {
+    await k.daily(); // 前面的檢查留下的先做完
+    const last = await closed(), late = await closed();
+    await k.aged(last, 30, "00:00"); await k.aged(late, 31, "23:59:59");
+    assert.deepEqual([await k.status(last), await k.status(late)], ["closed", "closed"], "前提：排程還沒跑");
+    assert.deepEqual([await seen(last.iv, last), await seen(late.iv, late)], [ALL, NONE]);
+    assert.deepEqual(await seen(late.lead, late), ALL);
+
+    const p = await k.person(late.lead, late), list = await k.list(late.lead), count = list.jobs.find((j) => j.id === late.job)!;
+    assert.deepEqual([p.status, p.disabled_at, list.people.map((x) => x.status), count.waiting, count.disabled], ["disabled", null, ["disabled"], 0, 1]);
+    const other = await k.list(last.lead), count2 = other.jobs.find((j) => j.id === last.job)!;
+    assert.deepEqual([(await k.person(last.lead, last)).status, other.people.map((x) => x.status), count2.waiting, count2.disabled], ["closed", ["closed"], 1, 0]);
+    const { candidate, candidates } = await import("../core/candidates.ts"), { compare, history } = await import("../core/decisions.ts");
+    assert.deepEqual([(await k.run(late.lead, (q) => candidate(q, late.candidate))).status, (await k.run(late.lead, (q) => candidates(q, late.job))).map((x) => x.status)], ["disabled", ["disabled"]], "應徵者頁與名單");
+    assert.equal((await k.run(late.lead, (q) => history(q, late.candidate))).status, "disabled", "決定的紀錄頁");
+    assert.deepEqual((await k.run(late.lead, (q) => compare(q, late.job))).stopped.map((x) => x.status), ["disabled"], "比較頁");
+
+    await k.save(last.lead, last, "company");
+    const before = await exports(late);
+    await refused(k.save(late.lead, late, "company"), ["candidate_disabled"]);
+    await refused(k.raw.note(late.lead, late.candidate, "company"), ["candidate_disabled"]);
+    assert.deepEqual([await exports(late), (await k.closing(late))!.exported_at], [before, null], "被拒絕的不留紀錄");
+    await k.save(late.lead, late, "copy");
+    assert.ok((await k.closing(late))!.exported_at);
+
+    const then = (await k.closing(late))!;
+    assert.equal((await k.daily()).disabled, 1);
+    const now = (await k.closing(late))!;
+    assert.equal(await k.status(late), "disabled");
+    assert.ok(now.disabled_at && now.reminded_at);
+    assert.deepEqual({ ...now, disabled_at: null, reminded_at: null }, { ...then, disabled_at: null, reminded_at: null }, "排程只補記時間");
+    assert.deepEqual([await seen(late.iv, late), await seen(late.lead, late)], [NONE, ALL]);
+
+    const gone = await closed();
+    await k.aged(gone, 31);
+    await k.drop(gone.lead, gone);
+    assert.equal(await k.status(gone), undefined, "還沒跑排程也能刪除");
+  });
+
+  test("同意留用的照常；最後一天前撤回，到最後一天為止還看得到；之後才撤回，馬上看不到", LIMIT, async () => {
+    const early = await closed({ keep: true }), late = await closed({ keep: true });
+    await k.aged(early, 30); await k.aged(late, 60);
+    await keep(early, false);
+    assert.deepEqual([await seen(early.iv, early), await seen(late.iv, late)], [ALL, ALL]);
+    await k.save(late.lead, late, "company");
+    await keep(late, false);
+    assert.deepEqual([await k.status(late), await seen(late.iv, late)], ["closed", NONE]);
+    await refused(k.save(late.lead, late, "company"), ["candidate_disabled"]);
+    await k.aged(early, 31);
+    assert.deepEqual(await seen(early.iv, early), NONE);
+  });
+
+  test("不是負責人問不出有沒有停用；算到某個時間的那一個，網站不能叫", LIMIT, async () => {
+    const r = await closed();
+    await k.aged(r, 31);
+    const ask = (who: Who) => k.run(who, async (q) => (await q("select iv.stopped($1) as x", [r.candidate]))[0]!.x);
+    assert.equal(await ask(r.lead), true);
+    for (const [what, who] of await strangers(r)) assert.notEqual(await ask(who).catch(() => false), true, what);
+    assert.equal(await outcome(k.run(r.lead, (q) => q("select iv.stopped_at($1, now())", [r.candidate]))), "forbidden");
+    assert.equal(await outcome(k.run(r.lead, (q) => q("select iv.last_export($1)", [r.candidate]))), "forbidden");
+  });
+});
+
+test("結案前下載過：結案後看得到最後一次的時間；別人的、被拒絕的不算；之後再下載就換新的", LIMIT, async () => {
+  const c = await k.company(), r = await k.interview(c), never = await k.interview(c), owing = await k.interview(c, { team: [c.lead, c.iv] });
+  await k.save(c.lead, r, "copy"); await k.save(c.lead, r, "company"); await k.save(c.lead, r, "copy");
+  await refused(k.save(c.lead, owing, "company"), ["own_scores_first"]);
+  const at = (await k.sys("select max(at) as at, count(*)::int as n from iv.audit where target = $1 and action like 'candidates.export%'", [r.candidate]))[0]!;
+  assert.equal(at.n, 3);
+  await k.shut(c.lead, [r, never, owing]);
+  assert.deepEqual((await k.closing(r))!.exported_at, at.at, "是最後一次");
+  assert.deepEqual((await k.person(c.lead, r)).exported_at, at.at);
+  assert.deepEqual([(await k.closing(never))!.exported_at, (await k.closing(owing))!.exported_at], [null, null]);
+  await k.save(c.lead, r, "company");
+  assert.ok((await k.closing(r))!.exported_at > at.at);
+});
+
+test("已結案卻沒有結案紀錄（正常不會有）：清單和個人頁照樣讀得到，也不會自己停用", LIMIT, async () => {
+  const c = await k.company(), rs = [await k.interview(c, { name: "沒有紀錄一" }), await k.interview(c, { name: "沒有紀錄二" }), await k.interview(c, { name: "有紀錄" })];
+  await k.shut(c.lead, rs);
+  await k.sys("delete from iv.closings where candidate_id = any($1)", [rs.slice(0, 2).map((r) => r.candidate)]);
+  assert.deepEqual((await k.list(c.lead)).people.map((p) => p.name).sort(), ["有紀錄", "沒有紀錄一", "沒有紀錄二"].sort());
+  const p = await k.person(c.lead, rs[0]!);
+  assert.deepEqual([p.status, p.closed_at, p.last_day, p.exported_at], ["closed", null, null, null]);
 });
 
 describe("刪除", () => {
@@ -452,8 +567,10 @@ test("資料庫：套用、回復、再套用，規則和原來一樣；舊的�
     await o.sys("update iv.candidates set status = 'closed' where id = any($1)", [[closed.candidate, both.candidate]]);
     await o.sys("update iv.candidates set status = 'disabled' where id = any($1)", [[off.candidate, halted.candidate]]);
     for (const x of [both, halted]) await o.sys("insert into iv.closings (tenant_id, job_id, candidate_id, closed_at) values ($1, $2, $3, now() - interval '3 days')", [c.tenant, c.job, x.candidate]);
+    const [gave] = await o.sys("insert into iv.audit (tenant_id, actor, action, target) values ($1, $2, 'candidates.export_copy', $3) returning at", [c.tenant, c.lead.me, closed.candidate]);
     await fresh.tx((q) => script(q, up));
     const first = await rules();
+    assert.deepEqual([(await o.closing(closed))!.exported_at, (await o.closing(both))!.exported_at], [gave!.at, null], "補登時也帶入最後一次下載的時間");
     assert.ok((await o.closing(closed))!.closed_at.getTime() > Date.now() - 60_000);
     const stamped = async (when: string) => {
       for (const [name, x] of [["沒有紀錄的", off], ["本來有紀錄的", halted]] as const) assert.ok((await o.closing(x))!.disabled_at, `${when}：停用者${name}要有停用時間`);

@@ -8,6 +8,7 @@ import type { Page, Request } from "playwright";
 import type { Pages } from "../../scripts/pages-kit.ts";
 import { fixtures } from "../candidates-kit.ts";
 import { member, openJob } from "./candidates.ts";
+import { strict } from "../pages-strict.ts";
 
 const UNSENT = /剛才沒有送出/;
 const ready = (page: Page) => page.waitForFunction(() => Object.keys(document.querySelector("main form")!).some((k) => k.startsWith("__react")));
@@ -25,7 +26,7 @@ async function hold(page: Page, ours: (r: Request) => boolean) {
   return { held, open };
 }
 
-export default async function form(t: Pages) {
+async function form(t: Pages) {
   const f = fixtures(t.db), tag = randomUUID().slice(0, 8);
   const boss = await member(t, "lead@a.test"), tenant = boss.tenant_id;
   const job = await openJob(t, tenant, boss.account_id, `表單測試 ${tag}`);
@@ -139,3 +140,4 @@ export default async function form(t: Pages) {
   await hire.uncheck();
   assert.deepEqual(await join("c", async () => {}), ["", "", false], "沒再改過就清空");
 }
+export default strict(form);

@@ -20,6 +20,7 @@ import { openCompany } from "../../core/tenants.ts";
 import type { Pages } from "../../scripts/pages-kit.ts";
 import { QUOTES, reply, scoreKit, SKILLS, TALK, type Talk } from "../scores-kit.ts";
 import { openJob } from "./candidates.ts";
+import { strict } from "../pages-strict.ts";
 
 const LONG = "，並且說明當時的情況、負責的範圍、採取的做法與取捨，以及最後的結果";
 const NAME = "歐陽測試名字特別長的應徵者歐陽測試名字特別長的應徵者";
@@ -37,7 +38,7 @@ const until = async (what: string, ok: () => Promise<boolean>) => {
   assert.fail(what);
 };
 
-export default async function scores(t: Pages) {
+async function scores(t: Pages) {
   const site: Db = { tx: (run) => run(t.db), end: async () => {} };
   const k = scoreKit(() => site);
   const { tenant, ids } = await openCompany(site, "評分測試公司", [
@@ -279,3 +280,4 @@ export default async function scores(t: Pages) {
   assert.deepEqual(await top.getByRole("navigation", { name: "主選單" }).getByRole("link").allTextContents(), ["職缺", "應徵者", "評分", "成員", "告知頁"]);
   await t.look(top, "scores-menu-five");
 }
+export default strict(scores);

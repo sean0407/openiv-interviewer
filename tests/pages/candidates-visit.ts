@@ -12,6 +12,7 @@ import { chromium, devices, webkit, type Browser, type Page, type Request } from
 import type { Pages } from "../../scripts/pages-kit.ts";
 import { fixtures } from "../candidates-kit.ts";
 import { member, openJob } from "./candidates.ts";
+import { strict } from "../pages-strict.ts";
 
 const ITEMS = ["transcript", "ai_score", "keep"] as const;
 type Item = (typeof ITEMS)[number];
@@ -245,7 +246,7 @@ async function walk(t: Pages, browser: Browser, engine: "chrome" | "webkit") {
   }
 }
 
-export default async function visit(t: Pages) {
+async function visit(t: Pages) {
   await walk(t, t.browser, "chrome");
   // 不下載：本機沒有這一版的 WebKit 就略過，而且要說出來
   const safari = await webkit.launch().catch((e: Error) => {
@@ -259,3 +260,4 @@ export default async function visit(t: Pages) {
     await safari.close();
   }
 }
+export default strict(visit);

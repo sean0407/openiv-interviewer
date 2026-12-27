@@ -4,8 +4,9 @@ import type { Page } from "playwright";
 import type { Db } from "../../core/db.ts";
 import { openCompany } from "../../core/tenants.ts";
 import type { Pages } from "../../scripts/pages-kit.ts";
+import { strict } from "../pages-strict.ts";
 
-export default async function ask(t: Pages) {
+async function ask(t: Pages) {
   const site: Db = { tx: (run) => run(t.db), end: async () => {} };
   const { tenant } = await openCompany(site, "問 AI 測試公司", [{ email: "lead@ask.test", name: "問 AI 負責人", admin: true, hire: true }]);
   const other = await openCompany(site, "問 AI 別家", [{ email: "lead@other-ask.test", name: "別家負責人", admin: true, hire: true }]);
@@ -126,3 +127,4 @@ export default async function ask(t: Pages) {
   await post({});
   assert.equal((await seen()).asked, asked + 1, "資格都對才會走到");
 }
+export default strict(ask);

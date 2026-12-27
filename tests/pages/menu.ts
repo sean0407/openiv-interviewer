@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import type { Db } from "../../core/db.ts";
 import { openCompany } from "../../core/tenants.ts";
 import type { Pages } from "../../scripts/pages-kit.ts";
+import { strict } from "../pages-strict.ts";
 
-export default async function menu(t: Pages) {
+async function menu(t: Pages) {
   const site: Db = { tx: (run) => run(t.db), end: async () => {} };
   const { tenant, ids } = await openCompany(site, "選單測試公司", [{ email: "boss@menu.test", name: "選單管理員", admin: true }, { email: "lead@menu.test", name: "選單負責人", hire: true }]);
   const lead = await t.as("lead@menu.test");
@@ -23,3 +24,4 @@ export default async function menu(t: Pages) {
   assert.deepEqual(await items(), ["職缺", "應徵者", "成員", "告知頁"]);
   await t.look(boss, "menu-assigned");
 }
+export default strict(menu);

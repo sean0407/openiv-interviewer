@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { chromium } from "playwright";
 import { watch, type Pages } from "../../scripts/pages-kit.ts";
+import { strict } from "../pages-strict.ts";
 
-export default async function kit2(t: Pages) {
+async function kit2(t: Pages) {
   assert.deepEqual(JSON.parse(readFileSync(process.env.IV_FAKE_AI!, "utf8")), {}, "上一個檔案的替身回覆還在");
   assert.equal(t.browser.contexts().length, 0, "上一個檔案開的視窗還在");
 
@@ -25,3 +26,4 @@ export default async function kit2(t: Pages) {
     await browser.close();
   }
 }
+export default strict(kit2);
