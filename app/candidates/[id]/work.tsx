@@ -83,7 +83,7 @@ export function Work({ id, body: firstBody, follow_ups, mark: firstMark, person,
     f.set("ai", filled(rows).some((r) => r.ai) ? "1" : "0");
     return store("asks", f, storeFollowUps, (made) => {
       setRows((now) => now.map((r) => (sent.has(r.key) ? { ...r, ai: false } : r)));
-      setBefore(null);
+      setBefore((b) => (b === before ? null : b)); // 等的時候才填進來的草稿，還要換得回去
       // 履歷沒變，剛才看過的遮蔽結果仍然有效
       setShown((s) => (s?.mark === mark ? { ...s, mark: made } : s));
     });

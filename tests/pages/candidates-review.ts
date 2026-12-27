@@ -11,6 +11,27 @@ const RESUME = "2019-2023 星河超商（虛構）店長，帶領 8 人團隊，
 const GOOD = { ask: "盤點誤差是用什麼做法降下來的？", quote: "把盤點誤差從 3% 降到 0.5%" };
 const alert = (page: Page, has: RegExp) => page.getByRole("alert").filter({ hasText: has }).first().waitFor({ timeout: 8000 });
 const idle = (page: Page) => page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
+/** 按下送出後把請求停住，做完 during 再放行，等到存好。 */
+async function during(page: Page, send: () => Promise<void>, act: () => Promise<void>) {
+  let open = () => {}, caught = () => {};
+  const gate = new Promise<void>((ok) => { open = ok; }), held = new Promise<void>((ok) => { caught = ok; });
+  const url = /./;
+  await page.route(url, async (r) => {
+    if (r.request().method() !== "POST" || !r.request().headers()["next-action"]) return r.fallback();
+    caught();
+    await gate;
+    await r.continue();
+  });
+  try {
+    await send();
+    await held;
+    await act();
+  } finally {
+    open();
+  }
+  await idle(page);
+  await page.unroute(url);
+}
 
 export default async function review(t: Pages) {
   const f = fixtures(t.db), tag = randomUUID().slice(0, 8);
@@ -254,6 +275,115 @@ export default async function review(t: Pages) {
     assert.equal(await lead.getByRole("button", { name: /^產生/ }).isDisabled(), true);
     await lead.getByText(/已結案或停用，不能再產生連結/).waitFor({ timeout: 3000 });
     await t.look(lead, "candidates-review-closed");
+  });
+
+  // 送出後、存好前又打的字：存的是送出的那一份，新打的留著，接著存也不會被當成別人改過
+  const press = (page: Page, name: RegExp) => () => page.getByRole("button", { name }).click();
+  const said = (page: Page, has: RegExp) => page.getByRole("status").filter({ hasText: has }).first().waitFor({ timeout: 8000 });
+
+  await step("送出中又打的字：姓名與 Email", async () => {
+    const id = await make(), name = lead.getByLabel("姓名", { exact: true });
+    const now = async () => (await t.db("select name from iv.candidates where id = $1", [id]))[0]!.name;
+    await to(lead, id);
+    await lead.getByText("修改姓名或 Email").click();
+    await name.fill("林測試一");
+    await during(lead, press(lead, /^儲存姓名/), () => name.fill("林測試二"));
+    assert.equal(await now(), "林測試一");
+    assert.equal(await name.inputValue(), "林測試二");
+    await press(lead, /^儲存姓名/)();
+    await lead.waitForFunction(() => document.querySelector("h1")!.innerText.trim() === "林測試二");
+    assert.equal(await now(), "林測試二");
+  });
+
+  await step("送出中又打的字：回覆要求，第一次回覆與修改回覆都一樣", async () => {
+    const id = await make();
+    const one = (await f.add("requests", { tenant_id: tenant, candidate_id: id, kind: "correct", body: "請更正" })).id as string;
+    const now = async () => (await t.db("select result from iv.requests where id = $1", [one]))[0]!.result;
+    await to(lead, id);
+    const field = lead.getByLabel(/^處理結果/);
+    const twice = async (first: string, then: string) => {
+      await field.fill(`${first} `); // 存的時候會去掉尾端空白，也不能認成別人改過
+      await during(lead, press(lead, /^回覆應徵者/), () => field.fill(then));
+      await lead.locator("p", { hasText: `已回覆：${first}` }).waitFor({ timeout: 8000 });
+      assert.equal(await now(), first);
+      assert.equal(await field.isVisible(), true, "還沒送出的字要看得到");
+      assert.equal(await field.inputValue(), then);
+      assert.equal(await lead.getByText(/這一筆已經有人回覆/).count(), 0, "不是別人回覆的");
+    };
+    await twice("第一次回覆", "第一次回覆，再補一句");
+    await lead.getByText(/送出後又改的內容，還沒送出/).waitFor({ timeout: 3000 });
+    await t.look(lead, "candidates-review-more");
+    await press(lead, /^回覆應徵者/)();
+    await lead.locator("p", { hasText: "已回覆：第一次回覆，再補一句" }).waitFor({ timeout: 8000 });
+    await idle(lead);
+    assert.equal(await field.isVisible(), false, "都送出了就收起來");
+    await lead.getByText("修改回覆", { exact: true }).click();
+    await twice("改過的回覆", "改過的回覆，又補一句");
+  });
+
+  await step("送出中又打的字：應徵者提出要求；沒再打字就清空", async () => {
+    const id = await make(), { token } = await f.link(tenant, id, notice);
+    const page = await (await t.browser.newContext()).newPage();
+    const asked = async () => (await t.db("select body from iv.requests where candidate_id = $1 order by created_at", [id])).map((r) => r.body);
+    const kind = page.locator("select[name=kind]"), body = page.locator("textarea[name=body]");
+    await page.goto(`${t.base}/c/${token}`);
+    await kind.selectOption("correct");
+    await body.fill("年資寫錯了");
+    await during(page, press(page, /^提出要求/), () => body.fill("年資寫錯了，學歷也是"));
+    await said(page, /已提出/);
+    assert.deepEqual(await asked(), ["年資寫錯了"]);
+    assert.deepEqual([await kind.inputValue(), await body.inputValue()], ["correct", "年資寫錯了，學歷也是"]);
+    await press(page, /^提出要求/)();
+    await page.waitForFunction(() => !document.querySelector<HTMLTextAreaElement>("textarea[name=body]")!.value, null, { timeout: 8000 });
+    assert.equal(await kind.inputValue(), "");
+    assert.deepEqual(await asked(), ["年資寫錯了", "年資寫錯了，學歷也是"]);
+  });
+
+  await step("送出中又打的字：履歷、追問、告知頁、同意的勾選", async () => {
+    const id = await make(), { token } = await f.link(tenant, id, notice);
+    await to(lead, id);
+    const resume = lead.getByLabel("履歷內容"), first = lead.getByRole("textbox", { name: /^追問/ }).first();
+    await resume.fill(`${RESUME}\n新增一行`);
+    await during(lead, press(lead, /^儲存履歷/), () => resume.fill(`${RESUME}\n新增兩行`));
+    assert.equal(await resume.inputValue(), `${RESUME}\n新增兩行`);
+    await lead.getByText(/有修改還沒儲存/).waitFor({ timeout: 3000 });
+    await press(lead, /^儲存履歷/)();
+    await lead.getByText(/有修改還沒儲存/).waitFor({ state: "detached", timeout: 8000 });
+    await first.fill("第一版追問");
+    await during(lead, press(lead, /^儲存追問/), () => first.fill("第二版追問"));
+    assert.deepEqual([await first.inputValue(), await follow(id)], ["第二版追問", ["第一版追問"]]);
+
+    await admin.goto(`${t.base}/candidates/notice`);
+    const words = admin.getByLabel("告知內容");
+    await words.fill("送出的告知");
+    await during(admin, press(admin, /^發布/), () => words.fill("送出後又改的告知"));
+    await said(admin, /已發布/);
+    assert.equal(await words.inputValue(), "送出後又改的告知");
+    assert.equal((await t.db("select body from iv.notices where tenant_id = $1 order by version desc limit 1", [tenant]))[0]!.body, "送出的告知");
+
+    const page = await (await t.browser.newContext()).newPage();
+    await page.goto(`${t.base}/c/${token}`);
+    const pick = page.locator("input[name=transcript]");
+    await pick.check();
+    await during(page, press(page, /^送出/), () => pick.uncheck());
+    assert.equal(await pick.isChecked(), false);
+    await page.getByText("你改了選擇，還沒有送出").waitFor({ timeout: 3000 });
+  });
+
+  await step("存追問時 AI 草稿剛好填進來：還是換得回自己寫的", async () => {
+    const id = await make(), first = lead.getByRole("textbox", { name: /^追問/ }).first(), back = lead.getByRole("button", { name: "換回原本的內容" });
+    t.answer("resume", { follow_ups: [GOOD] });
+    await to(lead, id);
+    await first.fill("自己寫的追問");
+    await press(lead, /^請 ?AI/)();
+    await lead.getByRole("button", { name: /^確認/ }).waitFor();
+    await during(lead, press(lead, /^儲存追問/), async () => {
+      await press(lead, /^確認/)();
+      await back.waitFor({ timeout: 8000 });
+    });
+    assert.deepEqual(await follow(id), ["自己寫的追問"]);
+    await back.click({ timeout: 3000 });
+    assert.equal(await first.inputValue(), "自己寫的追問");
   });
 
   assert.deepEqual(failed, []);

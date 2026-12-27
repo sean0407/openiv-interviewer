@@ -5,9 +5,10 @@ import { act, type Result } from "../../core/act.ts";
 import * as c from "../../core/candidates.ts";
 import { messageOf } from "../../core/errors.ts";
 
+/** 沒有這個欄位或格式不對都是 undefined；少了欄位不能變成 null（那是「看到的是還沒回覆」）。 */
 const parse = (v: unknown): any => {
   try {
-    return JSON.parse(String(v));
+    return typeof v === "string" ? JSON.parse(v) : undefined;
   } catch {
     return undefined;
   }
@@ -45,10 +46,11 @@ export async function invite(f: FormData): Promise<Result<{ id: string; token: s
 }
 export const revoke = async (f: FormData): Promise<Result> => act("連結已作廢。", f, (q) => c.revokeInvite(q, f.get("invite")));
 export const withdraw = async (f: FormData): Promise<Result> => act("已登記撤回。", f, (q) => c.withdrawFor(q, f.get("candidate"), f.get("item")));
-export const reply = async (f: FormData): Promise<Result> =>
+/** data 是存好的回覆，等待時又改過字的畫面要拿它才能接著送。 */
+export const reply = async (f: FormData): Promise<Result<string>> =>
   act("已回覆，應徵者用原本的連結就看得到。", f, async (q, who) => {
     const seen = parse(f.get("seen"));
-    return seen === null || typeof seen === "string" ? c.handleRequest(q, who, f.get("request"), seen, f.get("result")) : { ok: false };
+    return seen === null || typeof seen === "string" ? { ok: true, data: await c.handleRequest(q, who, f.get("request"), seen, f.get("result")) } : { ok: false };
   });
 /** data 是發布後的版本號，畫面要拿它才能接著發布。 */
 export const publish = async (f: FormData): Promise<Result<number>> =>

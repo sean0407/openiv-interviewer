@@ -370,14 +370,15 @@ export async function withdrawFor(q: Query, id: unknown, item: unknown): Promise
   if (!ITEMS.includes(item as Item)) throw new UserError("bad_item");
   await q("select iv.withdraw_for($1, $2)", [uuid(id), item]);
 }
-/** 寫處理結果。seen 是畫面上看到的結果（還沒處理是 null），和現在不同就丟 changed，不蓋掉別人寫的。 */
-export async function handleRequest(q: Query, who: Staff, requestId: unknown, seen: string | null, result: unknown): Promise<void> {
+/** 寫處理結果。seen 是畫面上看到的結果（還沒處理是 null），和現在不同就丟 changed，不蓋掉別人寫的。回傳存好的樣子。 */
+export async function handleRequest(q: Query, who: Staff, requestId: unknown, seen: string | null, result: unknown): Promise<string> {
   const at = uuid(requestId), words = text(result, 4000, "empty_result");
-  if ((await q("update iv.requests set handled_by = $2, result = $3 where id = $1 and result is not distinct from $4 returning id", [at, who.me, words, seen === null ? null : clean(seen)]))[0]) return;
+  if ((await q("update iv.requests set handled_by = $2, result = $3 where id = $1 and result is not distinct from $4 returning id", [at, who.me, words, seen === null ? null : clean(seen)]))[0]) return words;
   const [now] = await q("select handled_by, result from iv.requests where id = $1", [at]);
   if (!now) throw new UserError("not_found");
   // 回覆沒收到又重送同一份，不算錯
   if (now.handled_by !== who.me || now.result !== words) throw new UserError("changed");
+  return words;
 }
 
 // ---- 應徵者自己（不登入，q 的身分是空的） ----

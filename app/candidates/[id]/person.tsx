@@ -17,7 +17,9 @@ export function EditPerson({ id, now }: { id: string; now: Person }) {
     f.set("seen_name", seen.name);
     f.set("seen_email", seen.email);
     const r = await rename(f);
-    if (r.data) setDraft(null);
+    // 等的時候又改過，就留著，改成接在剛存好的那一份後面
+    const { data } = r;
+    if (data) setDraft((d) => (d && (d.name !== name || d.email !== email) ? { ...d, seen: data } : null));
     return r;
   };
   return (

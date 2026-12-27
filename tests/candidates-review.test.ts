@@ -1,10 +1,15 @@
 // 獨立審查後補的檢查：等 AI 時結案、確認過的遮蔽結果、告知頁的舊分頁、修改姓名與 Email。
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { fakeAi, type Call } from "../core/ai.ts";
+import { AiOff, fakeAi, type Call } from "../core/ai.ts";
 import * as c from "../core/candidates.ts";
 import { as, localDb, type Db, type Query, type Who } from "../core/db.ts";
-import { codeOf } from "../core/errors.ts";
+import { codeOf, messageOf } from "../core/errors.ts";
+import { seal } from "../core/token.ts";
 import { fixtures, shop } from "./candidates-kit.ts";
 
 let on: Db;
@@ -46,6 +51,103 @@ describe("等 AI 的時候結案", () => {
       await assert.rejects(c.suggestFollowUps({ who: s.lead, ai, on }, s.id, mark, seen), refused("candidate_closed"));
     });
   }
+});
+
+describe("等 AI 的時候公司停權，或發了新版告知的連結", () => {
+  const cases: [string, (s: Ready) => Promise<unknown>, (e: unknown) => boolean][] = [
+    ["公司停權", (s) => sys("update iv.tenants set status = 'suspended' where id = $1", [s.tenant]), refused("forbidden", "not_found")],
+    ["發了新版告知的連結", async (s) => f.link(s.tenant, s.id, await f.notice(s.tenant, "第二版")), (e) => e instanceof AiOff && e.why === "no_consent"]
+  ];
+  for (const [name, happen, why] of cases) {
+    test(`${name}：第一次沒成功，不再送第二次`, { timeout: 10_000 }, async () => {
+      const s = await ready(), calls: Call[] = [], { mark, seen } = await preview(s);
+      const ai = fakeAi(async (call) => { calls.push(call); await happen(s); return "壞掉"; }, { db: on });
+      await assert.rejects(c.suggestFollowUps({ who: s.lead, ai, on }, s.id, mark, seen), why);
+      assert.equal(calls.length, 1);
+    });
+    test(`${name}：回來的結果也不給`, { timeout: 10_000 }, async () => {
+      const s = await ready(), { mark, seen } = await preview(s);
+      const ai = fakeAi(async () => { await happen(s); return { follow_ups: [GOOD] }; }, { db: on });
+      await assert.rejects(c.suggestFollowUps({ who: s.lead, ai, on }, s.id, mark, seen), why);
+    });
+  }
+});
+
+describe("網站送來的資料少了 told 或 seen：擋下來，不會略過檢查", () => {
+  // next 的部分換成假的，動作、登入與資料庫都是真的
+  const fake = globalThis as unknown as { reviewCookie: string; ivDb?: Promise<Db> };
+  const stubs: Record<string, string> = {
+    "next/cache": "export const revalidatePath = () => {};",
+    "next/headers": "export const cookies = async () => ({ get: () => ({ value: globalThis.reviewCookie }) }); export const headers = async () => new Headers();",
+    "next/navigation": "export const redirect = (to) => { throw new Error('redirect ' + to); };"
+  };
+  const dir = mkdtempSync(join(tmpdir(), "iv-review-")), was = { ...process.env };
+  let staff: typeof import("../app/candidates/actions.ts"), visitor: typeof import("../app/c/[token]/actions.ts"), route: typeof import("../app/candidates/suggest/route.ts");
+  before(async () => {
+    registerHooks({ resolve: (name, context, next) => (stubs[name] ? { url: `data:text/javascript,${encodeURIComponent(stubs[name])}`, shortCircuit: true } : next(name, context)) });
+    const script = join(dir, "ai.json");
+    writeFileSync(script, JSON.stringify({ resume: { follow_ups: [GOOD] } }));
+    Object.assign(process.env, { AUTH_SECRET: "k".repeat(32), ANTHROPIC_API_KEY: "", IV_FAKE_AI: script }); // 不會打到真的 AI
+    fake.ivDb = Promise.resolve(on);
+    [staff, visitor, route] = await Promise.all([import("../app/candidates/actions.ts"), import("../app/c/[token]/actions.ts"), import("../app/candidates/suggest/route.ts")]);
+  });
+  after(() => { process.env = was; rmSync(dir, { recursive: true }); });
+  const form = (who: { me: string; tenant: string }, fields: Record<string, string>) => {
+    fake.reviewCookie = seal({ me: who.me, tenant: who.tenant, exp: Date.now() + 60_000 }, process.env.AUTH_SECRET!);
+    const f = new FormData();
+    for (const [k, v] of Object.entries({ tenant: who.tenant, ...fields })) f.set(k, v);
+    return f;
+  };
+  const CHANGED = messageOf("changed");
+
+  test("產生連結：少了 told，不會讓同意悄悄失效", async () => {
+    const s = await ready(), links = async () => (await sys("select 1 from iv.invites where candidate_id = $1", [s.id])).length;
+    await f.notice(s.tenant, "第二版");
+    for (const more of [{}, { told: "" }, { told: "[]" }, { told: "壞掉" }] as Record<string, string>[]) assert.match((await staff.invite(form(s.lead, { candidate: s.id, ...more }))).error!, /還沒有產生連結/);
+    assert.equal(await links(), 1);
+    assert.ok((await staff.invite(form(s.lead, { candidate: s.id, told: '["ai_score"]' }))).data);
+    assert.equal(await links(), 2);
+  });
+  test("請 AI 整理：少了 seen，不會送出沒看過的內容", async () => {
+    const s = await ready(), { mark, seen } = await preview(s);
+    const ask = async (more: object) => {
+      form(s.lead, {});
+      const r = await route.POST(new Request("https://site.test/candidates/suggest", {
+        method: "POST", headers: { host: "site.test", origin: "https://site.test" }, body: JSON.stringify({ tenant: s.tenant, input: { candidate: s.id, mark, ...more } })
+      }));
+      return (await r.json()) as { error?: string; data?: c.Draft };
+    };
+    for (const more of [{}, { seen: null }, { seen: "" }]) assert.deepEqual(await ask(more), { error: CHANGED });
+    assert.deepEqual((await ask({ seen })).data?.follow_ups, [GOOD]);
+  });
+  test("發布告知、改姓名、回覆要求：少了 seen 都不寫入", async () => {
+    const s = await ready();
+    const notice = { body: "第二版", days: "7", contact: "hr@example.com" };
+    assert.equal((await staff.publish(form(s.admin, notice))).error, CHANGED);
+    assert.equal((await staff.publish(form(s.admin, { ...notice, seen: "1" }))).data, 2);
+
+    const next = { candidate: s.id, name: "王小明", email: "wang@example.com" };
+    assert.equal((await staff.rename(form(s.lead, next))).error, CHANGED);
+    assert.deepEqual((await staff.rename(form(s.lead, { ...next, seen_name: "林測試", seen_email: "lin.test@example.com" }))).data, { name: "王小明", email: "wang@example.com" });
+
+    const one = (await f.add("requests", { tenant_id: s.tenant, candidate_id: s.id, kind: "correct", body: "請更正" })).id as string;
+    const result = async () => (await sys("select result from iv.requests where id = $1", [one]))[0]!.result;
+    assert.ok((await staff.reply(form(s.lead, { request: one, result: "處理好了" }))).error);
+    assert.equal(await result(), null);
+    assert.equal((await staff.reply(form(s.lead, { request: one, result: " 處理好了 ", seen: "null" }))).data, "處理好了");
+    assert.ok((await staff.reply(form(s.lead, { request: one, result: "蓋掉", seen: "null" }))).error);
+    assert.equal(await result(), "處理好了");
+  });
+  test("應徵者選擇：少了 seen，不會蓋掉之後的撤回", async () => {
+    const s = await ready();
+    await f.consent(s.tenant, s.id, s.notice, "ai_score", false);
+    const last = async () => (await sys("select id, granted from iv.consents where candidate_id = $1 and item = 'ai_score' order by seq desc limit 1", [s.id]))[0]!;
+    const { id } = await last();
+    assert.match((await visitor.choose(form(s.lead, { token: s.token, ai_score: "on" }))).error!, /你的選擇剛剛有更新/);
+    assert.equal((await last()).granted, false);
+    assert.ok((await visitor.choose(form(s.lead, { token: s.token, ai_score: "on", seen_ai_score: id }))).ok);
+    assert.equal((await last()).granted, true);
+  });
 });
 
 test("看過之後姓名改了，遮蔽結果不同：不送出，請人重看", { timeout: 10_000 }, async () => {
