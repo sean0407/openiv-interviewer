@@ -5,7 +5,8 @@
 //   script({ purpose, system, material, signal }) → 模型的回覆（可回 Promise 或丟錯）；每打一次模型呼叫一次
 //   cost：替身每打一次模型記的百萬分之一美元（預設可為 0）。claudeAi 的工廠用假的傳輸層接 script，並讓每次花費等於 cost
 //   Schema<T> ＝ { parse(value: unknown): T }（不合格就丟錯）
-//   db 只能用網站的身分 iv_app（正式環境沒有別的帳號）；上限是 iv.tenants.ai_limit_micro_usd，用量記在 iv.ai_usage
+//   db 只能用網站的身分 iv_app（正式環境沒有別的帳號）；上限是 iv.tenants.ai_limit_micro_usd（以台灣月份計），用量只經 iv.add_ai_usage 記到 iv.ai_usage
+//   ask 另收 consent?: boolean；purpose 是 follow_up 或 score 時沒有明確傳 true 就丟 AiOff('no_consent')，不打模型、不記用量
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { AiOff, fakeAi, type Ai, type Material, type Purpose } from "../core/ai.ts";
@@ -31,7 +32,8 @@ function aiContract(name: string, make: Make) {
     before(async () => {
       on = await localDb();
       // 和正式環境一樣：每個交易一開始就只是 iv_app
-      app = { tx: (run) => on.tx(async (q) => { await q("set local role iv_app"); return run(q); }), end: async () => {} };
+      // 連線時區故意和台北差 19 小時：月份與日期要照台灣算
+      app = { tx: (run) => on.tx(async (q) => { await q("set local role iv_app"); await q("set local timezone = 'Pacific/Pago_Pago'"); return run(q); }), end: async () => {} };
     });
     after(() => on?.end());
 
@@ -47,8 +49,11 @@ function aiContract(name: string, make: Make) {
       const seen: Req[] = [];
       return { seen, script: (r: Req) => { seen.push(r); return reply(r); } };
     };
-    const ask = (ai: Ai, who: Who, more: { signal?: AbortSignal; material?: Material[]; purpose?: Purpose } = {}) =>
-      ai.ask({ who, purpose: "score", system: "依標準評分。", material: [{ label: "逐字稿", text: "我帶過八個人" }], schema, ...more });
+    const ask = (ai: Ai, who: Who, more: { signal?: AbortSignal; material?: Material[]; purpose?: Purpose; consent?: boolean } = {}) =>
+      ai.ask({ who, purpose: "score", consent: true, system: "依標準評分。", material: [{ label: "逐字稿", text: "我帶過八個人" }], schema, ...more });
+    /** 直接放一筆用量；day 是相對台灣本月第一天的 SQL */
+    const usage = (tenant: string, micro: number, day = "") =>
+      on.tx((q) => q(`insert into iv.ai_usage (tenant_id, day, purpose, micro_usd) values ($1, (date_trunc('month', now() at time zone 'Asia/Taipei')${day})::date, 'resume', $2)`, [tenant, micro]));
     const off = (why: string) => (e: unknown) => e instanceof AiOff && e.why === why;
 
     test("合格的回覆回傳 schema 驗過的值，並記用量（公司、日期、用途）", async () => {
@@ -56,8 +61,8 @@ function aiContract(name: string, make: Make) {
       const s = calls(() => ({ score: 3, extra: "丟掉" }));
       assert.deepEqual(await ask(make(s.script, { db: app, cost: 7 }), c.who), { score: 3 });
       assert.equal(s.seen.length, 1);
-      const rows = await on.tx((q) => q("select day, purpose, micro_usd::int as m from iv.ai_usage where tenant_id = $1", [c.tenant]));
-      assert.deepEqual(rows.map((r) => [!!r.day, r.purpose, r.m]), [[true, "score", 7]]);
+      const rows = await on.tx((q) => q("select day = (now() at time zone 'Asia/Taipei')::date as today, purpose, micro_usd::int as m from iv.ai_usage where tenant_id = $1", [c.tenant]));
+      assert.deepEqual(rows.map((r) => [r.today, r.purpose, r.m]), [[true, "score", 7]]);
     });
 
     test("格式不對重試一次：第二次合格就回傳，兩次都算錢", async () => {
@@ -80,10 +85,43 @@ function aiContract(name: string, make: Make) {
 
     test("超過上限丟 AiOff('limit')，而且不打模型", async () => {
       const c = await company(100);
-      await on.tx((q) => q("insert into iv.ai_usage (tenant_id, day, purpose, micro_usd) values ($1, current_date, 'resume', 101)", [c.tenant]));
+      await usage(c.tenant, 101);
       const s = calls(() => ({ score: 1 }));
       await assert.rejects(ask(make(s.script, { db: app }), c.who), off("limit"));
       assert.equal(s.seen.length, 0);
+    });
+
+    test("上限以台灣月份算：上個月的不算，本月第一天起的都算", async () => {
+      const c = await company(100), d = await company(100);
+      const s = calls(() => ({ score: 1 }));
+      const ai = make(s.script, { db: app });
+      await usage(c.tenant, 1000, " - interval '1 day'");
+      assert.deepEqual(await ask(ai, c.who), { score: 1 });
+      await usage(d.tenant, 100);
+      await assert.rejects(ask(ai, d.who), off("limit"));
+    });
+
+    test("沒設定的公司預設每月 20 美元", async () => {
+      const c = await company();
+      const s = calls(() => ({ score: 1 }));
+      const ai = make(s.script, { db: app });
+      await usage(c.tenant, 19_999_999);
+      assert.deepEqual(await ask(ai, c.who), { score: 1 });
+      await usage(c.tenant, 1);
+      await assert.rejects(ask(ai, c.who), off("limit"));
+    });
+
+    test("follow_up、score 沒有明確傳 consent: true 就丟 no_consent，不打模型也不記用量", async () => {
+      const c = await company();
+      const s = calls(() => ({ score: 1 }));
+      const ai = make(s.script, { db: app, cost: 9 });
+      for (const purpose of ["follow_up", "score"] as const)
+        for (const consent of [undefined, false, "true" as unknown as boolean, 1 as unknown as boolean])
+          await assert.rejects(ask(ai, c.who, { purpose, consent }), off("no_consent"), `${purpose} ${String(consent)}`);
+      assert.equal(s.seen.length, 0);
+      assert.equal(await spent(c.tenant), 0);
+      for (const purpose of ["standard", "resume"] as const) assert.deepEqual(await ask(ai, c.who, { purpose, consent: undefined }), { score: 1 });
+      for (const purpose of ["follow_up", "score"] as const) assert.deepEqual(await ask(ai, c.who, { purpose }), { score: 1 });
     });
 
     test("用到滿就停；上限是整家公司的、不分用途，也不影響別家", async () => {

@@ -17,10 +17,14 @@
 //   scores      interview_id, account_id, skill_id, score, reason, submitted_at
 //   ai_scores   interview_id, skill_id, standard_id, score, reason, line_ids uuid[]（指 lines.id）, model
 //   decisions   candidate_id, decided_by, decision('hire'|'again'|'no'), reason
-//   closings    candidate_id（一人一筆）, closed_at, reminded_at, keep_at, exported_at, deleted_at
+//   closings    job_id, candidate_id（一人一筆；刪除應徵者後為 null）, closed_at, reminded_at, keep_at, exported_at, deleted_at
 //   quota_ledger kind('trial'|'purchase'|'refund'|'use'), amount, interview_id（唯一，可 null）
-//   ai_usage    day, purpose, micro_usd
-//   tenants     新增 ai_limit_micro_usd bigint not null，預設大於 0
+//   devices     account_id, token_hash(sha256 的 hex), created_at, expires_at（預設 30 天後）, revoked_at
+//   ai_usage    day（台灣日期）, purpose, micro_usd
+//   tenants     新增 ai_limit_micro_usd bigint not null，預設 20000000（20 美元）
+// 其他函式：iv.start_interview(id, mode)（失敗時訊息就是 no_consent / no_interviews_left）、iv.add_ai_usage(purpose, micros)、
+//   iv.device(token) → account_id, tenant_id（不登入呼叫；無效回 0 列）
+// 網站身分的逐欄權限以 tests/isolation.test.ts 的清單為準。
 // 應徵者連結（不登入，只能呼叫這些函式；傳「原始 token」，資料庫自己做 sha256）：
 //   iv.invite_view(token) → candidate_name, candidate_email, notice_version, notice_body, backup_days（無效回 0 列）
 //   iv.invite_consent(token, item, granted)、iv.invite_consents(token) → item, granted（目前狀態）
@@ -34,7 +38,7 @@ import { openCompany } from "../core/tenants.ts";
 
 let on: Db;
 const OLD = ["accounts", "tenants", "memberships", "jobs", "job_members", "audit"];
-const NEW = ["standards", "skills", "candidates", "resumes", "notices", "invites", "consents", "requests", "interviews", "assignments", "lines", "scores", "ai_scores", "decisions", "closings", "quota_ledger", "ai_usage"];
+const NEW = ["standards", "skills", "candidates", "resumes", "notices", "invites", "consents", "requests", "interviews", "assignments", "lines", "scores", "ai_scores", "decisions", "closings", "quota_ledger", "devices", "ai_usage"];
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const sys = (sql: string, params?: unknown[]): Promise<Row[]> => on.tx((q) => q(sql, params));
@@ -145,8 +149,10 @@ async function world(tag: string) {
   const request = (await add("requests", { ...t, candidate_id: c1, kind: "review", body: "請人工覆核" })).id as string;
   for (const n of ["iv1", "peer", "half", "fresh", "gone"] as const) await add("assignments", { ...t, candidate_id: c1, account_id: me[n] });
 
-  const interview = async (status: string) => (await add("interviews", { ...t, candidate_id: c1, standard_id: std.id, mode: "room", status })).id as string;
-  const i1 = await interview("ended"), i2 = await interview("live"), i3 = await interview("planned");
+  await sys("insert into iv.quota_ledger (tenant_id, kind, amount) values ($1, 'trial', 5)", [tenant]);
+  const interview = async (status: string) =>
+    (await add("interviews", { ...t, candidate_id: c1, standard_id: std.id, mode: "room", status, started_at: status === "planned" ? null : new Date() })).id as string;
+  const i1 = await interview("ended"), i2 = await interview("live"), i3 = await interview("planned"), i4 = await interview("ended");
   const line = async (interview_id: string, speaker: string, text: string) =>
     (await add("lines", { ...t, interview_id, client_id: randomUUID(), speaker, text, start_ms: 0, end_ms: 900 })).id as string;
   const said = await line(i1, "candidate", "我帶過八個人");
@@ -164,15 +170,20 @@ async function world(tag: string) {
   for (const [k, skill_id] of std.skills.entries())
     ai.push((await add("ai_scores", { ...t, interview_id: i1, skill_id, standard_id: std.id, score: k ? null : 4, reason: "依原話", line_ids: k ? [] : [said], model: "fake" })).id);
 
+  // i4：iv1 全部交完、half 只交一項，還沒有 AI 分數
+  const said4 = await line(i4, "candidate", "第四場的回答");
+  for (const [n, k] of [["iv1", 0], ["iv1", 1], ["iv1", 2], ["iv1", 3], ["half", 0]] as const)
+    await add("scores", { ...t, interview_id: i4, account_id: me[n], skill_id: std.skills[k], score: 3, reason: "有實例", submitted_at: new Date() });
+  const device = (await add("devices", { ...t, account_id: me.lead, token_hash: sha(`${tag}-device-lead`) })).id as string;
+
   // gone、gonelead 在指派之後才停用
   await sys("update iv.memberships set active = false where tenant_id = $1 and account_id = any($2)", [tenant, [me.gone, me.gonelead]]);
   const decision = (await add("decisions", { ...t, candidate_id: c1, decided_by: me.lead, decision: "again", reason: "想再確認排班經驗" }, who("lead"))).id as string;
-  await add("closings", { ...t, candidate_id: c1 });
-  await sys("insert into iv.quota_ledger (tenant_id, kind, amount) values ($1, 'trial', 5)", [tenant]);
+  await add("closings", { ...t, job_id: job, candidate_id: c1 });
   await sys("insert into iv.quota_ledger (tenant_id, kind, amount, interview_id) values ($1, 'use', -1, $2) on conflict (interview_id) do nothing", [tenant, i1]);
   await add("ai_usage", { ...t, day: "2020-01-01", purpose: "resume", micro_usd: 10 });
 
-  return { tag, tenant, me, who, job, job2, std, draft, other, c1, c2, c4, notice, draftNotice, token, invite, request, i1, i2, i3, said, asked, unknown, said2, scoreOf, halfDraft, ai, decision };
+  return { tag, tenant, me, who, job, job2, std, draft, other, c1, c2, c4, notice, draftNotice, token, invite, request, i1, i2, i3, i4, said, asked, unknown, said2, said4, scoreOf, halfDraft, ai, decision, device };
 }
 type World = Awaited<ReturnType<typeof world>>;
 let A: World, B: World;
@@ -219,7 +230,7 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
     write: [
       { name: "新增版本", sql: () => ins("standards", mine({ job_id: A.job, version: 3 })), allow: LEAD },
       { name: "草稿定案", sql: up("standards", "status = 'final'", () => A.draft.id), allow: LEAD },
-      { name: "刪草稿", sql: del("standards", () => A.draft.id), allow: [], open: LEAD }
+      { name: "刪草稿", sql: del("standards", () => A.draft.id), allow: [] }
     ]
   },
   skills: {
@@ -243,7 +254,7 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
     write: [
       { name: "新增", sql: () => ins("resumes", mine({ candidate_id: A.c4, body: "履歷", follow_ups: [] })), allow: LEAD },
       { name: "改", sql: on1("resumes", "update iv.resumes set body = '改過' where candidate_id = $1", () => [A.c1]), allow: LEAD },
-      { name: "刪", sql: on1("resumes", "delete from iv.resumes where candidate_id = $1", () => [A.c1]), allow: [], open: LEAD }
+      { name: "刪", sql: on1("resumes", "delete from iv.resumes where candidate_id = $1", () => [A.c1]), allow: [] }
     ]
   },
   notices: {
@@ -251,7 +262,7 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
     write: [
       { name: "新增版本", sql: () => ins("notices", mine({ version: 3, body: "新版", backup_days: 7 })), allow: ["admin"] },
       { name: "發布", sql: up("notices", "published_at = now()", () => A.draftNotice), allow: ["admin"] },
-      { name: "刪草稿", sql: del("notices", () => A.draftNotice), allow: [], open: ["admin"] }
+      { name: "刪草稿", sql: del("notices", () => A.draftNotice), allow: [] }
     ]
   },
   invites: {
@@ -283,7 +294,13 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
     read: [{ sql: by("interviews", () => A.i1), allow: SEE }],
     write: [
       { name: "排面試", sql: () => ins("interviews", mine({ candidate_id: A.c1, standard_id: A.std.id, mode: "call" })), allow: LEAD },
-      { name: "開始", sql: up("interviews", "status = 'live', started_at = now()", () => A.i3), allow: SEE },
+      { name: "開始（start_interview）", sql: on1("interviews", "select iv.start_interview($1, 'room')", () => [A.i3]), allow: SEE },
+      { name: "直接改成進行中（繞過檢查）", sql: up("interviews", "status = 'live'", () => A.i3), allow: [] },
+      { name: "直接新增進行中的", sql: () => ins("interviews", mine({ candidate_id: A.c1, standard_id: A.std.id, mode: "room", status: "live" })), allow: [] },
+      { name: "直接改方式", sql: up("interviews", "mode = 'manual'", () => A.i3), allow: [] },
+      { name: "直接改開始時間", sql: up("interviews", "started_at = now() + interval '1 hour'", () => A.i2), allow: [] },
+      { name: "已結束的改回進行中", sql: up("interviews", "status = 'live'", () => A.i1), allow: [] },
+      { name: "結束", sql: up("interviews", "status = 'ended', ended_at = now()", () => A.i2), allow: SEE },
       { name: "刪", sql: del("interviews", () => A.i3), allow: [] }
     ]
   },
@@ -292,7 +309,7 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
     write: [
       { name: "指派", sql: () => ins("assignments", mine({ candidate_id: A.c1, account_id: A.me.idle })), allow: LEAD },
       { name: "取消指派", sql: on1("assignments", "delete from iv.assignments where candidate_id = $1 and account_id = $2", () => [A.c1, A.me.iv1]), allow: LEAD },
-      { name: "換人", sql: on1("assignments", "update iv.assignments set account_id = $3 where candidate_id = $1 and account_id = $2", () => [A.c1, A.me.iv1, A.me.idle]), allow: [], open: LEAD }
+      { name: "換人", sql: on1("assignments", "update iv.assignments set account_id = $3 where candidate_id = $1 and account_id = $2", () => [A.c1, A.me.iv1, A.me.idle]), allow: [] }
     ]
   },
   lines: {
@@ -308,7 +325,8 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
     read: [
       // peer 交出的分數：負責人與自己全部交完的人才看得到
       { name: "別人交出的", sql: by("scores", () => A.scoreOf.peer0!), allow: ["lead", "iv1", "peer"] },
-      { name: "別人的草稿", sql: by("scores", () => A.halfDraft), allow: ["half"] }
+      // 沒被指派的招募負責人看得到自己職缺的全部，包含草稿
+      { name: "別人的草稿", sql: by("scores", () => A.halfDraft), allow: ["half", "lead"] }
     ],
     write: [
       { name: "打自己的分", sql: (me) => ins("scores", mine({ interview_id: A.i2, account_id: me, skill_id: A.std.skills[0], score: 4, reason: "理由" })), allow: TEAM },
@@ -316,16 +334,17 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
       { name: "交出", sql: up("scores", "submitted_at = now()", () => A.halfDraft), allow: ["half"] },
       { name: "改交出的分數", sql: up("scores", "score = 1", () => A.scoreOf.iv10!), allow: [] },
       { name: "刪交出的分數", sql: del("scores", () => A.scoreOf.iv10!), allow: [] },
-      { name: "刪草稿", sql: del("scores", () => A.halfDraft), allow: [], open: ["half"] }
+      { name: "刪草稿", sql: del("scores", () => A.halfDraft), allow: [] }
     ]
   },
   ai_scores: {
     read: [{ sql: by("ai_scores", () => A.ai[0]!), allow: ["lead", "iv1", "peer"] }],
     write: [
-      // 網站只有 iv_app，AI 分數由負責人的身分寫入；交完分的面試官能不能觸發寫入，約定沒寫
-      { name: "寫 AI 分數", sql: () => ins("ai_scores", mine({ interview_id: A.i2, skill_id: A.std.skills[0], standard_id: A.std.id, score: 3, reason: "依原話", line_ids: [A.said2], model: "fake" })), allow: LEAD, open: ["iv1", "peer"] },
-      { name: "改", sql: up("ai_scores", "score = 5", () => A.ai[0]!), allow: [], open: LEAD },
-      { name: "刪", sql: del("ai_scores", () => A.ai[0]!), allow: [], open: LEAD }
+      // 由招募負責人、或這一場已交分的面試官觸發。i2 沒有面試官交完分；i4 只有 iv1 交完
+      { name: "寫 AI 分數（沒人交完的場）", sql: () => ins("ai_scores", mine({ interview_id: A.i2, skill_id: A.std.skills[0], standard_id: A.std.id, score: 3, reason: "依原話", line_ids: [A.said2], model: "fake" })), allow: LEAD },
+      { name: "寫 AI 分數（iv1 交完的場）", sql: () => ins("ai_scores", mine({ interview_id: A.i4, skill_id: A.std.skills[0], standard_id: A.std.id, score: 3, reason: "依原話", line_ids: [A.said4], model: "fake" })), allow: ["lead", "iv1"] },
+      { name: "改", sql: up("ai_scores", "score = 5", () => A.ai[0]!), allow: [] },
+      { name: "刪", sql: del("ai_scores", () => A.ai[0]!), allow: [] }
     ]
   },
   decisions: {
@@ -340,7 +359,8 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
   closings: {
     read: [{ sql: of("closings", "candidate_id", () => A.c1), allow: LEAD }],
     write: [
-      { name: "結案", sql: () => ins("closings", mine({ candidate_id: A.c4 })), allow: LEAD },
+      { name: "結案", sql: () => ins("closings", mine({ job_id: A.job, candidate_id: A.c4 })), allow: LEAD },
+      { name: "自己清掉應徵者", sql: on1("closings", "update iv.closings set candidate_id = null where candidate_id = $1", () => [A.c1]), allow: [] },
       { name: "記匯出", sql: on1("closings", "update iv.closings set exported_at = now() where candidate_id = $1", () => [A.c1]), allow: LEAD },
       { name: "刪", sql: on1("closings", "delete from iv.closings where candidate_id = $1", () => [A.c1]), allow: [] }
     ]
@@ -348,15 +368,28 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
   quota_ledger: {
     read: [{ sql: of("quota_ledger", "tenant_id", () => A.tenant), allow: ["admin"] }],
     write: [
-      ...["trial", "purchase", "refund"].map((kind): Write => ({ name: `自己加 ${kind}`, sql: () => ins("quota_ledger", mine({ kind, amount: 100 })), allow: [] })),
+      ...["trial", "purchase", "refund", "use"].map((kind): Write => ({ name: `自己加 ${kind}`, sql: () => ins("quota_ledger", mine({ kind, amount: 100 })), allow: [] })),
       { name: "改", sql: on1("quota_ledger", "update iv.quota_ledger set amount = 100 where tenant_id = $1", () => [A.tenant]), allow: [] },
       { name: "刪", sql: on1("quota_ledger", "delete from iv.quota_ledger where tenant_id = $1", () => [A.tenant]), allow: [] }
+    ]
+  },
+  devices: {
+    read: [{ name: "負責人的裝置", sql: by("devices", () => A.device), allow: LEAD }],
+    write: [
+      { name: "建自己的", sql: (me) => ins("devices", mine({ account_id: me, token_hash: sha(randomUUID()) })), allow: ["lead", "lead2", "iv1", "peer", "half", "fresh", "idle", "admin", "both"] },
+      { name: "替負責人建", sql: () => ins("devices", mine({ account_id: A.me.lead, token_hash: sha(randomUUID()) })), allow: LEAD },
+      { name: "作廢負責人的", sql: up("devices", "revoked_at = now()", () => A.device), allow: LEAD },
+      { name: "延長期限", sql: up("devices", "expires_at = now() + interval '90 days'", () => A.device), allow: [] },
+      { name: "刪", sql: del("devices", () => A.device), allow: [] }
     ]
   },
   ai_usage: {
     read: [{ sql: of("ai_usage", "tenant_id", () => A.tenant), allow: ["admin"] }],
     write: [
-      { name: "記負數抵掉用量", sql: () => ins("ai_usage", mine({ day: "2020-01-02", purpose: "score", micro_usd: -100 })), allow: [] },
+      { name: "直接記用量（要走 add_ai_usage）", sql: () => ins("ai_usage", mine({ day: "2020-01-02", purpose: "score", micro_usd: 100 })), allow: [] },
+      // 寫到呼叫者自己目前這家公司
+      { name: "經 add_ai_usage 記用量", sql: on1("ai_usage", "select iv.add_ai_usage('score', 100)", () => []), allow: ["lead", "lead2", "iv1", "peer", "half", "fresh", "idle", "admin", "both", "bothB", "Badmin", "Blead", "Biv1"] },
+      { name: "經 add_ai_usage 記負數抵掉用量", sql: on1("ai_usage", "select iv.add_ai_usage('score', -100)", () => []), allow: [] },
       { name: "改", sql: on1("ai_usage", "update iv.ai_usage set micro_usd = 0 where tenant_id = $1", () => [A.tenant]), allow: [] },
       { name: "刪", sql: on1("ai_usage", "delete from iv.ai_usage where tenant_id = $1", () => [A.tenant]), allow: [] }
     ]
@@ -524,7 +557,216 @@ describe("交分前看不到別人與 AI 的分數，也推測不出有沒有", 
     assert.ok(await reads(A.who("peer"), "select 1 from iv.scores where interview_id = $1 and account_id = $2", [A.i1, A.me.iv1]));
     assert.ok(await reads(A.who("peer"), "select 1 from iv.ai_scores where interview_id = $1", [A.i1]));
     assert.equal(await reads(A.who("peer"), "select 1 from iv.scores where id = $1", [A.halfDraft]), false);
-    assert.equal(await reads(A.who("lead"), "select 1 from iv.scores where id = $1", [A.halfDraft]), false, "負責人也看不到草稿");
+    assert.ok(await reads(A.who("lead"), "select 1 from iv.scores where id = $1", [A.halfDraft]), "沒被指派的負責人看得到全部");
+  });
+
+  test("交分看「這一場」：別場還沒交，不影響已經交完的那一場", async () => {
+    // peer 交完 i1，i4 一項都沒打
+    assert.ok(await reads(A.who("peer"), "select 1 from iv.scores where interview_id = $1 and account_id = $2", [A.i1, A.me.iv1]));
+    assert.equal(await reads(A.who("peer"), "select 1 from iv.scores where interview_id = $1", [A.i4]), false);
+  });
+});
+
+// 一家只有一位負責人、一位面試官、指定場數的新公司
+let shops = 0;
+async function shop(credits: number) {
+  const s = `shop${++shops}`;
+  const { tenant, ids } = await openCompany(on, s, [{ email: `admin@${s}.test`, name: "管理員", admin: true }, { email: `lead@${s}.test`, name: "負責人", hire: true }, { email: `iv@${s}.test`, name: "面試官" }]);
+  const lead: Who = { me: ids[1]!, tenant }, iv: Who = { me: ids[2]!, tenant };
+  const t = { tenant_id: tenant };
+  const job = await as(lead, (q) => h.addJob(q, { me: ids[1]!, tenant }, "職缺", ""), on);
+  const standard = (await add("standards", { ...t, job_id: job, version: 1 })).id as string;
+  const skills: string[] = [];
+  for (let i = 1; i <= 4; i++) skills.push((await add("skills", { ...t, ...skillRow(standard), position: i })).id);
+  await sys("update iv.standards set status = 'final' where id = $1", [standard]);
+  const notice = (await add("notices", { ...t, version: 1, body: "告知", backup_days: 7 })).id as string;
+  await sys("update iv.notices set published_at = now() where id = $1", [notice]);
+  if (credits) await sys("insert into iv.quota_ledger (tenant_id, kind, amount) values ($1, 'trial', $2)", [tenant, credits]);
+  const consent = (candidate_id: string, item: string, granted: boolean) => add("consents", { ...t, candidate_id, item, granted, notice_id: notice });
+  /** 一位應徵者加一場排定的面試，面試官已指派 */
+  const planned = async (items: string[] = ["transcript", "ai_score"]) => {
+    const c = (await add("candidates", { ...t, job_id: job, name: "應徵者", email: "c@example.com" })).id as string;
+    await add("assignments", { ...t, candidate_id: c, account_id: ids[2]! });
+    for (const item of items) await consent(c, item, true);
+    const id = (await add("interviews", { ...t, candidate_id: c, standard_id: standard, mode: "room" })).id as string;
+    return { id, c };
+  };
+  const start = (id: string, mode: string, who: Who = iv) => as(who, (q) => q("select iv.start_interview($1, $2)", [id, mode]), on);
+  const say = (interview_id: string, client_id: string = randomUUID()) =>
+    as(iv, (q) => q("insert into iv.lines (tenant_id, interview_id, client_id, speaker, text, start_ms, end_ms) values ($1, $2, $3, 'candidate', '一句', 0, 1) on conflict (interview_id, client_id) do nothing", [tenant, interview_id, client_id]), on);
+  const end = (id: string) => as(iv, (q) => q("update iv.interviews set status = 'ended', ended_at = now() where id = $1", [id]), on);
+  const row = async (id: string) => (await sys("select status, mode, started_at::text as started_at from iv.interviews where id = $1", [id]))[0]!;
+  const used = async () => (await sys("select interview_id, amount from iv.quota_ledger where tenant_id = $1 and kind = 'use' order by interview_id", [tenant])).map((r) => [r.interview_id, r.amount]);
+  return { tenant, lead, iv, job, standard, skills, consent, planned, start, say, end, row, used };
+}
+const refused = (why: string) => ({ code: "P0001", message: why });
+
+describe("扣場：iv.start_interview 與第一句逐字稿", () => {
+  test("開始：變成進行中並記時間，重送結果相同，開始本身不扣", async () => {
+    const s = await shop(3);
+    for (const [mode, who] of [["room", s.iv], ["call", s.lead], ["manual", s.iv]] as const) {
+      const { id } = await s.planned();
+      await s.start(id, mode, who);
+      const first = await s.row(id);
+      assert.deepEqual([first.status, first.mode, !!first.started_at], ["live", mode, true]);
+      await s.start(id, mode, who);
+      // 重送換一種方式也不能改掉原本的（不然可以開完再改成不扣場）
+      await s.start(id, mode === "manual" ? "room" : "manual", who).catch((e) => assert.equal(e.code, "P0001"));
+      assert.deepEqual(await s.row(id), first);
+    }
+    assert.deepEqual(await s.used(), []);
+  });
+
+  test("已結束的不會被重新開始；方式只有三種", async () => {
+    const s = await shop(3);
+    const { id } = await s.planned();
+    await assert.rejects(s.start(id, "video"));
+    await s.start(id, "room");
+    await s.end(id);
+    await s.start(id, "room").catch((e) => assert.equal(e.code, "P0001"));
+    assert.equal((await s.row(id)).status, "ended");
+  });
+
+  test("沒有權限的人開不了", async () => {
+    const s = await shop(3), other = await shop(3);
+    const { id } = await s.planned();
+    const admin = (await sys("select account_id from iv.memberships where tenant_id = $1 and is_admin", [s.tenant]))[0]!.account_id as string;
+    for (const who of [{ me: admin, tenant: s.tenant }, other.lead, other.iv, { me: other.lead.me, tenant: s.tenant }, NOBODY]) await assert.rejects(s.start(id, "room", who));
+    assert.equal((await s.row(id)).status, "planned");
+  });
+
+  test("room、call 需要 transcript 同意；manual 不需要；撤回後不能再開", async () => {
+    const s = await shop(5);
+    const none = await s.planned([]), aiOnly = await s.planned(["ai_score"]), back = await s.planned();
+    await s.consent(back.c, "transcript", false);
+    for (const x of [none, aiOnly, back]) for (const mode of ["room", "call"]) {
+      await assert.rejects(s.start(x.id, mode), refused("no_consent"));
+      assert.equal((await s.row(x.id)).status, "planned");
+    }
+    for (const x of [none, aiOnly, back]) await s.start(x.id, "manual");
+  });
+
+  test("沒有場數：room、call 丟 no_interviews_left，manual 仍可用", async () => {
+    const s = await shop(0);
+    const x = await s.planned();
+    for (const mode of ["room", "call"]) await assert.rejects(s.start(x.id, mode), refused("no_interviews_left"));
+    await s.start(x.id, "manual");
+    assert.equal((await s.row(x.id)).status, "live");
+    assert.deepEqual(await s.used(), []);
+  });
+
+  test("開著還沒扣的也占一場；沒講半句就結束或取消不扣，位子放出來", async () => {
+    const s = await shop(1);
+    const x = await s.planned(), y = await s.planned(), z = await s.planned(), cancelled = await s.planned();
+    await s.end(cancelled.id);
+    await s.start(x.id, "room");
+    await assert.rejects(s.start(y.id, "call"), refused("no_interviews_left"));
+    await s.start(x.id, "room"); // 重送不算第二場
+    await s.start(z.id, "manual");
+    await s.end(x.id);
+    await s.start(y.id, "call");
+    assert.deepEqual(await s.used(), []);
+  });
+
+  test("第一句逐字稿扣 1 場，之後不再扣；用完後不能開新場，已開的可重送，manual 可用", async () => {
+    const s = await shop(1);
+    for (const mode of ["call"] as const) {
+      const x = await s.planned(), y = await s.planned(), z = await s.planned();
+      await s.start(x.id, mode);
+      const client = randomUUID();
+      await s.say(x.id, client);
+      assert.deepEqual(await s.used(), [[x.id, -1]]);
+      await s.say(x.id, client);
+      await s.say(x.id);
+      assert.deepEqual(await s.used(), [[x.id, -1]]);
+      await assert.rejects(s.start(y.id, "room"), refused("no_interviews_left"));
+      await s.start(x.id, mode);
+      await s.say(x.id);
+      await s.start(z.id, "manual");
+    }
+  });
+
+  test("同時開兩場只有一場成功；同時送多句只扣一次", async () => {
+    const s = await shop(1);
+    const x = await s.planned(), y = await s.planned();
+    const got = await Promise.allSettled([s.start(x.id, "room"), s.start(y.id, "room")]);
+    assert.equal(got.filter((r) => r.status === "fulfilled").length, 1);
+    const live = (await s.row(x.id)).status === "live" ? x.id : y.id;
+    await Promise.all([s.say(live), s.say(live), s.say(live)]);
+    assert.deepEqual(await s.used(), [[live, -1]]);
+  });
+
+  test("沒開始的面試，網站寫不進逐字稿（不能繞過場數與同意的檢查）", async () => {
+    const s = await shop(0);
+    const x = await s.planned();
+    await assert.rejects(s.say(x.id));
+    assert.deepEqual(await s.used(), []);
+  });
+
+  test("room 開始後撤回同意，立刻不能再寫", async () => {
+    const s = await shop(2);
+    const x = await s.planned();
+    await s.start(x.id, "room");
+    await s.say(x.id);
+    await s.consent(x.c, "transcript", false);
+    await assert.rejects(s.say(x.id), { code: "P0001" });
+    assert.equal((await sys("select count(*)::int as n from iv.lines where interview_id = $1", [x.id]))[0]!.n, 1);
+  });
+
+  test("manual：不扣場、不能寫逐字稿，AI 分數沒有引用所以只能是 null", async () => {
+    const s = await shop(2);
+    const x = await s.planned();
+    await s.start(x.id, "manual");
+    await assert.rejects(s.say(x.id));
+    assert.deepEqual(await s.used(), []);
+    const ai = (score: number | null) => raw(...ins("ai_scores", { tenant_id: s.tenant, interview_id: x.id, skill_id: s.skills[0], standard_id: s.standard, score, reason: "", line_ids: [], model: "x" }));
+    assert.equal(await ai(null), true);
+    assert.equal(await ai(3), false);
+  });
+});
+
+describe("桌面 App 的裝置憑證：devices 與 iv.device(token)", () => {
+  const device = (token: string) => as(NOBODY, (q) => q("select * from iv.device($1)", [token]), on);
+  const issue = async (who: Who, extra: Record<string, unknown> = {}) => {
+    const token = randomUUID() + randomUUID();
+    const row = await add("devices", { tenant_id: who.tenant, account_id: who.me, token_hash: sha(token), ...extra });
+    return { token, id: row.id as string };
+  };
+
+  test("有效的憑證回傳本人與公司；拿雜湊、亂猜、過期、作廢都回空", async () => {
+    const s = await shop(0);
+    const ok = await issue(s.iv), revoked = await issue(s.iv);
+    const expired = await issue(s.iv, { created_at: new Date(Date.now() - 31 * 86400_000), expires_at: new Date(Date.now() - 86400_000) });
+    await as(s.iv, (q) => q("update iv.devices set revoked_at = now() where id = $1", [revoked.id]), on);
+    assert.deepEqual((await device(ok.token)).map((r) => [r.account_id, r.tenant_id]), [[s.iv.me, s.tenant]]);
+    for (const [name, token] of [["雜湊", sha(ok.token)], ["亂猜", "guess"], ["空字串", ""], ["過期", expired.token], ["作廢", revoked.token]] as const)
+      assert.deepEqual(await device(token), [], name);
+  });
+
+  test("成員停用或公司停用：憑證立即無效", async () => {
+    const s = await shop(0);
+    const d = await issue(s.iv), l = await issue(s.lead);
+    await sys("update iv.memberships set active = false where tenant_id = $1 and account_id = $2", [s.tenant, s.iv.me]);
+    assert.deepEqual(await device(d.token), []);
+    assert.equal((await device(l.token)).length, 1, "別人的不受影響");
+    await sys("update iv.tenants set status = 'suspended' where id = $1", [s.tenant]);
+    assert.deepEqual(await device(l.token), []);
+  });
+
+  test("30 天到期、只存雜湊、作廢後不能復原", async () => {
+    const s = await shop(0);
+    const d = await issue(s.iv);
+    const days = Number((await sys("select extract(epoch from expires_at - now()) / 86400 as d from iv.devices where id = $1", [d.id]))[0]!.d);
+    assert.ok(days > 29.9 && days <= 30);
+    const cols = (await sys("select column_name as c from information_schema.columns where table_schema = 'iv' and table_name = 'devices'")).map((r) => r.c);
+    assert.ok(cols.includes("token_hash") && !cols.includes("token"));
+    const base = { tenant_id: s.tenant, account_id: s.iv.me, token_hash: sha("d1") };
+    assert.equal(await raw(...ins("devices", base)), true);
+    assert.equal(await raw(...ins("devices", { ...base, expires_at: new Date(Date.now() + 31 * 86400_000) })), false);
+    assert.equal(await raw(...ins("devices", { ...base, token_hash: "not-a-hash" })), false);
+    await sys("update iv.devices set revoked_at = now() where id = $1", [d.id]);
+    assert.equal(await raw("devices", "update iv.devices set revoked_at = null where id = $1", [d.id]), false);
+    assert.equal(await writes(s.iv, "devices", "update iv.devices set revoked_at = null where id = $1", [d.id]), false);
   });
 });
 
@@ -693,7 +935,7 @@ describe("資料表：consents 與逐字稿、AI 分數", () => {
   });
 
   test("從沒同意的應徵者：不能寫逐字稿與 AI 分數", async () => {
-    const i = await add("interviews", { tenant_id: A.tenant, candidate_id: A.c4, standard_id: A.std.id, mode: "manual" });
+    const i = await add("interviews", { tenant_id: A.tenant, candidate_id: A.c4, standard_id: A.std.id, mode: "room" });
     assert.equal(await raw(...line({ interview_id: i.id })), false, "lines");
     assert.equal(await raw(...ai({ interview_id: i.id, score: null, line_ids: [] })), false, "ai_scores");
   });
@@ -820,12 +1062,11 @@ describe("資料表：scores、decisions、只加不改", () => {
 
 describe("資料表：quota_ledger、ai_usage", () => {
   test("同一場只扣一次，含同時多筆", async () => {
-    const use = () => sys("insert into iv.quota_ledger (tenant_id, kind, amount, interview_id) values ($1, 'use', -1, $2)", [A.tenant, A.i2]);
-    const count = async () => (await sys("select count(*)::int as n from iv.quota_ledger where interview_id = $1", [A.i2]))[0]!.n as number;
-    // 若開始面試時資料庫已自動扣過，這裡五筆全部會被擋，仍然只有一筆
-    const before = await count();
+    const fresh = (await add("interviews", { tenant_id: A.tenant, candidate_id: A.c1, standard_id: A.std.id, mode: "room" })).id;
+    const use = () => sys("insert into iv.quota_ledger (tenant_id, kind, amount, interview_id) values ($1, 'use', -1, $2)", [A.tenant, fresh]);
+    const count = async () => (await sys("select count(*)::int as n from iv.quota_ledger where interview_id = $1", [fresh]))[0]!.n as number;
     const got = await Promise.allSettled([use(), use(), use(), use(), use()]);
-    assert.equal(got.filter((r) => r.status === "fulfilled").length, 1 - before);
+    assert.equal(got.filter((r) => r.status === "fulfilled").length, 1);
     for (const r of got) if (r.status === "rejected") assert.equal((r.reason as any).code, "23505");
     assert.equal(await count(), 1);
   });
@@ -833,9 +1074,21 @@ describe("資料表：quota_ledger、ai_usage", () => {
   test("帳的種類只有四種；上限是公司的欄位，網站的身分改不了", async () => {
     assert.equal(await raw(...ins("quota_ledger", { tenant_id: A.tenant, kind: "trial", amount: 1 })), true);
     assert.equal(await raw(...ins("quota_ledger", { tenant_id: A.tenant, kind: "gift", amount: 1 })), false);
-    assert.ok(Number((await sys("select ai_limit_micro_usd as n from iv.tenants where id = $1", [A.tenant]))[0]!.n) > 0, "新公司有有限的預設上限");
+    assert.equal(Number((await sys("select ai_limit_micro_usd as n from iv.tenants where id = $1", [A.tenant]))[0]!.n), 20_000_000, "預設 20 美元");
     for (const n of ["admin", "lead"] as const)
       assert.equal(await writes(A.who(n), "tenants", "update iv.tenants set ai_limit_micro_usd = 999999999 where id = $1", [A.tenant]), false, n);
+  });
+
+  test("add_ai_usage 記到自己公司、台灣日期（不看連線時區），超過上限也照記", async () => {
+    const s = await shop(0);
+    await as(s.iv, async (q) => {
+      // 和台北差 19 小時的時區
+      await q("set local timezone = 'Pacific/Pago_Pago'");
+      await q("select iv.add_ai_usage('resume', 30000000)");
+      await q("select iv.add_ai_usage('score', 5)");
+    }, on);
+    const rows = await sys("select purpose, micro_usd::int as m, day = (now() at time zone 'Asia/Taipei')::date as today from iv.ai_usage where tenant_id = $1 order by micro_usd", [s.tenant]);
+    assert.deepEqual(rows.map((r) => [r.purpose, r.m, r.today]), [["score", 5, true], ["resume", 30000000, true]]);
   });
 });
 
@@ -891,7 +1144,9 @@ describe("每一個帶 tenant_id 的外鍵都不能連到別家公司", () => {
     ["ai_scores", "skill_id", ai, (w) => w.std.skills[0]],
     ["ai_scores", "standard_id", ai, (w) => w.std.id],
     ["decisions", "candidate_id", decision, (w) => w.c1],
-    ["closings", "candidate_id", (w) => t(w, { candidate_id: w.c4 }), (w) => w.c4],
+    ["closings", "candidate_id", (w) => t(w, { job_id: w.job, candidate_id: w.c4 }), (w) => w.c4],
+    ["closings", "job_id", (w) => t(w, { job_id: w.job, candidate_id: w.c4 }), (w) => w.job],
+    ["devices", "account_id", (w) => t(w, { account_id: w.me.idle, token_hash: sha(w.tag + "refdev") }), (w) => w.me.idle],
     ["quota_ledger", "interview_id", (w) => t(w, { kind: "use", amount: -1, interview_id: w.i3 }), (w) => w.i3]
   ];
   for (const [table, column, row, theirs] of REFS) test(`${table}.${column}`, async () => {
@@ -918,10 +1173,19 @@ describe("刪除應徵者", () => {
     for (const skill_id of A.std.skills) await add("scores", { ...t, interview_id: i, account_id: A.me.iv1, skill_id, score: 3, reason: `${secrets.name}：${secrets.line}`, submitted_at: new Date() });
     await add("ai_scores", { ...t, interview_id: i, skill_id: A.std.skills[0], standard_id: A.std.id, score: 4, reason: secrets.line, line_ids: [l], model: "fake" });
     await add("decisions", { ...t, candidate_id: c, decided_by: A.me.lead, decision: "no", reason: `${secrets.name} 經驗不足` }, A.who("lead"));
-    await add("closings", { ...t, candidate_id: c });
+    // 結案的職缺要和應徵者的一致
+    assert.equal(await raw(...ins("closings", { ...t, job_id: A.job2, candidate_id: c })), false);
+    await add("closings", { ...t, job_id: A.job, candidate_id: c });
     await sys("insert into iv.quota_ledger (tenant_id, kind, amount, interview_id) values ($1, 'use', -1, $2) on conflict (interview_id) do nothing", [A.tenant, i]);
+    const emptied = async () => (await sys("select job_id, closed_at from iv.closings where tenant_id = $1 and candidate_id is null", [A.tenant]));
+    assert.equal((await emptied()).length, 0);
 
     await as(A.who("lead"), (q) => q("delete from iv.candidates where id = $1", [c]), on);
+
+    const kept = await emptied();
+    assert.deepEqual(kept.map((r) => [r.job_id, !!r.closed_at]), [[A.job, true]], "結案紀錄留公司、職缺、時間，應徵者清空");
+    assert.ok(await reads(A.who("lead"), "select 1 from iv.closings where candidate_id is null"), "負責人還看得到");
+    for (const n of ["admin", "lead2", "iv1"] as const) assert.equal(await reads(A.who(n), "select 1 from iv.closings where candidate_id is null"), false, n);
 
     const tables = (await sys("select relname as t from pg_class where relnamespace = 'iv'::regnamespace and relkind in ('r','p','m')")).map((r) => r.t);
     for (const table of tables) for (const [kind, secret] of Object.entries(secrets))
