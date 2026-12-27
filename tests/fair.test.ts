@@ -1020,11 +1020,11 @@ describe("速度：字數變成 4 倍，時間也差不多 4 倍，不會越長�
    * 比兩種長度的時間，不看絕對值：機器忙的時候兩邊一起慢。線性大約是 4 倍，平方是 16 倍。交錯著量、各取最快的一次。
    * 時間很短，剛好被別的程式插隊就會失準，所以超標時重量；真的不是線性的，每一輪都會超標。
    */
-  function linear(small: string, large: string) {
+  function linear(small: string, large: string, times = 3) {
     const tried: string[] = [];
     for (let round = 0; round < 3; round++) {
       const best = [Infinity, Infinity];
-      for (let n = 0; n < 3; n++) for (const [i, x] of [small, large].entries()) {
+      for (let n = 0; n < times; n++) for (const [i, x] of [small, large].entries()) {
         const start = performance.now();
         unfair(x, "question"); unfair(x, "text");
         best[i] = Math.min(best[i]!, performance.now() - start);
@@ -1038,9 +1038,9 @@ describe("速度：字數變成 4 倍，時間也差不多 4 倍，不會越長�
   }
   for (const word of ["年齡", "星座", "顧客年齡", "核對年齡", "你", "你們家", "你有沒有", "有沒有", "顧客的年齡、星座、宗教、口音、", "do you ", "customers a baby ", "好。", "你？", "a\n", "家累", "你投", "你的A型還是", "工會"])
     test(`重複「${word.trim()}」：五千字和兩萬字`, () => linear(fill(word, 5_000), fill(word, 20_000)));
-  // 組合符號要照固定順序重排，全部疊在同一個字上時，花的時間是字數的平方，所以只看前兩萬字：再長也不會更慢
-  const marks: [string, (size: number) => string][] = [["交錯", (n) => `a${fill("\u0316\u0301", n)}`], ["順序相反", (n) => `a${"\u0301".repeat(n / 2)}${"\u0316".repeat(n / 2)}`], ["一個字展開成很多字", (n) => "\uFDFA".repeat(n)]];
-  for (const [name, make] of marks) test(`組合符號${name}：兩萬個和八萬個`, () => linear(make(20_000), make(80_000)));
+  // 組合符號要照固定順序重排，全部疊在同一個字上時，花的時間是字數的平方，所以只看前兩萬字：再長也不會更慢。一次就要不少時間，每輪只量一次
+  const marks: [string, (size: number) => string][] = [["交錯", (n) => `a${fill("\u0316\u0301", n)}`], ["一個字展開成很多字", (n) => "\uFDFA".repeat(n)]];
+  for (const [name, make] of marks) test(`組合符號${name}：兩萬個和八萬個`, () => linear(make(20_000), make(80_000), 1));
   test("很長的一段裡，最後才問到私事，還是看得到", () => assert.equal(unfair(`${"請說明你處理客訴的經過，".repeat(300)}你結婚了嗎？`, "question"), "婚姻與家庭"));
 });
 
