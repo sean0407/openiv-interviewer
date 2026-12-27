@@ -1,0 +1,64 @@
+.title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3); margin-bottom: var(--s3); }
+.title h2 { margin: 0; }
+.title h2:focus { outline: none; }
+.steps { margin: 0; padding-left: 1.5em; display: grid; gap: var(--s1); }
+.ai { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); }
+.ai button { flex: none; }
+.ai [aria-disabled="true"] { opacity: .55; cursor: default; }
+.ai p { flex: 1 1 220px; font-size: var(--fs-sm); }
+.tools { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.tools button { padding: 0 var(--s3); }
+
+.skills { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s5); }
+.slot, .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
+.body[hidden] { display: none; }
+.body > button, .add { justify-self: start; }
+.skill { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); border-top: 2px solid var(--edge); padding-top: var(--s3); }
+.top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s3); }
+.top h3 { margin: 0; min-width: 0; font-size: var(--fs-lg); line-height: 1.4; font-weight: 600; padding-top: 7px; }
+.top button { flex: none; }
+
+.field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
+.label { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--s3); }
+.label button { flex: none; }
+.field textarea { field-sizing: content; min-height: 5em; }
+/* 底部的按鈕固定在畫面上，用鍵盤跳到欄位時不能被它蓋住 */
+html:has(.stuck) { scroll-padding-bottom: 260px; }
+.field [aria-invalid] { border-color: var(--bad); }
+.why { display: grid; gap: var(--s1); }
+.warn { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, var(--card)); }
+.hint { font-weight: 600; margin-top: var(--s2); }
+@media (min-width: 721px) {
+  .level { grid-template-columns: 7em minmax(0, 1fr); align-items: start; }
+  .level .label { padding-top: var(--s3); }
+  .level .why { grid-column: 2; }
+}
+
+.stuck { position: sticky; bottom: 0; z-index: 1; max-height: 60svh; overflow-y: auto; }
+.bar { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); margin: 0 calc(-1 * var(--s4)) calc(-1 * var(--s4)); padding: var(--s3) var(--s4) calc(var(--s3) + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); }
+.end { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s4); }
+.end p { font-size: var(--fs-sm); }
+.end > div { display: flex; gap: var(--s2); }
+@media (max-width: 720px) {
+  .end > div { flex: 1 0 100%; }
+  .end > div button { flex: 1; }
+  /* 要選哪一份的時候已經有兩顆按鈕，少一行字，才不會蓋住太多欄位 */
+  .brief p { display: none; }
+}
+.quiet { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.quiet:empty { display: none; }
+
+/* 全站的 details、summary 是給右上角選單用的，這裡蓋掉 */
+.fold { position: static; border-top: 1px solid var(--line); }
+.fold > summary { display: list-item; list-style: disclosure-closed inside; max-width: none; min-height: var(--control); line-height: 1.5; padding: 10px 0; white-space: normal; overflow: visible; font-weight: 500; }
+.fold[open] > summary { list-style-type: disclosure-open; }
+.list { list-style: none; margin: 0; padding: 0; }
+.read { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); padding-bottom: var(--s4); }
+.read h4 { margin: var(--s2) 0 0; font-size: var(--fs-sm); font-weight: 600; }
+.asked { margin: 0; padding-left: 1.5em; display: grid; gap: var(--s2); }
+.grades { display: grid; gap: var(--s2); }
+.grades li { display: grid; grid-template-columns: 3em minmax(0, 1fr); }
+.grades strong { font-weight: 500; }
+.older { margin-top: var(--s5); }
+.older h3 { margin: 0 0 var(--s2); font-size: var(--fs-base); font-weight: 600; }
+.older .list { padding-left: var(--s4); }

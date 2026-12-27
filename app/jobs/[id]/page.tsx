@@ -1,17 +1,21 @@
 import { notFound } from "next/navigation";
-import { Fragment } from "react";
 import { Form } from "../../../components/form.tsx";
 import { Shell } from "../../../components/shell.tsx";
+import { ai } from "../../../core/ai.ts";
 import { UserError } from "../../../core/errors.ts";
 import * as h from "../../../core/hiring.ts";
 import { context } from "../../../core/session.ts";
+import { board as standards } from "../../../core/standards.ts";
 import { STATUS } from "../../../core/words.ts";
-import { assign, editJob, setStatus, unassign } from "../../actions.ts";
+import { assign, setStatus, unassign } from "../../actions.ts";
+import { JobForm } from "./job-form.tsx";
+import { SkillList } from "./skill-list.tsx";
+import { Standard } from "./standard.tsx";
 
 export default async function Job({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const { run, here, who } = await context();
-  const { job, team, people } = await run(async (q) => ({ job: await h.job(q, id), team: await h.team(q, id), people: await h.people(q) }))
+  const { job, team, people, board } = await run(async (q) => ({ job: await h.job(q, id), team: await h.team(q, id), people: await h.people(q), board: await standards(q, id) }))
     .catch((e) => { if (e instanceof UserError) notFound(); throw e; });
   const staffs = job.lead || here.is_admin;
   const free = people.filter((p) => p.active && (job.lead || p.account_id !== who.me) && !team.some((t) => t.account_id === p.account_id));
@@ -22,16 +26,15 @@ export default async function Job({ params }: { params: Promise<{ id: string }> 
       <section className="card">
         <h2>職缺內容</h2>
         {job.lead ? (
-          <Form action={editJob} className="stack">
-            <Fragment key={job.version}>
-            <input type="hidden" name="job" value={job.id} /><input type="hidden" name="version" value={job.version} />
-            <label>職缺名稱<input name="title" required maxLength={120} defaultValue={job.title} autoComplete="off" /></label>
-            <label>職缺內容<textarea name="description" rows={10} maxLength={20000} defaultValue={job.description} /></label>
-            </Fragment>
-            <button className="main">儲存</button>
-          </Form>
+          <JobForm key={job.id} job={{ id: job.id, title: job.title, description: job.description, version: job.version }} />
         ) : <p className="long">{job.description || "還沒有內容。"}</p>}
       </section>
+      {job.lead ? <Standard key={job.id} job={job.id} first={board} hasAi={ai() !== null} /> : board.versions[0] && (
+        <section className="card">
+          <h2>評分標準（第 {board.versions[0].version} 版）</h2>
+          <SkillList skills={board.versions[0].skills} />
+        </section>
+      )}
       {job.lead && (
         <section className="card">
           <h2>狀態</h2>
