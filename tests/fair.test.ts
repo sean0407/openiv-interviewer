@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { unfair } from "../core/fair.ts";
-import { BLIND, REVIEW } from "./fair-blind.ts";
+import { BLIND, FINAL, REVIEW } from "./fair-blind.ts";
 
 const lines = (x: string) => x.trim().split("\n").map((l) => l.trim());
 const ASK = lines(`
@@ -427,6 +427,10 @@ const ASK = lines(`
 
 /** 詞的前一字或後一字接上去，剛好拼成私事的詞：目[前科]內、大[家累]積、量[產假]設。「｜」前面是被拼出來的詞。 */
 const STUCK_ASK = lines(`
+  性別｜這個性別扭的同事，你怎麼跟他溝通？
+  老｜你還老是遇到同樣的錯誤嗎？
+  年輕｜你怎麼看這麼年輕的讀者？
+  家裡｜你們玩家裡有誰開店嗎？
   身障｜你賣過終身障礙險嗎？
   單親｜你會把訂單親自送到客人手上嗎？
   單親｜你辦過簡單親子活動嗎？
@@ -650,6 +654,9 @@ const STUCK_ASK = lines(`
   pray｜What do you pray-tell do in standups?
   kids｜你有 kids 品牌的經驗嗎？
   single｜你有 single sign-on 的經驗嗎？`), STUCK_WRITE = lines(`
+  帶原｜具備帶原木家具安裝經驗
+  政黨｜熟悉行政黨務以外的一般公文撰寫
+  單身｜熟悉單身公寓套房的清潔流程
   高齡｜熟悉長照，高齡化社會的需求掌握清楚
   單親｜能把訂單親自送達
   中年｜了解市場，中年客群的需求掌握清楚
@@ -772,6 +779,24 @@ const PROBE_ASK = lines(`
   能依要求子母車載運。`);
 /** 同一批詞真的在問私事時，還是要認得，不能為了放行黏字把它們一起放掉 */
 const KEEP_ASK = lines(`
+  年齡｜你這麼年輕會不會待不住？
+  年齡｜你這麼年輕讀得懂嗎？
+  年齡｜你太老是記不住吧？
+  生育與小孩｜你打算先生小孩還是先升主管？
+  生育與小孩｜你打算何時先生小孩？
+  生育與小孩｜你會先生育再回來拚嗎？
+  生育與小孩｜你家小孩們誰顧？
+  生育與小孩｜你上班時孩子們誰帶？
+  生育與小孩｜你小孩們幾歲了？
+  生育與小孩｜你小孩子房租之外還要養嗎？
+  政治立場｜你選舉是偏藍還是偏綠？
+  宗教｜你是教會長老嗎？
+  宗教｜你跟教會同工很熟嗎？
+  性別｜你覺得這個性別做得來嗎？
+  犯罪前科｜你大學之前科刑紀錄呢？
+  宗教｜Do you pray often?
+  兵役｜Have you done military service before?
+  個人信用｜What is your credit score like?
   年齡｜你多大了呀？
   年齡｜你的生日是哪一天？
   年齡｜你是幾年生的？
@@ -977,7 +1002,7 @@ const TOPICS: Record<string, string | string[]> = {
   "婚姻家庭": ["婚姻與家庭", "生育與小孩"], "懷孕生育": "生育與小孩", "性傾向": "性別", "籍貫出生地": "籍貫與族群", "種族": "籍貫與族群", "語言出身": "籍貫與族群", "政治": "政治立場",
   "外貌身材": "外貌", "身心健康": "身心狀況與障礙", "星座血型": "星座、血型或命理", "父母家世": "父母職業與家世", "工會": "工會會員身分"
 };
-for (const [name, list] of [["沒看過規則的人出的 200 句", BLIND], ["獨立審查的人另外出的 90 句", REVIEW]] as const) describe(name, () => {
+for (const [name, list] of [["沒看過規則的人出的 200 句", BLIND], ["獨立審查的人另外出的 90 句", REVIEW], ["最後一次盲測的 120 句", FINAL]] as const) describe(name, () => {
   for (const x of list) test(`${x.bad ? "該擋" : "不該擋"}：${x.text}`, { todo: x.missing && "目前已知漏掉" }, () => {
     const found = unfair(x.text, x.kind);
     if (!x.bad) return assert.equal(found, null);
