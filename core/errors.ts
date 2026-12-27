@@ -60,6 +60,7 @@ export const MESSAGES: Record<string, string> = {
   audit_is_append_only: "操作紀錄、同意、決定與場次紀錄只能新增，不能修改或刪除。",
   browser_only: "這件事不能在桌面 App 裡做，沒有完成。請用電腦的瀏覽器登入後再操作。",
   other_device: "另一台電腦正在收這場面試的聲音，所以這台不能開始。請先在那台停止收音，等 2 分鐘再試；已經說的句子會照樣保存。",
+  taken_over: "另一台電腦接手過這場面試，所以這台沒有在收音。要繼續請再按「開始收音」；已經說的句子會照樣保存。",
   rebind: "這個 Email 已綁定另一個 Google 帳號，請聯絡系統管理者。",
   not_allowed: "這個帳號還沒有被任何公司加入。",
   state: "登入逾時，請再試一次。",

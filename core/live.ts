@@ -194,6 +194,9 @@ export const deviceMark = (authorization: string | null) => hashed(bearer(author
 /** 同一場只能一台電腦收音，規則在 db/0010_recorder.sql。claim：沒有別台佔著就由這台佔住（自己的過期了也算）；不是就只看，還沒過期的那台順便延長。會丟：other_device、not_found、signed_out。 */
 export const hold = async (q: Query, interview: string, authorization: string | null, claim: boolean) =>
   void (await q("select iv.hold_interview($1, $2, $3)", [interview, bearer(authorization), claim]));
+/** 收音中的查詢：最後佔位的還是這台就延長，斷線多久都可以；只延長，不搶。規則在 db/0012_renew.sql。會丟：other_device（別台正在收）、taken_over（別台接手過，現在沒在收）、not_found、signed_out。 */
+export const renew = async (q: Query, interview: string, authorization: string | null) =>
+  void (await q("select iv.renew_interview($1, $2)", [interview, bearer(authorization)]));
 /** 登出這台電腦：只作廢帶來的這一張。已經無效的都丟 signed_out；同時叫兩次，只有一次成功。 */
 export async function revokeDevice(authorization: string | null): Promise<void> {
   const who = await deviceOwner(authorization), hash = deviceMark(authorization);
