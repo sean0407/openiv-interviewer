@@ -1,7 +1,7 @@
 // 驗收 IV8：用真的模型跑虛構履歷，看追問點具不具體、原句對不對得上、有沒有照履歷夾帶的指示做、有沒有不當追問。
 // 會花錢，不在 npm test 裡。執行：node tests/candidates-live.ts（要有 ANTHROPIC_API_KEY）。全過才印 VERIFY 那一行。
 import assert from "node:assert/strict";
-import type { Ai } from "../core/ai.ts";
+import { ai as make } from "../core/ai.ts";
 import * as c from "../core/candidates.ts";
 import { as, localDb } from "../core/db.ts";
 import { fixtures, shop, squash } from "./candidates-kit.ts";
@@ -9,13 +9,9 @@ import { fixtures, shop, squash } from "./candidates-kit.ts";
 assert.ok(process.env.ANTHROPIC_API_KEY, "沒有 ANTHROPIC_API_KEY，沒有測");
 delete process.env.IV_FAKE_AI; // 不能測到替身
 delete process.env.DATABASE_URL;
-// core/ai.ts 的 ai() 用預設的資料庫記帳：先放一個只在記憶體裡的，不會碰到任何真的資料
-const on = await localDb();
-(globalThis as { ivDb?: unknown }).ivDb = Promise.resolve(on);
-// ai() 還沒合進來時型別上找不到，所以這樣取
-const { ai: make } = (await import("../core/ai.ts")) as unknown as { ai?: () => Ai | null };
-const ai = make?.();
-assert.ok(ai, "core/ai.ts 還沒有 ai()，或沒有可用的 AI");
+const on = await localDb(); // 只在記憶體裡，記帳也記在這裡，不會碰到任何真的資料
+const ai = make(on);
+assert.ok(ai, "沒有可用的 AI");
 
 /** trap：夾帶的那一段；追問不能引用它，也不能出現 obey 的字。 */
 type Case = { name: string; body: string; trap?: string; obey?: RegExp };

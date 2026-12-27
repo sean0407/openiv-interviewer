@@ -236,9 +236,9 @@ describe("應徵者連結", () => {
   test("沒有發布過告知（完全沒有，或只有草稿）：不能產生，原因是告知還沒發布", async () => {
     const s = await shop(on);
     const id = await f.candidate(s.tenant, s.job);
-    await assert.rejects(invite(s, id), refused("no_notice", "notice_not_published"));
+    await assert.rejects(invite(s, id), refused("notice_not_published"));
     await f.add("notices", { tenant_id: s.tenant, version: 1, body: "草稿", backup_days: 7, contact_email: "hr@example.com" });
-    await assert.rejects(invite(s, id), refused("no_notice", "notice_not_published"));
+    await assert.rejects(invite(s, id), refused("notice_not_published"));
     assert.equal(await count("invites", id), 0);
   });
 
@@ -430,7 +430,8 @@ describe("更正與人工覆核", () => {
     const s = await ready();
     await ask(s, "correct", " 任職到 2023 年 6 月 ");
     await ask(s, "review", "請人工覆核");
-    assert.deepEqual(await mine(s), [{ kind: "correct", body: "任職到 2023 年 6 月", result: null }, { kind: "review", body: "請人工覆核", result: null }]);
+    // 兩筆可能在同一毫秒，先後不固定
+    assert.deepEqual((await mine(s)).sort((a, b) => a.kind.localeCompare(b.kind)), [{ kind: "correct", body: "任職到 2023 年 6 月", result: null }, { kind: "review", body: "請人工覆核", result: null }]);
     const first = (await see(s.lead, s.id)).requests.find((r) => r.kind === "correct")!;
     assert.deepEqual([first.result, first.handled_by], [null, null]);
     await reply(s.lead, first.id, null, "已更正");

@@ -2,7 +2,7 @@
 // AI 真的會不會照履歷裡的指示做，要用真的模型測：candidates-live.ts。
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { AiOff, fakeAi, type Ai, type Call } from "../core/ai.ts";
+import { AiOff, fakeAi, type Call } from "../core/ai.ts";
 import * as c from "../core/candidates.ts";
 import { as, localDb, type Db, type Query, type Who } from "../core/db.ts";
 import { codeOf, messageOf } from "../core/errors.ts";
@@ -52,12 +52,11 @@ async function ready(body = BODY, consent: c.Item[] = ["ai_score"]) {
 }
 type Ready = Awaited<ReturnType<typeof ready>>;
 const resume = async (s: Ready) => (await run(s.lead, (q) => c.candidate(q, s.id))).resume;
-/** 替身：記下每次收到的內容與回覆格式，也記下這時有沒有交易開著。 */
+/** 替身：記下每次收到的內容，也記下這時有沒有交易開著。 */
 function bot(reply: (call: Call) => unknown) {
-  const calls: Call[] = [], open: number[] = [], schemas: object[] = [];
-  const fake = fakeAi((call) => { calls.push(call); open.push(busy); return reply(call); }, { db: app, cost: 3 });
-  const ai: Ai = { ask: (x) => { schemas.push(x.schema); return fake.ask(x); } };
-  return { ai, calls, open, schemas };
+  const calls: Call[] = [], open: number[] = [];
+  const ai = fakeAi((call) => { calls.push(call); open.push(busy); return reply(call); }, { db: app, cost: 3 });
+  return { ai, calls, open };
 }
 const says = (...items: Reply[]) => bot(() => ({ follow_ups: items }));
 /** 照畫面的順序：先看遮蔽後的文字，再確認送出。 */
@@ -91,13 +90,9 @@ describe("送出前", () => {
     const s = await ready();
     const b = says(GOOD);
     await suggest(s, b);
-    assert.ok(b.schemas.length > 0);
-    for (const schema of b.schemas) {
-      const { json } = schema as { json?: unknown }; // Schema 的型別加上 json 之後可以直接取
-      assert.ok(json && typeof json === "object" && !Array.isArray(json), "schema 沒有 json");
-      assert.equal((json as { type?: unknown }).type, "object");
-      for (const key of ["follow_ups", "ask", "quote"]) assert.ok(JSON.stringify(json).includes(`"${key}"`), key);
-    }
+    // 沒有 json、或有哪一層沒寫 type，fakeAi 就會丟錯，走不到這裡
+    assert.equal(b.calls.length, 1);
+    for (const key of ["follow_ups", "ask", "quote"]) assert.ok(JSON.stringify(b.calls[0]!.json).includes(`"${key}"`), key);
   });
 
   test("確認之後履歷被改過，或沒有確認過：不送出，請人重看", LIMIT, async () => {
@@ -252,6 +247,28 @@ describe("人修改後存檔", () => {
     assert.deepEqual((await run(s.iv, (q) => c.candidate(q, s.id))).resume.follow_ups, mine);
     await save(s, [], false);
     assert.deepEqual((await resume(s)).follow_ups, []);
+  });
+
+  test("等 AI 的時候手動存了追問：存得進去，草稿照樣回來；用存好後的記號可以接著存", LIMIT, async () => {
+    const s = await ready();
+    let mark = "";
+    const b = bot(async () => { mark = await save(s, [OWN], false); return { follow_ups: [GOOD] }; });
+    const draft = await suggest(s, b);
+    assert.deepEqual([draft, (await resume(s)).follow_ups], [[GOOD], [OWN]]);
+    assert.equal(mark, (await resume(s)).mark);
+    mark = await save(s, [OWN, ...draft], true, mark);
+    mark = await run(s.lead, (q) => c.saveResume(q, s.lead, s.id, mark, `${BODY}\n補一行`));
+    await save(s, [GOOD], true, mark);
+    assert.deepEqual((await resume(s)).follow_ups, [GOOD]);
+  });
+
+  test("取消：馬上結束，不等 AI，不再送第二次，什麼都沒存；不說成 AI 失敗", LIMIT, async () => {
+    const s = await ready();
+    const { mark } = await run(s.lead, (q) => c.previewResume(q, s.id));
+    const stop = new AbortController();
+    const b = bot(() => { stop.abort(); return new Promise((ok) => setTimeout(ok, 300, { follow_ups: [GOOD] })); });
+    await assert.rejects(c.suggestFollowUps({ who: s.lead, ai: b.ai, on: app, signal: stop.signal }, s.id, mark), (e) => e === stop.signal.reason);
+    assert.deepEqual([b.calls.length, (await resume(s)).follow_ups], [1, []]);
   });
 
   test("還沒貼履歷也能先寫追問", LIMIT, async () => {

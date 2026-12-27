@@ -37,13 +37,13 @@ export const candidates = async (_q: Query, _jobId?: unknown): Promise<Listed[]>
 export const candidate = async (_q: Query, _id: unknown): Promise<Candidate> => todo();
 /** 回傳新應徵者的 id。 */
 export const addCandidate = async (_q: Query, _who: Staff, _jobId: unknown, _name: unknown, _email: unknown): Promise<string> => todo();
-/** 第一次貼上與之後修改都走這裡；最多 40,000 字。 */
-export const saveResume = async (_q: Query, _who: Staff, _id: unknown, _mark: unknown, _body: unknown): Promise<void> => todo();
+/** 第一次貼上與之後修改都走這裡；最多 40,000 字。回傳存好之後的新 mark，畫面要拿它才能接著存。 */
+export const saveResume = async (_q: Query, _who: Staff, _id: unknown, _mark: unknown, _body: unknown): Promise<string> => todo();
 /**
- * 存追問點，整份取代，最多 30 筆；還沒貼履歷也能存。沒有 AI 也走這裡。
+ * 存追問點，整份取代，最多 30 筆；還沒貼履歷也能存。沒有 AI 也走這裡。回傳存好之後的新 mark。
  * fromAi：這份草稿是不是從 AI 的結果改來的。是的話，要鎖住應徵者之後確認 ai_score 還是同意，已撤回就丟 no_consent、不存。
  */
-export const saveFollowUps = async (_q: Query, _who: Staff, _id: unknown, _mark: unknown, _items: FollowUp[], _fromAi: boolean): Promise<void> => todo();
+export const saveFollowUps = async (_q: Query, _who: Staff, _id: unknown, _mark: unknown, _items: FollowUp[], _fromAi: boolean): Promise<string> => todo();
 /** 重複指派不算錯。 */
 export const assignInterviewer = async (_q: Query, _who: Staff, _id: unknown, _account: unknown): Promise<void> => todo();
 export const unassignInterviewer = async (_q: Query, _id: unknown, _account: unknown): Promise<void> => todo();
@@ -55,10 +55,11 @@ export type ResumeReply = { follow_ups: { ask: string; quote: string }[] };
 export const previewResume = async (_q: Query, _id: unknown): Promise<{ text: string; mark: string }> => todo();
 /**
  * 只回傳草稿，不存。confirmed 是人看過、確認過的那個 mark；履歷已經不同就丟 changed，不送出。
- * 不在交易裡等 AI。等回來後再確認一次同意，已撤回就丟 AiOff('no_consent')，結果丟掉。
+ * 不在交易裡等 AI，signal 要傳給 ai.ask（取消就停，不算 AiOff）。等的時候使用者手動存了追問不影響結果，草稿照樣回傳。
+ * 等回來後再確認一次同意，已撤回就丟 AiOff('no_consent')，結果丟掉。
  * 原句對不上履歷的、太長存不進去的、涉及年齡、婚育、性別、宗教等的，都不回傳；最多 30 筆，回傳的一定存得起來。
  */
-export const suggestFollowUps = async (_c: { who: Staff; ai: Ai; on?: Db }, _id: unknown, _confirmed: unknown): Promise<FollowUp[]> => todo();
+export const suggestFollowUps = async (_c: { who: Staff; ai: Ai; on?: Db; signal?: AbortSignal }, _id: unknown, _confirmed: unknown): Promise<FollowUp[]> => todo();
 
 // ---- 告知頁（公司管理員發布，發布後不可改） ----
 export type Notice = { version: number; body: string; backup_days: number; contact_email: string; published_at: Date };
@@ -68,7 +69,7 @@ export const notices = async (_q: Query): Promise<Notice[]> => todo();
 export const publishNotice = async (_q: Query, _who: Staff, _body: unknown, _backupDays: unknown, _contact: unknown): Promise<number> => todo();
 
 // ---- 應徵者連結與要求（負責人） ----
-/** 用最新的已發布告知產生連結。token 只在這裡回傳這一次。沒發布過就丟 no_notice；最新一版沒有真的聯絡 Email 就丟 old_notice。 */
+/** 用最新的已發布告知產生連結。token 只在這裡回傳這一次。沒發布過就丟 notice_not_published；最新一版沒有真的聯絡 Email 就丟 old_notice。 */
 export const createInvite = async (_q: Query, _who: Staff, _id: unknown): Promise<{ id: string; token: string }> => todo();
 export const revokeInvite = async (_q: Query, _inviteId: unknown): Promise<void> => todo();
 /** 代為登記撤回；沒有代為同意的路。 */

@@ -1,21 +1,9 @@
-// 應徵者測試共用的假資料與型別。假資料用資料庫擁有者直接寫，不靠 core/candidates.ts，才看得出是哪一個函式壞掉。
+// 應徵者測試共用的假資料。假資料用資料庫擁有者直接寫，不靠 core/candidates.ts，才看得出是哪一個函式壞掉。
 import { createHash, randomBytes } from "node:crypto";
-import type { Browser, Page } from "playwright";
-import type { Purpose } from "../core/ai.ts";
 import type { Item, Staff } from "../core/candidates.ts";
 import { as, type Db, type Query, type Row } from "../core/db.ts";
 import * as h from "../core/hiring.ts";
 import { openCompany } from "../core/tenants.ts";
-
-/** CONTRACT.md「各條線共用的做法」的 Pages。scripts/pages-kit.ts 合進來後改成從那裡引用。 */
-export type Pages = {
-  browser: Browser;
-  base: string;
-  as(email: string): Promise<Page>;
-  look(page: Page, name: string): Promise<void>;
-  answer(purpose: Purpose, reply: unknown): Promise<void> | void;
-  db: Query;
-};
 
 export const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 /** 比對原句時不計空白：PDF 貼上的文字常在中間斷行。 */

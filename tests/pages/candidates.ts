@@ -7,16 +7,18 @@
 //     履歷                 欄位「履歷…」，按「儲存履歷」
 //     追問點               一格一條，欄位名稱都以「追問」開頭，至少有一格空的可以手動寫；按「儲存追問…」
 //     請 AI 整理           按「請 AI…」先看到遮蔽後的文字，再按「確認…」才送出；結果填進同樣的追問欄位，旁邊看得到原句
+//                          等待、取消、晚到都用 components/ask.tsx 的 useAsk 與 <AskNote>；value 是追問欄位現在的樣子
 //     面試官               下拉「面試官」，按「指派」
 //     連結                 按「產生…連結」後出現一次完整網址；每個有效的連結有「作廢…」
 //     同意                 每一項是一個 group，名稱含「逐字稿」「AI」「留用」，裡面看得到狀態；有同意的才有「登記撤回」
 //     要求                 每一筆有欄位「處理結果…」與「回覆…」按鈕
-//   /candidates/notice     只有管理員：欄位「告知內容」「備份保留天數」「聯絡 Email…」，按「發布…」
+//   /candidates/notice     管理員與負責人看得到發布過的；只有管理員有欄位「告知內容」「備份保留天數」「聯絡 Email…」與「發布…」
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import type { Page } from "playwright";
-import { fixtures, type Pages } from "../candidates-kit.ts";
+import type { Page, Request } from "playwright";
 import { openCompany } from "../../core/tenants.ts";
+import type { Pages } from "../../scripts/pages-kit.ts";
+import { fixtures } from "../candidates-kit.ts";
 
 const RESUME = `林測試
 lin.test@example.com
@@ -39,7 +41,41 @@ export async function openJob(t: Pages, tenant: string, lead: string, title: str
 export const member = async (t: Pages, email: string) =>
   (await t.db("select tenant_id, account_id, name from iv.memberships where email = $1 order by created_at limit 1", [email]))[0] as { tenant_id: string; account_id: string; name: string };
 
-const said = (page: Page) => page.getByRole("status").filter({ hasText: /\S/ }).first().waitFor();
+/**
+ * 問 AI 的請求照常走到網站，回覆先扣在瀏覽器這邊，模擬 AI 很久才回。回傳的函式讓它回來，並等到真的交給畫面（或畫面已經不要了）。
+ * 手動儲存是伺服器動作（有 next-action），不受影響。
+ */
+async function hold(page: Page) {
+  let free = () => {}, done = () => {}, asked = 0;
+  const gate = new Promise<void>((ok) => { free = ok; }), over = new Promise<void>((ok) => { done = ok; });
+  const ours = (r: Request) => r.method() === "POST" && !r.headers()["next-action"] && (r.headers()["content-type"] ?? "").includes("json") && !new URL(r.url()).pathname.startsWith("/__next");
+  await page.route("**/*", async (route) => {
+    if (!ours(route.request())) return route.fallback();
+    asked += 1;
+    const response = await route.fetch();
+    await gate;
+    await route.fulfill({ response }).catch(() => {}); // 取消了就交不出去
+    done();
+  });
+  return async () => {
+    assert.equal(asked, 1, "只問一次，而且是用 useAsk 問的");
+    free();
+    await over;
+    await page.unroute("**/*");
+  };
+}
+const until = async (what: string, ok: () => Promise<boolean>) => {
+  for (let i = 0; i < 200; i++) { if (await ok()) return; await new Promise((r) => setTimeout(r, 50)); }
+  assert.fail(what);
+};
+/**
+ * 等資料庫真的是那個樣子，再等畫面收到結果（components/form.tsx 送出中會標 aria-busy，這時再按不算）。
+ * 不看「已儲存」：上一次的可能還留在畫面上，作廢或處理完的那張表單也可能已經不見。
+ */
+async function saved(page: Page, what: string, ok: () => Promise<boolean>) {
+  await until(what, ok);
+  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
+}
 
 export default async function candidates(t: Pages) {
   const f = fixtures(t.db);
@@ -69,7 +105,7 @@ export default async function candidates(t: Pages) {
   await admin.getByLabel("備份保留天數").fill("23");
   await admin.getByLabel(/聯絡 ?Email/).fill("hr@example.com");
   await admin.getByRole("button", { name: /^發布/ }).dblclick();
-  await said(admin);
+  await saved(admin, "沒有發布", async () => (await t.db("select 1 from iv.notices where tenant_id = $1 and body = $2 and published_at is not null", [boss.tenant_id, `告知 ${tag}`])).length > 0);
   await admin.reload();
   await admin.getByText(`告知 ${tag}`).first().waitFor();
   const published = await t.db("select backup_days, contact_email from iv.notices where tenant_id = $1 and body = $2 and published_at is not null", [boss.tenant_id, `告知 ${tag}`]);
@@ -78,7 +114,9 @@ export default async function candidates(t: Pages) {
 
   // ---- 負責人新增、貼履歷 ----
   const lead = await t.as("lead@a.test");
-  assert.equal((await lead.goto(`${t.base}/candidates/notice`))!.status(), 404);
+  assert.equal((await lead.goto(`${t.base}/candidates/notice`))!.status(), 200);
+  await lead.getByText(`告知 ${tag}`).first().waitFor();
+  assert.equal(await lead.locator("main").locator("form, input, textarea").count(), 0, "負責人只能看，不能發布");
   await lead.goto(`${t.base}/candidates/new`);
   await t.look(lead, "candidates-new");
   await lead.getByLabel("職缺").selectOption({ label: title });
@@ -90,23 +128,26 @@ export default async function candidates(t: Pages) {
   assert.equal((await lead.locator("h1").innerText()).trim(), "林測試");
   await lead.getByRole("textbox", { name: /^履歷/ }).fill(RESUME);
   await lead.getByRole("button", { name: "儲存履歷" }).click();
-  await said(lead);
+  await saved(lead, "履歷沒有存", async () => (await t.db("select 1 from iv.resumes where candidate_id = $1 and body like '%星河超商%'", [id])).length > 0);
 
   assert.equal((await admin.goto(url))!.status(), 404, "管理員看不到應徵者");
   await admin.goto(`${t.base}/candidates`);
   assert.equal(await admin.locator(`a[href$="${id}"]`).count(), 0);
   const inter = await t.as("iv@a.test");
   assert.equal((await inter.goto(url))!.status(), 404, "還沒指派的面試官看不到");
+  assert.equal((await inter.goto(`${t.base}/candidates/notice`))!.status(), 404);
+
+  const stored = async () => JSON.stringify((await t.db("select follow_ups from iv.resumes where candidate_id = $1", [id]))[0]!.follow_ups);
 
   // ---- 沒有同意 AI：不能送出，同一欄手動寫 ----
   const asks = lead.getByRole("textbox", { name: /^追問/ });
   const askAi = lead.getByRole("button", { name: /^請 ?AI/ });
-  await t.answer("resume", { follow_ups: [GOOD] });
+  t.answer("resume", { follow_ups: [GOOD] });
   await lead.reload();
   assert.ok(!(await askAi.count()) || await askAi.isDisabled(), "沒同意時不能按");
   await asks.first().fill("手動寫的追問");
   await lead.getByRole("button", { name: /^儲存追問/ }).click();
-  await said(lead);
+  await saved(lead, "手動寫的沒有存", async () => (await stored()).includes("手動寫的追問"));
   await lead.reload();
   assert.equal(await asks.first().inputValue(), "手動寫的追問");
 
@@ -114,7 +155,6 @@ export default async function candidates(t: Pages) {
   const notice = (await t.db("select id from iv.notices where tenant_id = $1 and body = $2", [boss.tenant_id, `告知 ${tag}`]))[0]!.id as string;
   await f.consent(boss.tenant_id, id, notice, "ai_score");
   const drafts = async () => Promise.all((await asks.all()).map((a) => a.inputValue()));
-  const stored = async () => JSON.stringify((await t.db("select follow_ups from iv.resumes where candidate_id = $1", [id]))[0]!.follow_ups);
   await lead.reload();
   await askAi.click();
   const confirm = lead.getByRole("button", { name: /^確認/ });
@@ -128,19 +168,63 @@ export default async function candidates(t: Pages) {
   assert.ok(!(await stored()).includes(GOOD.ask), "還沒按儲存就不存");
   await asks.nth((await drafts()).indexOf(GOOD.ask)).fill("改過的 AI 追問");
   await lead.getByRole("button", { name: /^儲存追問/ }).click();
-  await said(lead);
+  await saved(lead, "改過的草稿沒有存", async () => (await stored()).includes("改過的 AI 追問"));
   await lead.reload();
   assert.ok((await drafts()).includes("改過的 AI 追問"));
 
+  // ---- 等 AI 的時候：手動改、手動存都不用等；晚到的結果不蓋掉，按了才換 ----
+  const LATE = { ask: "督導六家店時，怎麼安排巡店？", quote: "負責 6 家店" };
+  const waiting = lead.getByText("AI 正在寫"), ready = lead.getByText("AI 寫好了");
+  const send = async () => { await askAi.click(); await confirm.click(); await waiting.waitFor(); };
+  const store = lead.getByRole("button", { name: /^儲存追問/ });
+  t.answer("resume", { follow_ups: [LATE] });
+  for (const choose of ["保留我的", "改用 AI 的版本"]) {
+    await lead.reload();
+    const back = await hold(lead), mine = `等的時候寫的，之後${choose}`;
+    await send();
+    if (choose === "保留我的") await t.look(lead, "candidates-asking");
+    await asks.first().fill(mine);
+    await store.click();
+    await saved(lead, "等 AI 的時候存不進去", async () => (await stored()).includes(mine));
+    assert.ok(await waiting.isVisible(), "存好時 AI 還沒回來");
+    await back();
+    await ready.waitFor();
+    assert.ok((await drafts()).includes(mine), "不蓋掉");
+    assert.ok(!(await drafts()).includes(LATE.ask));
+    if (choose === "保留我的") await t.look(lead, "candidates-late");
+    await lead.getByRole("button", { name: choose }).click();
+    await ready.waitFor({ state: "detached" });
+    assert.equal((await drafts()).includes(LATE.ask), choose !== "保留我的");
+    assert.ok(!(await stored()).includes(LATE.ask), "換上去也還是草稿");
+    // 前面自己存過一次，現在要能接著存，不會說成被別人改過
+    const more = `${choose}之後再加的`;
+    await asks.last().fill(more);
+    await store.click();
+    await saved(lead, "接著存不進去", async () => (await stored()).includes(more));
+    assert.equal((await stored()).includes(LATE.ask) || (await stored()).includes(mine), true);
+  }
+
+  // ---- 取消：馬上能繼續寫，晚到的結果不出現，也不算錯誤 ----
+  await lead.reload();
+  const late = await hold(lead), old = await drafts();
+  t.answer("resume", { follow_ups: [{ ask: "取消之後才到的", quote: GOOD.quote }] });
+  await send();
+  await lead.getByRole("button", { name: "取消" }).click();
+  await waiting.waitFor({ state: "detached" });
+  await late();
+  await lead.waitForTimeout(500);
+  assert.deepEqual(await drafts(), old);
+  assert.deepEqual([await ready.count(), await lead.locator("main").getByRole("alert").filter({ hasText: /\S/ }).count()], [0, 0]);
+
   // ---- AI 失敗：看得到原因，正在寫的字還在，照樣能存 ----
-  await t.answer("resume", undefined);
+  t.answer("resume", undefined);
   await asks.first().fill("失敗前正在寫的");
   await askAi.click();
   await confirm.click();
   await lead.getByRole("alert").filter({ hasText: /\S/ }).first().waitFor();
   assert.equal(await asks.first().inputValue(), "失敗前正在寫的");
   await lead.getByRole("button", { name: /^儲存追問/ }).click();
-  await said(lead);
+  await saved(lead, "AI 失敗後存不進去", async () => (await stored()).includes("失敗前正在寫的"));
   await lead.reload();
   assert.ok((await drafts()).includes("失敗前正在寫的"));
 
@@ -157,7 +241,7 @@ export default async function candidates(t: Pages) {
   assert.equal(await visitor.locator("input[type=checkbox][name=transcript]").count(), 1);
   lead.on("dialog", (d) => void d.accept());
   await lead.getByRole("button", { name: /^作廢/ }).first().click();
-  await said(lead);
+  await saved(lead, "沒有作廢", async () => (await t.db("select 1 from iv.invites where candidate_id = $1 and revoked_at is not null", [id])).length > 0);
   await visitor.reload();
   assert.equal(await visitor.locator("input[type=checkbox]").count(), 0);
 
@@ -172,7 +256,7 @@ export default async function candidates(t: Pages) {
   await lead.getByText(`請人工覆核 ${tag}`).waitFor();
   await lead.getByRole("textbox", { name: /^處理結果/ }).fill("已由人覆核");
   await lead.getByRole("button", { name: /^回覆/ }).click();
-  await said(lead);
+  await saved(lead, "沒有回覆", async () => (await t.db("select 1 from iv.requests where candidate_id = $1 and kind = 'review' and result is not null", [id])).length > 0);
   assert.deepEqual((await t.db("select result, handled_by from iv.requests where candidate_id = $1", [id]))[0], { result: "已由人覆核", handled_by: boss.account_id });
 
   // ---- 應徵者要求刪除：看得到、寫得了結果；資料不會因此自己不見 ----
@@ -184,15 +268,14 @@ export default async function candidates(t: Pages) {
   // 已經回覆過的那一筆可能也有欄位，找還空著的
   for (const box of await open.all()) if (!(await box.inputValue())) await box.fill("將在 7 天內刪除");
   await lead.getByRole("button", { name: /^回覆/ }).nth((await Promise.all((await open.all()).map((b) => b.inputValue()))).indexOf("將在 7 天內刪除")).click();
-  await said(lead);
+  await saved(lead, "沒有回覆刪除要求", async () => (await t.db("select 1 from iv.requests where candidate_id = $1 and kind = 'delete' and result is not null", [id])).length > 0);
   assert.equal((await t.db("select result from iv.requests where candidate_id = $1 and kind = 'delete'", [id]))[0]!.result, "將在 7 天內刪除");
   assert.equal((await t.db("select 1 from iv.candidates where id = $1", [id])).length, 1);
 
   // ---- 指派：面試官看得到內容，沒有任何可以改的 ----
-  await lead.reload(); // 上一個動作的「已儲存」不能算在這一次
   await lead.getByLabel("面試官").selectOption({ value: iv.account_id });
   await lead.getByRole("button", { name: "指派" }).click();
-  await said(lead);
+  await saved(lead, "沒有指派", async () => (await t.db("select 1 from iv.assignments where candidate_id = $1 and account_id = $2", [id, iv.account_id])).length > 0);
   await inter.goto(url);
   await inter.getByText("星河超商").first().waitFor();
   assert.equal(await inter.locator("main form, main textarea").count(), 0);

@@ -9,7 +9,8 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { chromium, devices, webkit, type Browser, type Page, type Request } from "playwright";
-import { fixtures, type Pages } from "../candidates-kit.ts";
+import type { Pages } from "../../scripts/pages-kit.ts";
+import { fixtures } from "../candidates-kit.ts";
 import { member, openJob } from "./candidates.ts";
 
 const ITEMS = ["transcript", "ai_score", "keep"] as const;
@@ -26,7 +27,7 @@ async function walk(t: Pages, browser: Browser, engine: "chrome" | "webkit") {
   const job = await openJob(t, tenant, boss.account_id, title);
   const company = (await t.db("select name from iv.tenants where id = $1", [tenant]))[0]!.name as string;
   // 內容故意不提撤回、刪除、AI、聯絡方式：那些是頁面一定要自己寫清楚的
-  const body = `第一段開頭\n${"我們會用你提供的資料安排這個職缺的面試。\n".repeat(400)}https://example.com/${"a".repeat(300)}\n最後一段結尾`;
+  const body = `第一段開頭\n${"我們會用你提供的資料安排這個職缺的面試。\n".repeat(200)}https://example.com/${"a".repeat(300)}\n最後一段結尾`;
   const notice = await f.notice(tenant, body, 23, "privacy.contact@example.com");
   const person = async (name = "林測試") => {
     const id = await f.candidate(tenant, job, name, "lin.test@example.com");
@@ -37,7 +38,8 @@ async function walk(t: Pages, browser: Browser, engine: "chrome" | "webkit") {
 
   const errors: string[] = [], elsewhere: string[] = [], leaked: string[] = [];
   const phone = async () => {
-    const page = await (await browser.newContext({ ...devices["iPhone 13"], viewport: { width: 375, height: 700 } })).newPage();
+    // 一倍解析度：告知很長，三倍時整頁截圖超過瀏覽器的上限，最下面的表單會拍不到
+    const page = await (await browser.newContext({ ...devices["iPhone 13"], deviceScaleFactor: 1, viewport: { width: 375, height: 700 } })).newPage();
     page.on("pageerror", (e) => errors.push(e.message));
     page.on("request", (r) => {
       if (/^https?:/.test(r.url()) && new URL(r.url()).origin !== t.base) elsewhere.push(r.url());
