@@ -18,7 +18,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: [typecheck, test, "test:pages", build]
+        # test:csp 會建置正式版，再用瀏覽器檢查安全規則，所以不用另外跑 build
+        run: [typecheck, test, "test:pages", "test:csp"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

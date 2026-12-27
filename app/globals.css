@@ -113,3 +113,7 @@ button:disabled { opacity: .55; cursor: default; }
   .bar:has(nav a:nth-child(6)) .brand { flex: 1 1 0; }
   .bar:has(nav a:nth-child(6)) nav { order: 1; flex: 1 0 100%; margin-inline: calc(-1 * var(--s2)); }
 }
+
+/* components/form.tsx：網頁程式還沒載入就送出的說明 */
+.unsent { display: none; }
+form:target > .unsent { display: block; }
