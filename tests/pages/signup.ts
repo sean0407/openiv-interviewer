@@ -423,7 +423,7 @@ export async function walk(t: Pages, browser: Browser, engine: "chrome" | "webki
   return done;
 }
 
-async function safari(): Promise<Browser | null> {
+export async function safari(): Promise<Browser | null> {
   const from = process.env.IV_WEBKIT_FROM;
   try {
     return await webkit.launch();

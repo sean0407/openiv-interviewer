@@ -12,7 +12,7 @@ const only = process.argv.includes("--pages");
 process.env.IV_NEED_WEBKIT = "1";
 
 function units(): number {
-  const r = spawnSync("node", ["--test", "--test-reporter=tap", "tests/signup.test.ts", "tests/signup-db.test.ts"], { encoding: "utf8" });
+  const r = spawnSync("node", ["--test", "--test-reporter=tap", "tests/signup.test.ts", "tests/signup-after.test.ts", "tests/signup-db.test.ts"], { encoding: "utf8" });
   const n = (what: string) => Number(new RegExp(`^# ${what} (\\d+)$`, "m").exec(r.stdout)?.[1] ?? NaN);
   if (r.status !== 0) console.error(r.stdout.split("\n").filter((x) => /^\s*not ok|error:/.test(x)).join("\n"));
   assert.deepEqual([r.status, n("fail"), n("skipped"), n("todo"), n("cancelled")], [0, 0, 0, 0, 0], "單元測試沒有全過");
@@ -23,9 +23,11 @@ function units(): number {
 async function pages(): Promise<number> {
   const { pages: t, problems, fresh, close } = await openPages();
   try {
-    const { both } = await import("./pages/signup.ts");
+    const { both } = await import("./pages/signup.ts"), { bothAfter } = await import("./pages/signup3-after.ts");
     await fresh();
-    const n = await both(t);
+    let n = await both(t);
+    await fresh();
+    n += await bothAfter(t);
     assert.deepEqual([...new Set(problems)], []);
     return n;
   } finally {
