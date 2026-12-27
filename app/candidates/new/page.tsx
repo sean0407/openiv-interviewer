@@ -5,6 +5,7 @@ import { Shell } from "../../../components/shell.tsx";
 import { jobs } from "../../../core/hiring.ts";
 import { context } from "../../../core/session.ts";
 import { add } from "../actions.ts";
+import { NameField } from "../name.tsx";
 
 export default async function New() {
   const { here, run } = await context();
@@ -23,7 +24,7 @@ export default async function New() {
               {mine.map((j) => <option key={j.id} value={j.id}>{j.title}</option>)}
             </select>
           </label>
-          <label>姓名<input name="name" required maxLength={120} autoComplete="off" /></label>
+          <NameField />
           <label>Email<input name="email" type="email" required maxLength={254} autoComplete="off" /></label>
           <p>姓名請填應徵者的全名。之後請 AI 整理履歷時，會用姓名和 Email 找出要遮蔽的地方。系統不會自動寄信給應徵者。</p>
           <button className="main">新增應徵者</button>

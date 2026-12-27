@@ -18,3 +18,10 @@ export function mailto(email: string) {
 }
 /** 升級前的告知頁沒有聯絡 Email，先填了這種佔位的地址。 */
 export const noContact = (email: string) => /\.invalid$/i.test(email);
+
+/** core/redact.ts 認不出來的姓名：中文只有一個字，也沒有兩個字母以上的外文名字。 */
+export function oneLetter(name: string) {
+  const han = name.match(/\p{Script=Han}/gu)?.length ?? 0, words = name.replace(/\p{Script=Han}+/gu, " ").match(/\p{L}[\p{L}\p{M}'’-]*/gu) ?? [];
+  return name.trim() !== "" && han < 2 && words.length < 2 && !words.some((w) => [...w].length > 1);
+}
+export const ONE_LETTER = "姓名只有一個字時，送 AI 之前程式認不出來，不會幫你遮住。請填全名。如果全名真的只有一個字，送出前請自己看過，把履歷裡的姓名刪掉。";

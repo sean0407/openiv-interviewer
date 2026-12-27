@@ -24,16 +24,19 @@ type Props = {
   body: string;
   follow_ups: FollowUp[];
   mark: string;
+  /** 姓名與 Email；遮蔽靠這兩欄，改過就要重看。 */
+  person: string;
   /** 不能請 AI 的原因；null 就是可以。 */
   blocked: string | null;
 };
-export function Work({ id, body: firstBody, follow_ups, mark: firstMark, blocked }: Props) {
+export function Work({ id, body: firstBody, follow_ups, mark: firstMark, person, blocked }: Props) {
   const [mark, setMark] = useState(firstMark);
   const [saving, setSaving] = useState<"" | "resume" | "asks">("");
   const [body, setBody] = useState(firstBody), [savedBody, setSavedBody] = useState(firstBody);
   const [rows, setRows] = useState(() => listed(follow_ups, false));
   /** 遮蔽後的履歷，等人看過確認。 */
-  const [shown, setShown] = useState<{ text: string; mark: string } | null>(null);
+  const [looked, setShown] = useState<{ text: string; mark: string; seen: string; person: string } | null>(null);
+  const shown = looked?.person === person ? looked : null;
   /** 被 AI 草稿換掉的內容，可以換回來。 */
   const [before, setBefore] = useState<Row[] | null>(null);
 
@@ -85,7 +88,7 @@ export function Work({ id, body: firstBody, follow_ups, mark: firstMark, blocked
   const look = async (f: FormData) => {
     f.set("candidate", id);
     const r = await preview(f);
-    if (r.data) setShown(r.data);
+    if (r.data) setShown({ ...r.data, person });
     return r;
   };
   const edit = (key: number, text: string) => setRows((now) => roomy(now.map((r) => (r.key === key ? { ...r, ask: text } : r))));
@@ -117,7 +120,7 @@ export function Work({ id, body: firstBody, follow_ups, mark: firstMark, blocked
               <div className={`long ${css.peek}`} role="region" aria-label="遮蔽後的內容" tabIndex={0}>{shown.text}</div>
               <p>AI 的草稿會填進下面的格子，換掉目前寫的內容。要按「儲存追問」才會存起來。</p>
               <div className="row">
-                <button type="button" className="main" disabled={why !== null} onClick={() => { setShown(null); setBefore(null); void ask.go({ candidate: id, mark: shown.mark }); }}>確認，送給 AI</button>
+                <button type="button" className="main" disabled={why !== null} onClick={() => { setShown(null); setBefore(null); void ask.go({ candidate: id, mark: shown.mark, seen: shown.seen }); }}>確認，送給 AI</button>
                 <button type="button" onClick={() => setShown(null)}>先不要送</button>
               </div>
             </div>
@@ -125,7 +128,7 @@ export function Work({ id, body: firstBody, follow_ups, mark: firstMark, blocked
           <AskNote ask={ask} />
           {before && (
             <div className="note ok asking">
-              <p role="status">AI 的草稿已填在下面，還沒儲存。請逐條看過，需要時修改。</p>
+              <p role="status">AI 的草稿已填在下面，標著「AI 草稿」，還沒儲存。請逐條看過，需要時修改。</p>
               {filled(before).length > 0 && <button type="button" onClick={() => { setRows(before); setBefore(null); }}>換回原本的內容</button>}
             </div>
           )}
@@ -135,9 +138,10 @@ export function Work({ id, body: firstBody, follow_ups, mark: firstMark, blocked
           <ol className={css.asks}>
             {rows.map((r, i) => (
               <li key={r.key}>
-                <label>追問 {i + 1}<textarea rows={2} value={r.ask} onChange={(e) => edit(r.key, e.target.value)} autoComplete="off" aria-describedby={r.quote ? `quote-${r.key}` : undefined} /></label>
+                {r.ai && <p id={`ai-${r.key}`}><span className="chip draft">AI 草稿</span></p>}
+                <label>追問 {i + 1}<textarea rows={2} value={r.ask} onChange={(e) => edit(r.key, e.target.value)} autoComplete="off" aria-describedby={[r.ai && `ai-${r.key}`, r.quote && `quote-${r.key}`].filter(Boolean).join(" ") || undefined} /></label>
                 {r.quote && <p id={`quote-${r.key}`} className={css.quote}>履歷原句：{r.quote}</p>}
-                {(r.ask || r.quote) && <button type="button" aria-label={`刪掉第 ${i + 1} 條`} onClick={() => setRows((now) => roomy(now.filter((x) => x.key !== r.key)))}>刪掉</button>}
+                {(r.ask || r.quote) && <button type="button" aria-label={`刪掉第 ${i + 1} 條${r.ai ? "（AI 草稿）" : ""}`} onClick={() => setRows((now) => roomy(now.filter((x) => x.key !== r.key)))}>刪掉</button>}
               </li>
             ))}
           </ol>

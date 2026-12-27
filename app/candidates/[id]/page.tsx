@@ -10,8 +10,9 @@ import { context } from "../../../core/session.ts";
 import { assign, revoke, unassign, withdraw } from "../actions.ts";
 import css from "../candidates.module.css";
 import { Sure } from "../confirm.tsx";
-import { ITEM, noContact, STATUS, TONE, when } from "../words.ts";
+import { ITEM, noContact, ONE_LETTER, oneLetter, STATUS, TONE, when } from "../words.ts";
 import { MakeLink } from "./link.tsx";
+import { EditPerson } from "./person.tsx";
 import { Reply } from "./reply.tsx";
 import { Work } from "./work.tsx";
 
@@ -35,7 +36,7 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
     <div>
       <div className="head"><h1>{c.name}</h1><span className={`chip ${TONE[c.status]}`}>{STATUS[c.status]}</span></div>
       {c.job_title && <p>應徵：{c.job_title}</p>}
-      {c.lead && <p>{c.email}</p>}
+      {c.lead && <><p>{c.email}</p><EditPerson key={c.id} id={c.id} now={{ name: c.name, email: c.email }} /></>}
     </div>
   );
 
@@ -67,6 +68,7 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
   return (
     <Shell>
       {head}
+      {c.lead && oneLetter(c.name) && <p className="note bad">{ONE_LETTER}</p>}
       {waiting > 0 && <p className="note bad">應徵者有 {waiting} 筆要求等你處理。<a href="#requests">去處理</a></p>}
 
       <section className="card stack">
@@ -113,7 +115,7 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
         ))}
       </section>
 
-      <Work key={c.id} id={c.id} body={c.resume.body} follow_ups={c.resume.follow_ups} mark={c.resume.mark} blocked={blocked} />
+      <Work key={c.id} id={c.id} body={c.resume.body} follow_ups={c.resume.follow_ups} mark={c.resume.mark} person={`${c.name}\n${c.email}`} blocked={blocked} />
 
       <section className="card stack">
         <h2 className={css.tight}>誰來面試</h2>
@@ -149,12 +151,7 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
                 <div><h3>{KIND[r.kind]}</h3><p>{when(r.created_at)} 提出</p></div>
                 {r.body && <p className="long">{r.body}</p>}
                 {r.kind === "delete" && r.result === null && <p className="note bad">這只是要求，系統不會自動刪除資料。請先確認公司要怎麼處理，再把結果和時間寫給應徵者。</p>}
-                {r.result === null ? <Reply id={r.id} result={null} what={KIND[r.kind]} /> : (
-                  <>
-                    <p className={css.quote}>{r.handled_by}已回覆：{r.result}</p>
-                    <details className={css.more}><summary>修改回覆</summary><Reply id={r.id} result={r.result} what={KIND[r.kind]} /></details>
-                  </>
-                )}
+                <Reply id={r.id} result={r.result} by={r.handled_by} what={KIND[r.kind]} />
               </li>
             ))}
           </ul>

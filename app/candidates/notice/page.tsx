@@ -1,12 +1,11 @@
 // 告知頁：應徵者打開連結時看到的公司說明。管理員發布，負責人只能看。
 import { notFound } from "next/navigation";
-import { Form } from "../../../components/form.tsx";
 import { Shell } from "../../../components/shell.tsx";
 import { notices, type Notice } from "../../../core/candidates.ts";
 import { context } from "../../../core/session.ts";
-import { publish } from "../actions.ts";
 import css from "../candidates.module.css";
 import { mailto, noContact, when } from "../words.ts";
+import { Write } from "./write.tsx";
 
 const Version = ({ n }: { n: Notice }) => (
   <>
@@ -46,17 +45,7 @@ export default async function NoticePage() {
             </ul>
             <p>公司名稱、職缺、三項同意的說明、怎麼撤回與提出要求，系統會自動寫在應徵者的頁面上，不用重複。</p>
           </div>
-          <Form action={publish} className="stack">
-            <label>告知內容<textarea name="body" rows={12} required defaultValue={now?.body} /></label>
-            <div className="pair">
-              <label>備份保留天數<input name="days" type="number" inputMode="numeric" min={0} max={3650} step={1} required defaultValue={now?.backup_days} aria-describedby="days-help" /></label>
-              <label>聯絡 Email<input name="contact" type="email" required maxLength={254} autoComplete="off" defaultValue={missing ? undefined : now?.contact_email} aria-describedby="contact-help" /></label>
-            </div>
-            <p id="days-help">備份保留天數：資料刪除之後，備份還會留幾天。不清楚的話，請問負責系統的人。</p>
-            <p id="contact-help">聯絡 Email：應徵者看得到。建議用公司的公用信箱，不要用個人信箱。</p>
-            <p>發布後不能修改或收回，要調整就再發布一版。已經傳給應徵者的連結，看到的還是當時那一版。</p>
-            <button className="main">發布新版本</button>
-          </Form>
+          <Write now={now ? { version: now.version, body: now.body, backup_days: now.backup_days, contact: missing ? undefined : now.contact_email } : null} />
         </section>
       )}
       {now && <section className="card stack"><h2 className={css.tight}>目前的版本（第 {now.version} 版）</h2><Version n={now} /></section>}
