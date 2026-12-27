@@ -132,7 +132,13 @@ export async function openPostgres() {
         return step(q);
       }, app))));
     }
-    return { owner: asDb(ownerSql), app, close, program, inTurn, together };
+    /** 另一個登入帳號，和正式環境一樣：NOINHERIT，只屬於 group。url 給要自己連線的程式用。 */
+    const login = async (name: string, group: string) => {
+      await ownerSql.unsafe(`create role ${name} login noinherit password 'test-only'`);
+      await ownerSql.unsafe(`grant ${group} to ${name}`);
+      return { db: asDb(connect(name, "iv", 4)), url: `postgres://${name}:test-only@127.0.0.1:${port}/iv` };
+    };
+    return { owner: asDb(ownerSql), app, close, program, inTurn, together, login };
   } catch (e) {
     await close();
     throw e;
