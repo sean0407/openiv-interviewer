@@ -30,10 +30,14 @@ jobs:
       - run: npm ci
       - if: matrix.run == 'typecheck'
         run: npx next typegen
-      # 主機已有 Chrome；這一步補上中文字型，截圖才看得到字
+      # 主機已有 Chrome；這一步補上中文字型（截圖才看得到字）和 WebKit（iPhone 瀏覽器的核心）
       - if: matrix.run == 'test:pages'
-        run: npx playwright install --with-deps chromium
-      - run: npm run ${{ matrix.run }}
+        run: npx playwright install --with-deps chromium webkit
+      - run: npm run ${{ matrix.run }} | tee out.txt
+        shell: bash
+      # 本機沒有 WebKit 可以略過，雲端不行
+      - if: matrix.run == 'test:pages'
+        run: "! grep 略過 out.txt"
       - if: always() && matrix.run == 'test:pages'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
