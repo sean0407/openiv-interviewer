@@ -74,6 +74,7 @@ export const MESSAGES: Record<string, string> = {
   signup_expired: "驗證碼已失效，請重新寄一次。",
   signup_tries: "輸入錯誤太多次，這組驗證碼已失效，請重新寄一次。",
   bad_code: "驗證碼不正確，請看信裡的 6 位數字。",
+  no_candidate_words: "沒有可以送給 AI 的應徵者回答。請先看逐字稿的說話者有沒有標對，或直接由人評分。",
   signup_same_step: "這次沒有完成，請再按一次。",
   tax_id_taken: "這個統編已經註冊。如果是你剛剛開通的，直接登入就可以；不是的話，請聯絡你們公司的管理員。"
 };

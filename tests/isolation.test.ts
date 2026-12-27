@@ -88,7 +88,7 @@ test("the app holds exactly these rights and nothing else", async () => {
     from pg_attribute t join pg_class c on c.oid = t.attrelid, aclexplode(t.attacl) x
     where c.relnamespace = 'iv'::regnamespace and x.grantee = 'iv_app'::regrole group by c.relname, x.privilege_type order by 1`));
   assert.deepEqual(columns.map((r) => r.r), [
-    "ai_scores INSERT id,interview_id,line_ids,model,reason,score,skill_id,standard_id,tenant_id",
+    "ai_scores INSERT id,interview_id,line_ids,model,quotes,reason,score,skill_id,standard_id,tenant_id",
     "assignments INSERT account_id,candidate_id,tenant_id",
     // 沒有 id：流水號的缺號會透露有人寫了看不到的東西
     "audit SELECT action,actor,at,detail,target,tenant_id",
