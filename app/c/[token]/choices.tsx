@@ -29,14 +29,14 @@ const ALL: { item: Item; label: string; about: ReactNode }[] = [
 const NOW = (c: Choice) => (c === null ? "還沒回答" : c ? "同意" : "不同意");
 const SEEN = (c: Choice) => (c === null ? "" : c ? "yes" : "no");
 
-/** now 是公司目前記下的狀態，只在自己送出成功後更新；舊分頁再送出同意時，伺服器才認得出來。 */
-export function Choices({ token, choices }: { token: string; choices: Choices }) {
+/** later：連結不能用之後要找誰。now 是公司目前記下的狀態，只在自己送出成功後更新；舊分頁再送出同意時，伺服器才認得出來。 */
+export function Choices({ token, choices, later }: { token: string; choices: Choices; later: string }) {
   const [now, setNow] = useState(choices);
   const [picked, setPicked] = useState(() => Object.fromEntries(ALL.map(({ item }) => [item, choices[item] === true])) as Record<Item, boolean>);
   const send = async (f: FormData) => {
     const sent = picked, { data = [], ...said } = await choose(f);
     setNow((n) => ({ ...n, ...Object.fromEntries(data.map((item) => [item, sent[item]])) }));
-    return said;
+    return said.ok ? { ...said, ok: `${said.ok}${later}` } : said;
   };
   const waiting = ALL.some(({ item }) => now[item] !== null) && ALL.some(({ item }) => picked[item] !== (now[item] === true));
   return (

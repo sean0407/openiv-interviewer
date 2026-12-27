@@ -20,6 +20,7 @@ export default async function Visit({ params }: { params: Promise<{ token: strin
   if (!v) notFound();
   const { notice } = v;
   const contact = noContact(notice.contact_email) ? <>請聯絡當初傳連結給你的人</> : <a href={mailto(notice.contact_email)}>{notice.contact_email}</a>;
+  const later = noContact(notice.contact_email) ? "連結到期或失效後，請聯絡當初傳連結給你的人。" : `連結到期或失效後，請寄信到 ${notice.contact_email}。`;
   return (
     <main className={css.visit}>
       <div>
@@ -34,7 +35,7 @@ export default async function Visit({ params }: { params: Promise<{ token: strin
           <li><strong>看什麼</strong><span>你提供的履歷和面試紀錄。逐字稿和 AI 整理的內容，要你同意才會有。</span></li>
           <li><strong>誰做決定</strong><span>要不要錄取，由公司的人決定。AI 只提供參考，不會替公司做決定。</span></li>
           <li><strong>留多久</strong><span>這次應徵期間會留著，結束後由公司處理，期限請看下面公司的完整說明。你也可以隨時要求刪除。刪除之後，{notice.backup_days > 0 ? `備份最多再留 ${notice.backup_days} 天。` : "備份也不會保留。"}</span></li>
-          <li><strong>可以反悔嗎</strong><span>可以。用同一個連結就能撤回同意，或要求更正、刪除。</span></li>
+          <li><strong>可以反悔嗎</strong><span>可以。連結有效時，用同一個連結就能撤回同意，或要求更正、刪除。{later}</span></li>
           <li><strong>有問題找誰</strong><span>{contact}</span></li>
           <li><strong>連結用到</strong><span>{when(v.expires_at)}。這是你專屬的連結，請不要傳給別人。</span></li>
         </ul>
@@ -51,7 +52,7 @@ export default async function Visit({ params }: { params: Promise<{ token: strin
           <h2>三件事，由你決定</h2>
           <p>每一項都可以分開選。不同意不會影響你參加面試，公司會改由人來記錄和評估。</p>
         </div>
-        <Choices token={token} choices={v.choices} />
+        <Choices token={token} choices={v.choices} later={later} />
         <p>想反悔時，取消勾選再送出，就是撤回。撤回後，公司會停止新的記錄或 AI 處理。之前已經存下的內容還會留著，想刪掉的話，請在下面提出要求。</p>
       </section>
 

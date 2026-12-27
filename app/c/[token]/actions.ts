@@ -21,7 +21,7 @@ export async function choose(f: FormData): Promise<Result<Item[]>> {
     }
     saved.push(...part.map((a) => a.item));
   }
-  return { ok: "已記下你的選擇。之後想改，用同一個連結就可以。", data: saved };
+  return { ok: "已記下你的選擇。連結有效時，用同一個連結就能再改。", data: saved };
 }
 export const request = async (f: FormData): Promise<Result> =>
   actPublic("已提出。公司回覆後，你會在下面看到。", async (q) => { await submitRequest(q, f.get("token"), f.get("kind"), f.get("body")); });
