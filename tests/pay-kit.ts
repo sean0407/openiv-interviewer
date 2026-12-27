@@ -67,10 +67,10 @@ export const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 /** 測試環境的設定，全部是編的。 */
 export const ENV: Record<string, string> = {
   ECPAY_MODE: "test", PUBLIC_BASE_URL: "https://pay.example.com",
-  ECPAY_MERCHANT_ID: SHOP.merchant, ECPAY_HASH_KEY: SHOP.key, ECPAY_HASH_IV: SHOP.iv, ECPAY_CREDIT_CHECK: SHOP.check,
+  ECPAY_MERCHANT_ID: SHOP.merchant, ECPAY_HASH_KEY: SHOP.key, ECPAY_HASH_IV: SHOP.iv,
   ECPAY_INVOICE_MERCHANT_ID: BILL.merchant, ECPAY_INVOICE_HASH_KEY: BILL.key, ECPAY_INVOICE_HASH_IV: BILL.iv
 };
-export const PATH = { query: "/Cashier/QueryTradeInfo/V5", detail: "/CreditDetail/QueryTrade/V2", act: "/CreditDetail/DoAction", issue: "/B2CInvoice/Issue", find: "/B2CInvoice/GetIssue", void: "/B2CInvoice/Invalid", allow: "/B2CInvoice/Allowance", more: "/1.0.0/CreditDetail/QueryTrade", code: "/B2CInvoice/CheckBarcode", tax: "/B2CInvoice/GetCompanyNameByTaxID" };
+export const PATH = { query: "/Cashier/QueryTradeInfo/V5", detail: "/1.0.0/CreditDetail/QueryTrade", act: "/CreditDetail/DoAction", issue: "/B2CInvoice/Issue", find: "/B2CInvoice/GetIssue", void: "/B2CInvoice/Invalid", allow: "/B2CInvoice/Allowance", code: "/B2CInvoice/CheckBarcode", tax: "/B2CInvoice/GetCompanyNameByTaxID" };
 
 /** 程式印出來的每一行，最後檢查有沒有卡號、金鑰與個資。 */
 const said: string[] = [];
@@ -80,7 +80,7 @@ for (const k of ["log", "info", "warn", "error", "debug"] as const) {
 }
 // 數字的要單獨出現才算：時間的微秒、隨機編號裡剛好有同樣的數字不算
 const alone = (n: string) => `(?<![0-9A-Za-z.-])${n}(?![0-9A-Za-z-])`;
-const SECRET = new RegExp([SHOP.key, SHOP.iv, BILL.key, BILL.iv, CARD.auth_code, ...[SHOP.check, CARD.card6no, CARD.card4no].map(alone)].join("|"));
+const SECRET = new RegExp([SHOP.key, SHOP.iv, BILL.key, BILL.iv, CARD.auth_code, ...[CARD.card6no, CARD.card4no].map(alone)].join("|"));
 export const clean = (what: string, v: unknown) => assert.doesNotMatch(typeof v === "string" ? v : inspect(v, { depth: 9, maxArrayLength: null, maxStringLength: null }), SECRET, `${what}有卡號或金鑰`);
 
 export type Pg = Awaited<ReturnType<typeof openPostgres>>;
@@ -218,7 +218,7 @@ export async function world(pg: Pg, { credits = 0, tax = taxId(), at, live = fal
       assert.deepEqual(ec.problems, []);
       clean("程式的記錄", said.join("\n"));
       const about = await c.sys("select email as x from iv.memberships where tenant_id = $1 union select name from iv.tenants where id = $1 union select tax_id from iv.pay_orders where tenant_id = $1 union select buyer_name from iv.pay_orders where tenant_id = $1 union select barcode from iv.pay_orders where tenant_id = $1", [c.tenant]);
-      for (const x of [name, ...about.map((r) => r.x as string | null), "餘額不足", "系統忙碌", "載具有誤", "檢查碼驗證失敗", "無法作廢", "Forbidden", "<html"]) if (x) assert.ok(!own().some((l) => l.includes(x)), `記錄裡有個資或綠界的原文：${x}`);
+      for (const x of [name, ...about.map((r) => r.x as string | null), "更新失敗", "訂單不存在", "Cant not find", "系統忙碌", "無效的手機條碼", "可折讓的金額", "檢查碼驗證失敗", "無法作廢", "Forbidden", "<html"]) if (x) assert.ok(!own().some((l) => l.includes(x)), `記錄裡有個資或綠界的原文：${x}`);
       const tables = await c.sys("select relname from pg_class where relnamespace = 'iv'::regnamespace and relkind = 'r'");
       for (const { relname } of tables) clean(`資料表 ${relname} `, (await c.sys(`select t::text as x from iv.${relname} t`)).map((r) => r.x).join("\n"));
       assert.ok((await c.sum()) >= 0, "餘額是負的");

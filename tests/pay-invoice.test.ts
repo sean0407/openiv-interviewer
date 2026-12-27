@@ -142,10 +142,10 @@ describe("發票服務出問題", () => {
 });
 
 const CODE = "/ZZZZZZZ";
-/** 用手機條碼付款；wrong：下單後條碼停用了，發票開不成 */
+/** 用手機條碼付款；wrong：發票因為條碼被拒。實測只有格式錯才會拒（5000032），不存在的照開；這是萬一遇到時的退路 */
 async function mobile(w: World, wrong = true) {
   const o = await w.paid("pack20", { carrier: "mobile", barcode: CODE });
-  if (wrong) w.ec.wrong(CODE);
+  if (wrong) w.ec.spoil(CODE);
   return o;
 }
 const barcode = async (w: World, o: { id: string }) => (await w.row(o)).barcode as string | null;
@@ -357,6 +357,29 @@ describe("退款之後的發票", () => {
       const x = only(w);
       assert.deepEqual([x.void, x.allowances], status === "void" ? [true, []] : [false, [2490]]);
       assert.deepEqual((await w.show(o.id)).invoice, { status, number: x.number });
+    }, { at: "2027-02-27T10:00:00+08:00" });
+  // 實測（2026-12-28）：已經折讓完的再折讓，回 2000035；沒折讓過的發票，剩餘可折讓是全額
+  for (const [name, path, how, sent] of [
+    ["回 2000035，但查到的剩餘不是 0", PATH.find, (v) => ({ ...v, IIS_Remain_Allowance_Amt: 2490 }), true],
+    ["回 2000035，但查不到剩餘多少", PATH.find, (v) => ({ ...v, IIS_Remain_Allowance_Amt: null }), true],
+    ["剩餘是 0，但回的是別的錯誤", PATH.allow, () => ({ RtnCode: 5000004, RtnMsg: "超過可折讓金額，無法折讓" }), true],
+    ["剩餘是全額，回的是別的錯誤", PATH.allow, () => ({ RtnCode: 1999999, RtnMsg: "該發票可折讓的金額已經為 0 元" }), false]
+  ] as [string, string, (v: Record<string, any>) => Record<string, any>, boolean][])
+    check(`折讓沒收到成功的回覆（${name}）：不當成折讓好了；看得出做成了才算，只折讓一次`, async (w) => {
+      const o = await w.paid();
+      await w.sweep();
+      w.ec.trouble(PATH.void, "down", 99);
+      await w.refund(o.id);
+      await w.sweep();
+      w.until("2027-03-14T09:00:00+08:00");
+      if (sent) { w.ec.trouble(PATH.allow, "lost"); await w.sweep(); assert.deepEqual(only(w).allowances, [2490]); }
+      w.ec.edit(path, how);
+      for (let i = 0; i < 3; i++) await later(w, 4 * HOUR);
+      assert.equal((await w.show(o.id)).invoice!.status, "issued");
+      w.ec.edit(path);
+      await later(w, 4 * HOUR);
+      assert.equal((await w.show(o.id)).invoice!.status, "allowance");
+      assert.deepEqual([only(w).allowances, only(w).void], [[2490], false]);
     }, { at: "2027-02-27T10:00:00+08:00" });
   check("11、12 月的發票跨年：1 月 14 日起改開折讓；折讓沒收到回覆也只開一次", async (w) => {
     const o = await w.paid();

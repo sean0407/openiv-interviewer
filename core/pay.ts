@@ -2,7 +2,7 @@
 // 等綠界的時候不能開著資料庫交易。綠界的回覆看不懂就丟 Unclear，不記成功也不記失敗，留給下一次排程。
 // 記錄只寫代碼：綠界的原文可能有卡號片段，不能記，也不能存。
 // 綠界文件（https://developers.ecpay.com.tw 底下）：檢查碼 /2902/、產生訂單 /2862/ 與 /2866/、付款結果通知 /2878/、額外欄位 /5675/、查詢訂單 /2890/、
-//   請退款 /2885/ 與流程 /2883/、信用卡明細 /2894/、用訂單編號查明細 /9088/、統一編號 /32089/、手機條碼 /7886/、開立發票 /7896/、作廢 /7906/、折讓 /7901/、查發票 /7923/、加密 /7958/
+//   請退款 /2885/ 與流程 /2883/、用訂單編號查信用卡明細 /9088/、統一編號 /32089/、手機條碼 /7886/、開立發票 /7896/、作廢 /7906/、折讓 /7901/、查發票 /7923/、加密 /7958/
 import { createCipheriv, createDecipheriv, createHash, timingSafeEqual } from "node:crypto";
 import { as, db, payDb, type Db, type Query, type Row } from "./db.ts";
 import { codeOf, messageOf, UserError } from "./errors.ts";
@@ -15,7 +15,7 @@ export const PLANS: Record<Plan, { credits: number; amount: number }> = { pack20
 
 type Keys = { merchant: string; key: string; iv: string };
 /** 有金鑰，不能送到瀏覽器，也不能印出來。 */
-export type Config = { mode: "test" | "live"; base: string; seller: { name: string; tax_id: string } | null; shop: Keys & { check: string }; bill: Keys };
+export type Config = { mode: "test" | "live"; base: string; seller: { name: string; tax_id: string } | null; shop: Keys; bill: Keys };
 /** sales 是 false：只停止下單。wrong：設定哪裡寫錯，只有變數名稱。 */
 export type Setup = { config: Config | null; sales: boolean; wrong: string | null };
 export type Deps = Setup & { on: Db; sys: Db; fetch: typeof fetch; now: () => number };
@@ -74,7 +74,7 @@ export function payConfig(env: Env): Config | null {
   });
   const keys = (name: string): Keys => ({ merchant: need(`${name}MERCHANT_ID`, /^[0-9A-Za-z]{1,10}$/), key: need(`${name}HASH_KEY`, /^[\x21-\x7e]{16}$/), iv: need(`${name}HASH_IV`, /^[\x21-\x7e]{16}$/) });
   const seller = mode === "live" || env.ECPAY_SELLER_NAME?.trim() || env.ECPAY_SELLER_TAX_ID?.trim() ? { name: need("ECPAY_SELLER_NAME"), tax_id: need("ECPAY_SELLER_TAX_ID", taxOk) } : null;
-  return { mode, base: new URL(base).origin, seller, shop: { ...keys("ECPAY_"), check: need("ECPAY_CREDIT_CHECK", /^\d+$/) }, bill: keys("ECPAY_INVOICE_") };
+  return { mode, base: new URL(base).origin, seller, shop: keys("ECPAY_"), bill: keys("ECPAY_INVOICE_") };
 }
 /** 不丟錯。設定寫錯或缺少只關掉付款，網站照常；PAY_SALES 寫錯先當作停賣。 */
 export function paySetup(env: Env): Setup {
@@ -117,7 +117,7 @@ function fromTaipei(v: unknown): Date {
   if (Number.isNaN(at.getTime())) throw new Unclear("bad_time");
   return at;
 }
-/** 信用卡明細的時間：文件 2894 寫 yyyy/MM/dd HH:mm:ss，範例卻是「2016/5/12 下午 07:09:17」，兩種都認，小時一位或兩位數都收。其他的不猜。 */
+/** 信用卡明細的時間：文件 9088 寫 yyyy/MM/dd HH:mm:ss，實測早上的一樣；下午的還沒實測，舊的明細（/2894/）範例是「2016/5/12 下午 07:09:17」，兩種都認，小時一位或兩位數都收。其他的不猜。 */
 function cardTime(v: unknown): number {
   const m = /^(\d{4})\/(\d\d?)\/(\d\d?) (?:(上午|下午) )?(\d\d?)(:\d\d:\d\d)$/.exec(String(v)), h = Number(m?.[5]);
   if (!m || (m[4] && (h < 1 || h > 12))) throw new Unclear("auth_time_unreadable");
@@ -220,7 +220,11 @@ export async function buy(d: Deps, who: Staff, input: Record<string, unknown>): 
       const on = { ...d, config };
       // 只有檢查碼錯才擋；查不到公司名稱不代表不存在
       if (Number((await check(on, "下單前的統編", TAX, { UnifiedBusinessNo: ask!.tax }))?.RtnCode) === 1200125) return no("tax_id_unknown");
-      if (carrier === "mobile" && (await barcodeExists(on, "下單前的手機條碼", barcode!)) === false) return no("barcode_unknown");
+    }
+    // 不存在的條碼，綠界照樣開得成發票，買的人收不到。所以要確定存在才放行；問不到就請他等一下，或改選綠界載具
+    if (carrier === "mobile") {
+      const exists = ask!.tax ? await barcodeExists({ ...d, config }, "下單前的手機條碼", barcode!) : null;
+      if (!exists) return no(exists === false ? "barcode_unknown" : "barcode_unchecked");
     }
     const o = await as(who, async (q) => {
       const [made] = await q("select * from iv.pay_start($1, $2, $3, $4, $5, $6)", given());
@@ -283,34 +287,36 @@ export const orders = (d: Deps, who: Staff): Promise<Order[]> => as(who, async (
 // ---- 退款 ----
 const HOUR = 3600_000, DAY = 24 * HOUR;
 type Step = "N" | "E" | "R";
-/** 看信用卡明細決定下一步（文件 2883）。done：已經放棄或已經全額退刷。沒寫在文件裡的組合一律 Unclear。 */
+/** 明細長這樣時的下一步：交易狀態，接著每一筆關帳紀錄的正負與狀態。done：已經放棄或已經全額退刷。文件兩種「取消」拼法都有，實測是 Cancelled。 */
+const NEXT = new Map<string, Step | "done">([
+  ["Authorized", "N"], ["Operation canceled|+Operation canceled", "N"], ["To be captured|+To be captured", "E"], ["Captured|+Captured", "R"],
+  ["Cancelled", "done"], ["Canceled", "done"],
+  ["To be captured|+Captured|-To be captured", "done"], ["Captured|+Captured|-To be captured", "done"], ["Captured|+Captured|-Captured", "done"]
+]);
+/** 用訂單編號查信用卡明細（文件 9088），決定下一步。沒列在 NEXT 的組合一律 Unclear。沒有授權單號的順便補上。 */
 async function nextStep(d: Open, o: Row): Promise<Step | "done"> {
-  const { shop } = d.config;
-  const text = await ask(d, "/CreditDetail/QueryTrade/V2", { MerchantID: shop.merchant, CreditRefundId: o.auth_no, CreditAmount: String(o.amount), CreditCheckCode: shop.check });
-  let v: Row, rows: { status: string; amount: number }[];
-  try {
-    const r = JSON.parse(text) as Row;
-    v = r.RtnValue;
-    rows = (v.close_data as Row[]).map((c) => ({ status: String(c.status), amount: Number(c.amount) }));
-    // 我們只做全額，所以每一筆都是全額
-    if (r.RtnMsg || authNo(v.TradeID) !== authNo(o.auth_no) || Number(v.amount) !== o.amount || !rows.every((c) => Math.abs(c.amount) === o.amount)) throw new Error();
-  } catch { throw new Unclear("detail_unreadable"); }
-  // 授權單號可能補錯，或和別筆重複：授權時間差超過 1 天就是別筆的，不能看它的狀態
-  if (Math.abs(cardTime(v.authtime) - o.paid_at.getTime()) > DAY) {
+  const r = await sealed(d, `${hosts(d.config).more}/1.0.0/CreditDetail/QueryTrade`, d.config.shop, { MerchantTradeNo: o.trade_no }), v = r.RtnValue, list = r.CloseData;
+  // 還沒付成、查無這張（實測 10000185）、檢核失敗：都不代表退了
+  if (r.RtnMsg !== "" || (r.RtnCode !== undefined && Number(r.RtnCode) !== 1)) throw new Unclear("detail_missing");
+  // 沒有關帳紀錄時是空物件
+  const rows: Row[] | null = Array.isArray(list) ? list : list && typeof list === "object" && !Object.keys(list).length ? [] : null;
+  const found = authNo(v?.TradeID);
+  if (!rows || !found || ![v, ...rows].every((c) => typeof c?.Status === "string" && Number.isInteger(c.Amount))) throw new Unclear("detail_unreadable");
+  // 我們只做全額，所以每一筆都是全額。任何一項和訂單對不上就是別筆的，不能看它的狀態
+  const differs = o.auth_no && found !== authNo(o.auth_no) ? "auth_no_differs" : v.Amount !== o.amount || rows.some((c) => Math.abs(c.Amount) !== o.amount) ? "amount_differs"
+    : Math.abs(cardTime(v.AuthTime) - o.paid_at.getTime()) > DAY ? "auth_time_differs" : null;
+  if (differs) {
     await d.sys.tx((q) => q("select iv.pay_auth_bad($1, $2, $3)", [o.id, o.tries, new Date(d.now())]));
-    throw new Unclear("auth_time_differs");
+    throw new Unclear(differs);
   }
-  // 退刷是關帳之後再多一筆，負的還是正的文件沒寫清楚，兩種都認
-  const live = rows.filter((c) => c.status === "要關帳" || c.status === "已關帳"), [shot] = live, last = rows.at(-1);
-  if (!shot) {
-    const fits = rows.every((c) => c.amount > 0 && ["操作取消", "已取消"].includes(c.status));
-    if (fits && v.status === "已取消") return "done";
-    if (fits && (last ? last.status === "操作取消" : v.status === "已授權")) return "N";
-  } else if (v.status !== "已取消" && shot.amount > 0 && last === live.at(-1)) {
-    if (live.length === 2 && shot.status === "已關帳") return "done";
-    if (live.length === 1 && rows.every((c) => c.amount > 0)) return shot.status === "要關帳" ? "E" : "R";
+  if (!o.auth_no) {
+    // 已經付款的只會補上授權單號
+    await d.sys.tx((q) => q("select iv.pay_paid($1, $2, $3, $4, $5)", [o.trade_no, o.amount, o.ecpay_no, found, o.paid_at]));
+    o.auth_no = found;
   }
-  throw new Unclear("detail_unknown_state");
+  const step = NEXT.get([v.Status, ...rows.map((c) => (c.Amount > 0 ? "+" : "-") + c.Status)].join("|"));
+  if (!step) throw new Unclear("detail_unknown_state");
+  return step;
 }
 /** 做成是 true，綠界明確說沒做是 false；看不懂、斷線都丟錯。 */
 async function act(d: Open, o: Row, Action: Step): Promise<boolean> {
@@ -339,14 +345,6 @@ async function giveBack(d: Open, o: Row, first: boolean): Promise<"sent" | "seen
 }
 /** o 是 iv.pay_refund 或 iv.pay_next 給的那一列。first：剛按下退款；排程接手的不知道之前送出過什麼，不能當作沒退。 */
 async function settleRefund(d: Open, o: Row, first: boolean): Promise<"refunded" | "refunding" | "refund_failed"> {
-  if (!o.auth_no) {
-    // 用訂單編號找；找不到就停在退款中，還沒送過任何動作
-    const { RtnMsg, RtnValue: v } = await sealed(d, `${hosts(d.config).more}/1.0.0/CreditDetail/QueryTrade`, d.config.shop, { MerchantTradeNo: o.trade_no }), found = authNo(v?.TradeID);
-    if (RtnMsg || !found || Number(v.Amount) !== o.amount) throw new Unclear("auth_missing");
-    // 已經付款的只會補上授權單號
-    await d.sys.tx((q) => q("select iv.pay_paid($1, $2, $3, $4, $5)", [o.trade_no, o.amount, o.ecpay_no, found, o.paid_at]));
-    o = { ...o, auth_no: found };
-  }
   const how = await giveBack(d, o, first), now = new Date(d.now());
   if (how === "sent") {
     await d.sys.tx((q) => q("select iv.pay_refunded($1, $2)", [o.id, now]));
@@ -396,7 +394,7 @@ async function lookUp(d: Open, o: Row) {
 }
 
 /** 用自訂編號查發票。確定沒有是 null；其他查不到的原因丟錯。 */
-async function findInvoice(d: Open, i: Row): Promise<{ number: string; at: Date; voided: boolean; left: number } | null> {
+async function findInvoice(d: Open, i: Row): Promise<{ number: string; at: Date; voided: boolean; left: unknown } | null> {
   const r = await bill(d, "/B2CInvoice/GetIssue", { RelateNumber: i.relate_no });
   if (Number(r.RtnCode) !== 1) {
     // 文件沒有列出查無資料的代碼，只能看文字；認不得的當作不確定
@@ -404,7 +402,7 @@ async function findInvoice(d: Open, i: Row): Promise<{ number: string; at: Date;
     throw new Unclear(`invoice_find_${r.RtnCode}`);
   }
   if (String(r.IIS_Relate_Number).toLowerCase() !== i.relate_no.toLowerCase() || Number(r.IIS_Sales_Amount) !== i.amount || String(r.IIS_Issue_Status) !== "1" || !/^[A-Z]{2}\d{8}$/.test(r.IIS_Number) || !["0", "1"].includes(String(r.IIS_Invalid_Status))) throw new Unclear("invoice_differs");
-  return { number: r.IIS_Number, at: fromTaipei(r.IIS_Create_Date), voided: String(r.IIS_Invalid_Status) === "1", left: Number(r.IIS_Remain_Allowance_Amt) };
+  return { number: r.IIS_Number, at: fromTaipei(r.IIS_Create_Date), voided: String(r.IIS_Invalid_Status) === "1", left: r.IIS_Remain_Allowance_Amt };
 }
 const line = (i: Row) => [{ ItemSeq: 1, ItemName: item(i.credits), ItemCount: 1, ItemWord: "式", ItemPrice: i.amount, ItemTaxType: "1", ItemAmount: i.amount }];
 async function issue(d: Open, i: Row): Promise<{ number: string; at: Date }> {
@@ -445,8 +443,8 @@ async function cancelInvoice(d: Open, i: Row): Promise<"void" | "allowance"> {
     return "void";
   }
   const r = await bill(d, "/B2CInvoice/Allowance", { InvoiceNo: i.number, InvoiceDate: at, AllowanceNotify: "E", NotifyMail: i.email, AllowanceAmount: i.amount, Items: line(i) });
-  // 已經折讓過，綠界會說超過可折讓金額。文件範例裡沒折讓過的發票剩餘也是 0，所以兩個都要符合
-  if (Number(r.RtnCode) !== 1 && !(now!.left === 0 && /超過.*折讓/.test(r.RtnMsg))) throw new Unclear(`invoice_allowance_${r.RtnCode}`);
+  // 2000035：可折讓的金額已經是 0，也就是上次其實做成了。先查到的剩餘也要是 0；其他代碼都不算
+  if (Number(r.RtnCode) !== 1 && !(Number(r.RtnCode) === 2000035 && String(now!.left) === "0")) throw new Unclear(`invoice_allowance_${r.RtnCode}`);
   return "allowance";
 }
 async function handleInvoice(d: Open, i: Row) {
