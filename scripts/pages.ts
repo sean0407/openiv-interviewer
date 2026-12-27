@@ -114,7 +114,7 @@ try {
   const other = await as("admin@b.test");
   assert.deepEqual(await menu(other), ["職缺", "應徵者", "面試", "成員", "告知頁"]);
   await look(other, "menu-all");
-  assert.deepEqual(await other.getByRole("navigation").getByRole("link").evaluateAll((all) => all.map((a) => a.getAttribute("href"))), ["/", "/candidates", "/members", "/candidates/notice"]);
+  assert.deepEqual(await other.getByRole("navigation").getByRole("link").evaluateAll((all) => all.map((a) => a.getAttribute("href"))), ["/", "/candidates", "/interviews", "/members", "/candidates/notice"]);
   assert.equal((await other.goto(made))!.status(), 404, "another company's job");
   await look(other, "missing");
 

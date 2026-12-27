@@ -171,6 +171,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 - 逐字稿只能走 `core/quota.ts` 的 `saveLines`，直接寫入空白句會扣場。只有被指派的人能收音；負責人看得到內容，沒被指派不能收音。
 - `core/live.ts` 給：`plan(q, who, candidateId)` 安排一場（這個職缺最新的定案標準；有還沒開始的就回那一場；沒有標準是 `bad_standard`，不是負責人是 `not_found`）、`deskCode(who, challenge, now?)` 給登入代碼。
 - 登入：App 產生 `verifier` 與 `state` → 系統瀏覽器開 `/interviews/device?challenge=<S256>&state=…` → 本人按「允許這台電腦」 → 頁面給連結 `opensaid://login?code=…&state=…`（不自動轉址）→ App 核對 `state` 後用 `verifier` 換憑證。代碼 60 秒、只能換一次，失敗一律 400 `state`。
+- 核對碼：App 等登入時和允許頁都顯示同一組 6 位數（寫成 `123 456`），允許頁請本人確認兩邊一樣才按，App 沒有顯示就不要按。算法：`challenge` 字串的 SHA-256，前 4 個位元組當大端整數，除以 1000000 的餘數，補滿 6 位。例：`E9Melhoa2OwvFrEMTJguCM0suHe9TGCo-dGC8wC5Y_w` → `964 404`。只用來讓人比對，伺服器不拿它當憑證。App 取消、逾時或登入完成就收掉。
 
 ### 安全
 - 憑證只在鑰匙圈與記憶體，不進檔案、網址、紀錄、網頁；要求不跟著轉址走。紀錄不能有說話內容。
