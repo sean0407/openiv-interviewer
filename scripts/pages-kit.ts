@@ -107,15 +107,17 @@ export async function openPages() {
           if (el.matches("input:not([type=hidden], [type=checkbox]), select, textarea") && parseFloat(getComputedStyle(el).fontSize) < 16) out.push(`${what} has small type`);
           if (el.matches("summary, nav a, button, .button, h1, h2, strong") && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== "inline") out.push(`${what} is cut short`);
         }
-        // Chrome 的截圖最高 16384 像素，再長的部分會變成重複的開頭，看圖的人不會發現
-        const high = document.documentElement.scrollHeight * devicePixelRatio;
-        if (high > 16384) out.push(`page is ${high} pixels high, too long for one picture`);
         return out;
       });
       problems.push(...bad.map((b) => `${name} ${width}: ${b}`));
       await page.waitForTimeout(150);
-      await page.screenshot({ path: `shots/${name}-${width}${dark ? "-dark" : ""}.png`, fullPage: true });
-      shots += 1;
+      // Chrome 的截圖最高 16384 像素，再長的部分會變成重複的開頭，看圖的人不會發現；所以長頁面分成幾張
+      const { high, scale } = await page.evaluate(() => ({ high: document.documentElement.scrollHeight, scale: devicePixelRatio }));
+      const most = Math.floor(12000 / scale), file = `shots/${name}-${width}${dark ? "-dark" : ""}`;
+      for (let y = 0, n = 1; y < high; y += most, n++) {
+        await page.screenshot({ path: `${file}${n > 1 ? `-part${n}` : ""}.png`, fullPage: true, ...(high > most && { clip: { x: 0, y, width, height: Math.min(most, high - y) } }) });
+        shots += 1;
+      }
     }
   }
 
