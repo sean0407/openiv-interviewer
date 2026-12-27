@@ -25,17 +25,21 @@ export type Order = {
   refund: { ok: true } | No;
   invoice: { status: "todo" | "issued" | "void" | "allowance" | "none"; number: string | null } | null;
 };
-/** 等人工或下一次再看。訊息只能是這個檔案寫好的字。 */
+/** 這一筆問不出結果，等人工或下一次再看。訊息只能是這個檔案寫好的字。 */
 class Unclear extends Error {}
 
 const no = (code: string): No => ({ ok: false, code });
 const SAY: Record<string, string> = {
+  pay_stopped: "付款暫時不能使用，請稍後再試。這次沒有建立訂單，也沒有扣款。剩下的場次與退款不受影響。",
   refund_off: "現在沒有開放線上退款，請聯絡我們處理。",
   refund_manual: "這筆付款不能自動退款，場次沒有變動。請聯絡我們，由我們人工處理。"
 };
 /** 代碼變成給人看的一句話。 */
 export const say = (code: string): string => (Object.hasOwn(SAY, code) ? SAY[code]! : messageOf(code || "unavailable")!);
-const note = (what: string, e: unknown) => console.error("[pay]", what, e instanceof Unclear ? e.message : ((e as { code?: unknown })?.code ?? (e as Error)?.name));
+/** 資料庫自己丟的代碼（raise），和這一筆的內容有關；其他的才是資料庫出錯。 */
+const raised = (e: unknown) => (e as { code?: unknown })?.code === "P0001";
+/** which 是我方訂單編號。外面送來、還沒和資料庫核對過的編號不能寫進來。 */
+const note = (what: string, which: string, e: unknown) => console.error("[pay]", what, which, e instanceof Unclear || raised(e) ? (e as Error).message : ((e as { code?: unknown })?.code ?? (e as Error)?.name));
 
 // ---- 設定 ----
 type Env = Record<string, string | undefined>;
@@ -113,9 +117,16 @@ function verified(text: string, { shop }: Config): Fields {
   return f;
 }
 async function post(d: Open, url: string, type: string, body: string): Promise<string> {
-  const r = await d.fetch(url, { method: "POST", headers: { "content-type": type }, body, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10_000) });
-  if (!r.ok) throw new Unclear(`http_${r.status}`);
-  return r.text();
+  let status: number, text: string;
+  try {
+    const r = await d.fetch(url, { method: "POST", headers: { "content-type": type }, body, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10_000) });
+    status = r.status;
+    text = await r.text();
+  } catch { throw new Unclear("no_answer"); }
+  // 問得太快，綠界要求先停下來。記下之後 30 分鐘內領不到工作
+  if (status === 403) await d.sys.tx((q) => q("select iv.pay_pause($1)", [new Date(d.now())]));
+  if (status < 200 || status > 299) throw new Unclear(`http_${status}`);
+  return text;
 }
 const ask = (d: Open, path: string, f: Fields) => post(d, hosts(d.config).pay + path, "application/x-www-form-urlencoded", new URLSearchParams(signed(f, d.config)).toString());
 /** 發票：傳輸成功而且解得開才有回覆；有沒有做成看 RtnCode。 */
@@ -137,7 +148,11 @@ async function bill(d: Open, path: string, data: Row): Promise<Row> {
 const item = (credits: number) => `面試場次 ${credits} 場`;
 const short = (v: unknown) => (typeof v === "string" && v.length <= 100 && !v.includes("\0") ? v : null);
 
-/** 只看 plan、carrier、barcode、tax。成功後由瀏覽器把 fields 用 POST 送到 action。 */
+/** 發票會開給誰。name 是空的就要請買的人填抬頭：沒有登記統編，或公司名稱不能當抬頭。和 iv.pay_buyer 同一個規則，最後由資料庫核對。 */
+export const billTo = async (q: Query) => (await q(`select tax_id, case when tax_id is not null and length(n) between 1 and 60 and n !~ '[[:cntrl:]]' then n end as name
+  from iv.tenants, lateral (select btrim(normalize(name, NFKC), E' \\t\\r\\n') as n) x`))[0] as { tax_id: string | null; name: string | null };
+
+/** 只看 plan、carrier、barcode、tax、buyer。成功後由瀏覽器把 fields 用 POST 送到 action。 */
 export async function buy(d: Deps, who: Staff, input: Record<string, unknown>): Promise<{ ok: true; id: string; action: string; fields: Fields } | No> {
   const { config } = d;
   if (!config) return no("pay_off");
@@ -145,7 +160,7 @@ export async function buy(d: Deps, who: Staff, input: Record<string, unknown>): 
     const plan = short(input.plan), carrier = short(input.carrier);
     if (!plan || !Object.hasOwn(PLANS, plan)) throw new UserError("bad_plan");
     const o = await as(who, async (q) => {
-      const [made] = await q("select * from iv.pay_start($1, $2, $3, $4, $5)", [plan, carrier, short(input.barcode), short(input.tax), new Date(d.now())]);
+      const [made] = await q("select * from iv.pay_start($1, $2, $3, $4, $5, $6)", [plan, carrier, short(input.barcode), short(input.tax), short(input.buyer), new Date(d.now())]);
       const shown = PLANS[plan as Plan];
       if (made!.amount !== shown.amount || made!.credits !== shown.credits) throw new Error("price differs from the database");
       return made!;
@@ -167,6 +182,7 @@ export async function buy(d: Deps, who: Staff, input: Record<string, unknown>): 
 /** 付款成立。金額、訂單、重複由資料庫核對。f 一定要先經過 verified()。 */
 async function paid(d: Deps, f: Fields) {
   if (!/^[1-9]\d{0,8}$/.test(f.TradeAmt ?? "")) throw new Unclear("bad_amount");
+  if (!/^[A-Za-z0-9]{1,20}$/.test(f.TradeNo ?? "")) throw new Unclear("bad_trade_no");
   await d.sys.tx((q) => q("select iv.pay_paid($1, $2, $3, $4, $5)", [f.MerchantTradeNo, Number(f.TradeAmt), f.TradeNo, /^\d{1,12}$/.test(f.gwsr ?? "") ? f.gwsr : null, fromTaipei(f.PaymentDate)]));
 }
 const unpaid = (d: Deps, tradeNo: string, status: "failed" | "expired") => d.sys.tx((q) => q("select iv.pay_unpaid($1, $2, $3)", [tradeNo, status, new Date(d.now())]));
@@ -185,7 +201,8 @@ export async function notify(d: Deps, body: string): Promise<string> {
     }
     return "1|OK";
   } catch (e) {
-    note("notify", e);
+    // 資料庫不說是哪一種；訂單真的在的話，排程去查時會記下編號
+    note("notify", "沒有這張訂單，或資料對不上", e);
     return "0|Error";
   }
 }
@@ -271,11 +288,13 @@ export async function refund(d: Deps, who: Staff, id: unknown): Promise<{ ok: tr
   } catch (e) {
     return no(codeOf(e));
   }
+  // 綠界要求暫停中：先不送，由排程接著做
+  if (!o.tried_at) return { ok: true, status: "refunding" };
   try {
     const status = await settleRefund({ ...d, config }, o, true);
     return status === "refunded" || status === "refunding" ? { ok: true, status } : no(status);
   } catch (e) {
-    note("refund", e);
+    note("refund", o.trade_no, e);
     return { ok: true, status: "refunding" };
   }
 }
@@ -312,7 +331,7 @@ async function issue(d: Open, i: Row): Promise<{ number: string; at: Date }> {
     if (was) return was;
   }
   const r = await bill(d, "/B2CInvoice/Issue", {
-    RelateNumber: i.relate_no, CustomerIdentifier: i.tax_id, CustomerEmail: i.email, Print: "0", Donation: "0", CarrierType: i.carrier === "mobile" ? "3" : "1", CarrierNum: i.barcode ?? "",
+    RelateNumber: i.relate_no, CustomerIdentifier: i.tax_id, CustomerName: i.buyer_name, CustomerEmail: i.email, Print: "0", Donation: "0", CarrierType: i.carrier === "mobile" ? "3" : "1", CarrierNum: i.barcode ?? "",
     TaxType: "1", SalesAmount: i.amount, InvType: "07", vat: "1", Items: line(i)
   });
   if (Number(r.RtnCode) !== 1) throw new Unclear(`invoice_issue_${r.RtnCode}`);
@@ -352,24 +371,44 @@ async function handleInvoice(d: Open, i: Row) {
   }
 }
 
-/** 一筆一筆領、一筆一筆做；一筆失敗不影響其他筆。最多做 45 秒，剩下的下次再領。 */
-async function each(d: Open, what: string, claim: string, work: (o: Row) => Promise<unknown>) {
+/** 一筆一筆領、一筆一筆做；一筆失敗不影響其他筆。最多做 45 秒，剩下的下次再領。回傳中間是不是都沒有資料庫錯誤。 */
+async function each(d: Open, what: string, claim: string, work: (o: Row) => Promise<unknown>): Promise<boolean> {
   const end = d.now() + 45_000;
-  while (d.now() < end) {
-    const [o] = await d.sys.tx((q) => q(`select * from ${claim}($1)`, [new Date(d.now())]));
-    if (!o) return;
-    try { await work(o); } catch (e) {
-      note(what, e);
-      // 問得太快，綠界要求先停下來
-      if (e instanceof Unclear && e.message === "http_403") return;
+  let fine = true;
+  try {
+    while (d.now() < end) {
+      const [o] = await d.sys.tx((q) => q(`select * from ${claim}($1)`, [new Date(d.now())]));
+      if (!o) break;
+      try { await work(o); } catch (e) {
+        // 發票的自訂編號就是訂單編號
+        note(what, o.trade_no ?? o.relate_no, e);
+        if (!(e instanceof Unclear || raised(e))) fine = false;
+      }
     }
+  } catch (e) {
+    note(what, "領不到工作", e);
+    return false;
   }
+  return fine;
 }
-/** 排程：補查付款、做完退款、開發票與作廢或折讓。不丟錯。 */
-export async function sweep(d: Deps): Promise<void> {
+/** 排程：補查付款、做完退款、開發票與作廢或折讓。不丟錯。done 是有沒有跑完並記下來，沒有的話 60 分鐘後就不能下單；stuck 是卡超過 24 小時、要人處理的。 */
+export async function sweep(d: Deps): Promise<{ done: boolean; stuck: { kind: "refund" | "invoice"; trade_no: string; since: Date }[] }> {
   const { config } = d;
-  if (!config) return;
+  if (!config) return { done: true, stuck: [] };
   const on = { ...d, config };
-  await each(on, "order", "iv.pay_next", (o) => (o.status === "refunding" ? settleRefund(on, o, false) : lookUp(on, o))).catch((e) => note("sweep", e));
-  await each(on, "invoice", "iv.pay_invoice_next", (i) => handleInvoice(on, i)).catch((e) => note("sweep", e));
+  const orders = await each(on, "order", "iv.pay_next", (o) => (o.status === "refunding" ? settleRefund(on, o, false) : lookUp(on, o)));
+  const invoices = await each(on, "invoice", "iv.pay_invoice_next", (i) => handleInvoice(on, i));
+  const tell = (name: string) => d.sys.tx((q) => q(`select * from ${name}($1)`, [new Date(d.now())]));
+  let done = false, stuck: Row[] = [];
+  try {
+    if (orders && invoices) {
+      await tell("iv.pay_swept");
+      done = true;
+    }
+    stuck = await tell("iv.pay_stuck");
+  } catch (e) {
+    note("sweep", "沒有記完", e);
+  }
+  if (stuck.length) console.error("[pay]", "stuck", stuck.length, stuck.map((s) => `${s.kind} ${s.trade_no}`).join(", "));
+  return { done, stuck: stuck as Awaited<ReturnType<typeof sweep>>["stuck"] };
 }

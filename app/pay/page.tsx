@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Shell } from "../../components/shell.tsx";
-import { orders, PLANS, say, site, type Order } from "../../core/pay.ts";
+import { billTo, orders, PLANS, say, site, type Order } from "../../core/pay.ts";
 import { quota } from "../../core/quota.ts";
 import { context } from "../../core/session.ts";
 import { when } from "../candidates/words.ts";
@@ -16,12 +16,12 @@ const ABOUT: Partial<Record<Order["status"], string>> = {
   pending: "還沒收到付款結果。剛付完的話，請等一下再重新整理。沒有付款的訂單，一天後會自動取消。",
   failed: "這筆沒有付款成功，沒有加場次。",
   expired: "超過一天沒有收到付款，沒有加場次。",
-  refunding: "場次已經先收回，還在等綠界確認退款。"
+  refunding: "已收到退款，場次已經先收回。稍後會自動處理，不用再送一次。"
 };
 const price = (n: number) => `NT$${n.toLocaleString("en-US")}`;
 function bill({ status, invoice }: Order) {
   if (!invoice || invoice.status === "none") return invoice && "發票：沒有開立";
-  if (!invoice.number) return status === "refunded" ? "發票：處理中" : "發票：開立中";
+  if (!invoice.number) return status === "paid" ? "發票：開立中" : "發票：處理中";
   // 退款了，作廢或折讓還沒做完
   const more = { void: "（已作廢）", allowance: "（已折讓）", issued: status === "refunded" ? "（作廢處理中）" : "", todo: "" }[invoice.status];
   return `發票：${invoice.number}${more}`;
@@ -31,7 +31,7 @@ export default async function Pay() {
   const { here, who, run } = await context();
   if (!here.is_admin) notFound();
   const d = site(), config = d.config;
-  const [all, { left, pending }, [company]] = [await orders(d, who), await run(quota), await run((q) => q("select tax_id from iv.tenants"))];
+  const [all, { left, pending }, to] = [await orders(d, who), await run(quota), await run(billTo)];
   return (
     <Shell>
       <h1>購買場次</h1>
@@ -43,7 +43,7 @@ export default async function Pay() {
         <h2>選擇方案</h2>
         {config ? <div className="stack">
           {config.mode === "test" && <p className="note ok">這是測試環境，不會真的扣款，也不會開出真的發票。</p>}
-          <Buy plans={(Object.keys(PLANS) as (keyof typeof PLANS)[]).map((id) => ({ id, credits: PLANS[id].credits, price: price(PLANS[id].amount) }))} taxId={company!.tax_id as string | null} />
+          <Buy plans={(Object.keys(PLANS) as (keyof typeof PLANS)[]).map((id) => ({ id, credits: PLANS[id].credits, price: price(PLANS[id].amount) }))} taxId={to.tax_id} buyer={to.name} />
           <ul className={`${css.rules} ${css.small}`}>
             <li>價格含稅，信用卡一次付清。付款在綠界的頁面進行，我們不會收到完整卡號。</li>
             <li>付款後 7 天內，那次買的場次完全沒用過，可以全額退款。</li>

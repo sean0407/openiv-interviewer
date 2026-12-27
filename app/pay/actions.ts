@@ -11,7 +11,7 @@ export type Checkout = { action: string; fields: Record<string, string> };
 export async function buy(f: FormData): Promise<Result<Checkout>> {
   try {
     const { who } = await forForm(f.get("tenant"));
-    const r = await pay.buy(pay.site(), who, { plan: f.get("plan"), carrier: f.get("carrier"), barcode: f.get("barcode"), tax: f.get("tax") });
+    const r = await pay.buy(pay.site(), who, { plan: f.get("plan"), carrier: f.get("carrier"), barcode: f.get("barcode"), tax: f.get("tax"), buyer: f.get("buyer") });
     return r.ok ? { ok: "訂單已建立，正在打開綠界的付款頁。沒有打開的話，請重新整理後再試一次。", data: { action: r.action, fields: r.fields } } : { error: pay.say(r.code) };
   } catch (e) {
     return { error: messageOf(codeOf(e))! };
@@ -23,7 +23,7 @@ export async function refund(f: FormData): Promise<Result> {
     const r = await pay.refund(pay.site(), who, f.get("order"));
     revalidatePath("/", "layout");
     if (!r.ok) return { error: pay.say(r.code) };
-    return { ok: r.status === "refunded" ? "退款完成。" : "退款處理中，還在等綠界確認。" };
+    return { ok: r.status === "refunded" ? "退款完成。" : "已收到退款，處理中。場次已經先收回，稍後會自動處理，不用再送一次。" };
   } catch (e) {
     return { error: messageOf(codeOf(e))! };
   }

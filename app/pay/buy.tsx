@@ -13,7 +13,8 @@ function leave({ action, fields }: Checkout) {
   form.submit();
 }
 
-export function Buy({ plans, taxId }: { plans: { id: string; credits: number; price: string }[]; taxId: string | null }) {
+/** buyer 是空的：沒有登記統編，或公司名稱不能直接當抬頭，請買的人填。 */
+export function Buy({ plans, taxId, buyer }: { plans: { id: string; credits: number; price: string }[]; taxId: string | null; buyer: string | null }) {
   const [mobile, setMobile] = useState(false);
   return (
     <Form className="stack" label="購買場次" action={async (f) => {
@@ -33,7 +34,9 @@ export function Buy({ plans, taxId }: { plans: { id: string; credits: number; pr
         <label className={css.choice}><input type="radio" name="carrier" value="mobile" onChange={() => setMobile(true)} /><span>手機條碼</span></label>
       </fieldset>
       {mobile && <label>手機條碼（「/」開頭，共 8 碼，英文要大寫）<input name="barcode" required autoComplete="off" autoCapitalize="characters" spellCheck={false} /></label>}
-      {taxId ? <p>發票會開給統一編號 {taxId}。</p> : <label>發票的統一編號（8 位數字）<input name="tax" required inputMode="numeric" autoComplete="off" /></label>}
+      {taxId ? <p className={css.long}>發票會開給{buyer ? `「${buyer}」，` : ""}統一編號 {taxId}。{!buyer && "公司名稱超過 60 字或有特殊字元，不能直接印在發票上，請填發票抬頭。"}</p> : <label>發票的統一編號（8 位數字）<input name="tax" required inputMode="numeric" autoComplete="off" /></label>}
+      {/* 不限制長度：貼上太長的名稱會被默默截斷，由資料庫檢查 */}
+      {!buyer && <label>發票抬頭（公司名稱，最多 60 字）<input name="buyer" required autoComplete="organization" /></label>}
       <button className="main">前往付款</button>
     </Form>
   );

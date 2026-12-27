@@ -14,4 +14,5 @@
 .orders > li { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); padding: var(--s4) 0; border-top: 1px solid var(--line); }
 .orders > li:last-child { padding-bottom: 0; }
 .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--s2); }
+.long { overflow-wrap: anywhere; }
 .small { font-size: var(--fs-sm); }

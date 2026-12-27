@@ -9,6 +9,7 @@ const hash = (s: string) => createHash("sha256").update(s).digest();
 export async function GET(req: Request) {
   const secret = process.env.CRON_SECRET?.trim();
   if (!secret || !timingSafeEqual(hash(req.headers.get("authorization") ?? ""), hash(`Bearer ${secret}`))) return new Response("", { status: 401 });
-  await sweep(site());
-  return new Response("OK", { headers: { "content-type": "text/plain" } });
+  const { done, stuck } = await sweep(site());
+  const text = [done ? "OK" : "Not finished", ...(stuck.length ? [`stuck: ${stuck.length}`, ...stuck.map((s) => `${s.kind} ${s.trade_no}`)] : [])].join("\n");
+  return new Response(text, { status: done ? 200 : 500, headers: { "content-type": "text/plain" } });
 }
