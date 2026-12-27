@@ -1,0 +1,83 @@
+// 同一場同時只能一台電腦收音（CONTRACT.md「桌面 App：面對面面試」的「伺服器」）。要改資料庫，提案在 tests/live-db-proposal.sql。
+// 第一項只看提案的 SQL 對不對；第二項要等 app/api/desk 接上 iv.hold_interview 才會過。提案不採用就刪掉這兩個檔案。
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { after, before, test } from "node:test";
+import { as, localDb, type Db } from "../core/db.ts";
+import { codeOf } from "../core/errors.ts";
+import { sha } from "./candidates-kit.ts";
+import { company, line, type Company } from "./quota-kit.ts";
+
+process.env.AUTH_SECRET = "k".repeat(32);
+const SQL = "tests/live-db-proposal.sql";
+/** 函式內容裡的分號不算 */
+const split = (sql: string) => sql.replace(/^--.*$/gm, "").split(/;\s*$/m).reduce<string[]>((all, s) => { const last = all.at(-1); if (last !== undefined && (last.split("$$").length - 1) % 2) all[all.length - 1] = `${last};\n${s}`; else all.push(s); return all; }, []).filter((s) => s.trim());
+const run = (sql: string) => on.tx(async (q) => { for (const s of split(sql)) await q(s); });
+let on: Db, c: Company;
+before(async () => {
+  on = await localDb();
+  (globalThis as unknown as { ivDb?: Promise<Db> }).ivDb = Promise.resolve(on);
+  c = await company(on, 50);
+  // 已經搬進 db/ 就不用再跑
+  if (!(await c.sys("select to_regclass('iv.recorders') as t"))[0]!.t) await run(readFileSync(SQL, "utf8"));
+});
+after(() => on?.end());
+async function device(who: { me: string; tenant: string }) {
+  const token = randomBytes(32).toString("base64url");
+  await c.sys("insert into iv.devices (tenant_id, account_id, token_hash) values ($1, $2, $3)", [who.tenant, who.me, sha(token)]);
+  return token;
+}
+const later = (id: string, seconds: number) => c.sys("update iv.recorders set seen_at = seen_at - make_interval(secs => $2) where interview_id = $1", [id, seconds]);
+const revoke = (token: string) => c.sys("update iv.devices set revoked_at = now() where token_hash = $1", [sha(token)]);
+
+test("提案的 SQL：先開始的佔住，2 分鐘沒消息或登出就換得了別台；網站直接碰不到那張表；回復得乾淨", async () => {
+  const hold = (id: string, token: string, start: boolean, who = c.iv) => as(who, (q) => q("select iv.hold_interview($1, $2, $3)", [id, token, start]), on).then(() => "好", codeOf);
+  const { id } = await c.planned([c.iv]), a = await device(c.iv), b = await device(c.iv);
+  assert.equal(await hold(id, b, false), "好", "沒有人在收：看一下不會佔住");
+  assert.deepEqual([await hold(id, a, true), await hold(id, a, true), await hold(id, a, false)], ["好", "好", "好"]);
+  assert.deepEqual([await hold(id, b, true), await hold(id, b, false)].map((x) => x === "好"), [false, false]);
+  // 一直有消息就一直佔著
+  for (let i = 0; i < 3; i++) { await later(id, 100); assert.equal(await hold(id, a, false), "好"); }
+  assert.notEqual(await hold(id, b, true), "好");
+  await later(id, 121);
+  assert.equal(await hold(id, a, false), "好");
+  assert.equal(await hold(id, b, true), "好", "過了 2 分鐘，回來看一下不能又佔住");
+  assert.notEqual(await hold(id, a, false), "好");
+  await revoke(b);
+  assert.equal(await hold(id, a, true), "好", "那一台登出了，馬上換得了");
+  // 別人的憑證、沒被指派的人
+  assert.equal(await hold(id, await device(c.lead), true), "signed_out");
+  assert.equal(await hold(id, a, true, c.onJob), "not_found");
+  for (const sql of ["select * from iv.recorders", "delete from iv.recorders", "update iv.recorders set seen_at = now()"]) await assert.rejects(as(c.iv, (q) => q(sql), on), /permission denied/, sql);
+  // 註解裡的回復步驟真的能用，之後還能再裝一次
+  const back = readFileSync(SQL, "utf8").split(/^-- 回復.*$/m)[1]!.replace(/^-- /gm, "");
+  await run(back);
+  assert.deepEqual((await c.sys("select to_regclass('iv.recorders') as t, to_regprocedure('iv.hold_interview(uuid, text, boolean)') as f"))[0], { t: null, f: null });
+  await run(readFileSync(SQL, "utf8"));
+});
+
+test("第二台電腦：開始與查詢都是 409 other_device；已經說的句子照樣收", async () => {
+  const load = (path: string) => import(path) as Promise<any>;
+  const call = async (method: string, path: string, token: string, body?: unknown) => {
+    const r: Response = await (await load(`../app/api/desk/interviews/[id]${path}/route.ts`))[method](new Request("https://opensaid.example.com/api/desk", { method, headers: { authorization: `Bearer ${token}` }, ...(body !== undefined && { body: JSON.stringify(body) }) }), { params: Promise.resolve({ id }) });
+    const json = await r.json();
+    return `${r.status} ${json.error?.code ?? ""}`.trim();
+  };
+  const { id } = await c.planned([c.iv, c.lead]), a = await device(c.iv), b = await device(c.iv), other = await device(c.lead), room = { mode: "room" };
+  assert.equal(await call("GET", "", b), "200", "還沒有人收音，誰都能看");
+  assert.equal(await call("POST", "/start", a, room), "200");
+  for (const t of [b, other]) assert.deepEqual([await call("POST", "/start", t, room), await call("GET", "", t)], ["409 other_device", "409 other_device"]);
+  assert.deepEqual([await call("POST", "/start", a, room), await call("GET", "", a)], ["200", "200"], "重送不能擋到自己");
+  // 每 5 秒的查詢會延長
+  await later(id, 100);
+  await call("GET", "", a);
+  await later(id, 100);
+  assert.equal(await call("POST", "/start", b, room), "409 other_device");
+  await later(id, 121);
+  assert.equal(await call("POST", "/start", b, room), "200");
+  // 第一台回來：不能再收，但說過的一定存得進去，也能結束
+  assert.equal(await call("GET", "", a), "409 other_device");
+  assert.equal(await call("POST", "/lines", a, { lines: [line("被換掉之前說的")] }), "200");
+  assert.equal(await call("POST", "/end", a), "200");
+});

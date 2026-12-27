@@ -1,7 +1,7 @@
 //! IV4：不漏句、不重複、順序正確，沒有同意不收音，每一種中斷畫面都說得出來。時間是假的，30 分鐘幾秒跑完。
 //! 這裡通過不代表真的麥克風、真的辨識沒問題；那些在 desktop/REAL-DEVICE.md。
 mod kit;
-use kit::{Dice, OTHER, ROOM, World, span};
+use kit::{Dice, OTHER, ROOM, World, me, span};
 use opensaid_live::{Access, Ask, Event, Lang, Phase, Refused, Sending, Speaker, Why};
 
 const ROOM_SPEAKER: interview_audio::Speaker = interview_audio::Speaker::Room;
@@ -60,7 +60,7 @@ fn never_opens_it_when_the_server_cannot_be_asked_or_says_no() {
         w.page_is_true();
         // 排除之後，同一個按鈕就能再試
         { let mut s = w.server(); s.offline = false; s.signed_out = false; s.no_interviews_left = false; s.refuse = None; s.room(ROOM).status = "planned".into(); }
-        w.desk.signed_in();
+        w.desk.signed_in(me());
         w.desk.start(ROOM, None, Lang::ZhTw);
         w.run(3.0);
         assert_eq!((w.page.phase, w.problem()), (Phase::Listening, None), "{code} 排除後");
@@ -238,7 +238,7 @@ fn signed_out_keeps_listening_and_goes_on_after_signing_in() {
     assert!(w.server().asks.len() - from <= 5, "登入過期還一直送");
     assert_eq!(w.shown().len(), 21);
     w.server().signed_out = false;
-    w.desk.signed_in();
+    w.desk.signed_in(me());
     w.run(20.0);
     assert!(w.online());
     let mut want = vec!["登入過期前".to_string()];
@@ -674,7 +674,7 @@ fn any_other_answer_to_the_second_question_keeps_the_words() {
         assert!(w.page.waiting > 0 && w.page.waiting <= left && w.disk().bytes.is_some(), "{name}：還沒送的要留在電腦裡");
         if name.starts_with("409") { continue; }
         { let mut s = w.server(); s.signed_out = false; s.offline = false; }
-        w.desk.signed_in();
+        w.desk.signed_in(me());
         w.run(60.0);
         w.all_once(&texts(12));
     }
@@ -717,7 +717,7 @@ fn no_error_but_404_ever_deletes() {
     let mut w = World::live();
     for t in texts(12) { w.say(&t, 2.0); }
     for r in [Refused::SignedOut, Refused::Offline, code("not_live"), Refused::Offline, code("candidate_closed"), Refused::SignedOut] { w.server().once.push_back(r); }
-    for _ in 0..6 { w.desk.signed_in(); w.run(20.0); assert_eq!((w.shown(), w.page.dropped), (texts(12), 0)); }
+    for _ in 0..6 { w.desk.signed_in(me()); w.run(20.0); assert_eq!((w.shown(), w.page.dropped), (texts(12), 0)); }
 }
 
 #[test]
@@ -780,7 +780,7 @@ fn forgetting_leaves_nothing_behind_for_the_next_person() {
     assert_eq!((after, stored), (asks, 0), "登出之後還在送");
     w.page_is_true();
     // 下一個人登入照樣能用
-    w.desk.signed_in();
+    w.desk.signed_in(me());
     w.desk.start(OTHER, None, Lang::ZhTw);
     w.run(2.0);
     assert_eq!((w.page.phase, w.page.lines.len()), (Phase::Listening, 0));
@@ -808,7 +808,7 @@ fn half_an_hour_with_everything_going_wrong() {
         let (mut want, mut who, mut bad_until) = (vec![], vec![], 0.0);
         while w.now() < 1800.0 {
             if w.now() > bad_until {
-                { let mut s = w.server(); s.offline = false; s.lose_replies = false; s.slow = 0.2; if s.signed_out { s.signed_out = false; drop(s); w.desk.signed_in(); } }
+                { let mut s = w.server(); s.offline = false; s.lose_replies = false; s.slow = 0.2; if s.signed_out { s.signed_out = false; drop(s); w.desk.signed_in(me()); } }
                 let mut s = w.server();
                 match dice.roll(12) { 0 => s.offline = true, 1 => s.lose_replies = true, 2 => s.slow = 8.0, 3 => s.signed_out = true, _ => {} }
                 drop(s);
@@ -830,7 +830,7 @@ fn half_an_hour_with_everything_going_wrong() {
             }
         }
         { let mut s = w.server(); s.offline = false; s.lose_replies = false; s.signed_out = false; s.slow = 0.2; }
-        w.desk.signed_in();
+        w.desk.signed_in(me());
         w.desk.end();
         w.run(60.0);
         assert!(want.len() > 400);

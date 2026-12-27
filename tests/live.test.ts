@@ -72,7 +72,7 @@ test("登入：代碼加上 App 自己的祕密才換得到憑證，只能換一
   for (const body of [{}, { code }, { code: 1, verifier: v }, { code, verifier: "" }, null, []]) await no(call("POST", "/token", { body }), 400, "state");
   assert.equal((await devices()).length, had, "被拒絕的不能留下憑證");
   const got = await yes(call("POST", "/token", { body: { code, verifier: v } }));
-  assert.deepEqual(Object.keys(got).sort(), ["expires_at", "token"]);
+  assert.deepEqual(Object.keys(got).sort(), ["expires_at", "me", "tenant", "token"]);
   assert.ok(got.token.length >= 43);
   const mine = (await devices()).find((d) => d.token_hash === sha(got.token));
   assert.ok(mine, "資料庫只存雜湊，而且用得了");

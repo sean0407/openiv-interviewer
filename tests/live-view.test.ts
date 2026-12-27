@@ -44,7 +44,7 @@ test("公司存的加上 App 裡的：同一句只出現一次、照時間排；
   assert.equal(ids(together("a", [], live({ lines: [line("y", 5), line("x", 5)] }))), ids(together("a", [], live({ lines: [line("x", 5), line("y", 5)] }))));
 });
 /** 桌面 App 會說的每一種狀況，見 CONTRACT.md。 */
-const CODES = ["no_permission", "no_device", "no_model", "hearing_failed", "missed", "slept", "lang_failed", "no_consent", "offline", "signed_out", "no_interviews_left", "interview_ended", "not_live", "candidate_closed", "already_started", "not_found"];
+const CODES = ["no_permission", "no_device", "no_model", "hearing_failed", "missed", "slept", "lang_failed", "no_consent", "offline", "signed_out", "no_interviews_left", "interview_ended", "not_live", "candidate_closed", "already_started", "not_found", "other_device"];
 test("每一種狀況都說發生什麼、接下來怎麼做；不露出代碼", async () => {
   const { say } = await words(), seen = new Set<string>();
   for (const code of [...CODES, "something_new"]) {
@@ -64,6 +64,9 @@ test("每一種狀況都說發生什麼、接下來怎麼做；不露出代碼",
   // 刪掉了幾句要老實說
   assert.match(say("no_consent", 3).what, /3 句/);
   assert.doesNotMatch(say("no_consent", 0).what, /0 句/);
+  const taken = say("other_device");
+  assert.match(taken.what, /另一台電腦/);
+  assert.match(taken.next, /停止收音.*2 分鐘/);
   assert.match(say("not_found", 4).what, /這一場的資料已經不在了，這台電腦上沒送出的 4 句也刪了/);
   assert.doesNotMatch(say("not_found", 0).what, /0 句|刪了/);
   assert.notEqual(say("signed_out").what, MESSAGES.signed_out, "句子都還在 App 裡，不能叫人先複製");

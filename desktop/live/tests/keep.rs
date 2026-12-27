@@ -1,6 +1,6 @@
 //! 還沒存到公司的句子放在這台電腦：加密、只有本人能讀、壞掉不當機。
 use opensaid_live::Keep;
-use opensaid_live::keep::FileKeep;
+use opensaid_live::keep::{FileKeep, NoKey};
 use std::path::PathBuf;
 
 fn at(name: &str) -> PathBuf {
@@ -49,4 +49,26 @@ fn a_folder_that_is_not_there_is_an_error_not_a_crash() {
     let mut k = FileKeep::new(at("none").parent().unwrap().join("no/such/unsent"), [7; 32]);
     assert!(k.save(b"x").is_err());
     assert_eq!(k.load(), None);
+}
+
+#[test]
+fn without_a_key_nothing_is_written_and_signing_out_still_deletes_the_old_file() {
+    let p = at("no-key");
+    let mut k = FileKeep::new(&p, [7; 32]);
+    assert!(k.ready());
+    k.save(WORDS.as_bytes()).unwrap();
+    std::fs::write(p.with_extension("new"), b"half").unwrap();
+    let mut n = NoKey::new(&p);
+    assert!(!n.ready(), "畫面要知道這台電腦存不了");
+    assert_eq!(n.load(), None);
+    assert!(n.save(b"x").is_err());
+    // 平常不碰舊檔：下次拿得到金鑰還讀得出來
+    n.clear();
+    assert_eq!(k.load().unwrap(), WORDS.as_bytes());
+    n.wipe();
+    n.wipe();
+    assert_eq!(std::fs::read_dir(p.parent().unwrap()).unwrap().count(), 0, "登出後還留著舊檔");
+    k.save(b"x").unwrap();
+    k.wipe();
+    assert_eq!(std::fs::read_dir(p.parent().unwrap()).unwrap().count(), 0);
 }

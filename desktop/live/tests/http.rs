@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use opensaid_live::http::Http;
-use opensaid_live::{Ask, Line, Look, Net, Refused, Reply, Speaker};
+use opensaid_live::{Ask, Line, Look, Net, Refused, Reply, Speaker, Who};
 
 const ID: &str = "11111111-1111-4111-8111-111111111111";
 const LINE: &str = "33333333-3333-4333-8333-333333333333";
@@ -173,10 +173,16 @@ fn revoking_says_whether_the_server_really_did() {
 
 #[test]
 fn signing_in_and_the_page_session() {
-    let (base, log) = site(json("200 OK", r#"{"token":"secret-new-token","expires_at":"2027-01-01T00:00:00.000Z"}"#), Duration::ZERO);
+    let (base, log) = site(json("200 OK", r#"{"token":"secret-new-token","expires_at":"2027-01-01T00:00:00.000Z","me":"a-person","tenant":"a-company"}"#), Duration::ZERO);
     let net = Http::new(&base, None);
     let t = net.token("the-code", "the-verifier").unwrap();
     assert_eq!((t.token.as_str(), t.expires_at.as_str()), ("secret-new-token", "2027-01-01T00:00:00.000Z"));
+    assert_eq!(t.who, Who { me: "a-person".into(), tenant: "a-company".into() });
+    // 沒說是誰的回覆不能用：之後分不出留著的字是誰的
+    for lacks in ["", r#","me":"a-person""#, r#","tenant":"a-company""#] {
+        let (base, _) = site(json("200 OK", &format!(r#"{{"token":"secret-new-token","expires_at":"2027-01-01T00:00:00.000Z"{lacks}}}"#)), Duration::ZERO);
+        assert_eq!(Http::new(&base, None).token("the-code", "the-verifier").err(), Some(Refused::Offline), "{lacks}");
+    }
     let got = log.lock().unwrap()[0].clone();
     assert_eq!(got.first, "POST /api/desk/token HTTP/1.1");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&got.body).unwrap(), serde_json::json!({ "code": "the-code", "verifier": "the-verifier" }));

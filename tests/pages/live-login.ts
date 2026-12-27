@@ -199,7 +199,8 @@ export default async function liveLogin(t: Pages) {
     });
     await page.addInitScript(`window.asked = []; window.__TAURI__ = { core: { invoke: async (name, args) => { asked.push([name, args]); if (name === "desk_open") throw location.hash === "#off" ? "offline" : "signed_out"; return null; } } };`);
     const stop = page.getByText("停止收音", { exact: true }), on = page.getByText("正在收音", { exact: true });
-    const states = { wait: `?wait=${CODE.replace(" ", "")}`, failed: "?failed", "signed-out": "", offline: "#off", leaving: "?leaving", unsent: "?unsent=12" };
+    const FULL = "?unsent=1234&ending=5&others=6789&others_ending=3&closing";
+    const states = { wait: `?wait=${CODE.replace(" ", "")}`, failed: "?failed", "signed-out": "", offline: "#off", leaving: "?leaving", unsent: "?unsent=12", full: FULL };
     for (const [name, at] of Object.entries(states)) {
       await page.goto("about:blank");
       await page.goto(home + at);
@@ -229,11 +230,26 @@ export default async function liveLogin(t: Pages) {
     await page.goto(`${home}?unsent=12`);
     await page.getByRole("button", { name: "取消" }).click();
     assert.doesNotMatch(JSON.stringify(await asked()), /sign_out/);
-    for (const [at, has] of [["?out", null], ["?out=token", /30 天/], ["?out=cookie", /12 小時/], ["?out=both", /30 天.*12 小時/s]] as const) {
+    // 沒有的事不用說：待送的結束面試、別的帳號的、還沒收完
+    for (const [at, has, not] of [
+      ["?unsent=0&ending=1", [/1 場.*結束|結束.*1 場/], /0 句|另一個帳號/], ["?unsent=12&ending=2", [/12 句/, /2 場/], /另一個帳號/],
+      ["?unsent=0&others=7", [/另一個帳號.*7 句/], /0 句|場/], ["?unsent=0&others_ending=4", [/另一個帳號.*4 場/], /0 句/],
+      ["?unsent=0&closing", [/還沒收完/], /0 句|另一個帳號/], [FULL, [/1234 句/, /5 場/, /另一個帳號.*6789 句/, /3 場/, /還沒收完/], /(?<!\d)0 句/]
+    ] as const) {
+      await page.goto(home + at);
+      const s = await words(page);
+      for (const h of has) assert.match(s, h, at);
+      assert.doesNotMatch(s, not, at);
+      for (const n of ["取消", "還是要登出"]) await page.getByRole("button", { name: n, exact: true }).waitFor();
+      assert.deepEqual(await asked(), [], at);
+    }
+    for (const [at, has] of [["?out", null], ["?out=token", /30 天/], ["?out=cookie", /失效/], ["?out=both", /30 天.*12 小時/s]] as const) {
       await page.goto(home + at);
       const s = await words(page);
       assert.match(s, /已經登出/);
       if (has) assert.match(s, has); else assert.doesNotMatch(s, /天|小時/);
+      // 憑證作廢了，換出去的網頁登入跟著失效
+      if (at === "?out=cookie") assert.doesNotMatch(s, /小時|30 天/);
       assert.doesNotMatch(JSON.stringify(await asked()), /desk_open/, "剛登出就又想進網站");
     }
     await page.context().close();

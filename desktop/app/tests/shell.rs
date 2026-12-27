@@ -3,7 +3,7 @@ mod kit;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use opensaid_app::{COMMANDS, Go, Parts, Vault, guard, make, site};
+use opensaid_app::{COMMANDS, Go, Parts, Vault, guard, make, remembered, site};
 use opensaid_live::http::Http;
 use opensaid_live::{Access, Ask, Desk, Ears, Keep, Lang, Net, Refused, Reply, Sound, SystemClock};
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ use tauri::test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder};
 use tauri::webview::InvokeRequest;
 use tauri::{Listener, Manager, Url};
 
-use kit::{busy, site_that};
+use kit::{OLD_FILE, busy, busy_with, me, site_that};
 
 const HOME: &str = "https://opensaid.example.com";
 /// 沒有麥克風權限、沒有網路、什麼都不存的電腦
@@ -51,7 +51,7 @@ fn call(app: &tauri::App<MockRuntime>, cmd: &str, from: &str, args: Value) -> Re
 fn denied(r: &Result<Value, String>) -> bool { r.as_ref().is_err_and(|e| e.contains("not allowed") || e.contains("not found")) }
 
 const LOCAL: [&str; 3] = ["desk_open", "desk_sign_in", "desk_sign_out"];
-const SITE: [&str; 11] = ["live_state", "live_check", "live_ask", "live_start", "live_stop", "live_end", "live_speaking", "live_fix", "live_lang", "desk_settings", "desk_sign_in"];
+const SITE: [&str; 12] = ["live_state", "live_check", "live_ask", "live_start", "live_stop", "live_end", "live_speaking", "live_fix", "live_lang", "desk_settings", "desk_sign_in", "desk_discard"];
 
 #[test]
 fn the_list_of_commands_is_exactly_this() {
@@ -67,7 +67,7 @@ fn the_list_of_commands_is_exactly_this() {
 fn only_our_own_address_can_call_and_only_what_is_listed() {
     let app = app();
     // 不真的執行會開瀏覽器、跳系統視窗的指令：只給錯的參數或只問權限
-    let harmless = ["live_state", "live_stop", "live_end", "live_fix", "live_lang", "live_speaking", "live_start"];
+    let harmless = ["live_state", "live_stop", "live_end", "live_fix", "live_lang", "live_speaking", "live_start", "desk_discard"];
     for cmd in harmless { let r = call(&app, cmd, &format!("{HOME}/interviews"), json!({})); assert!(!denied(&r), "{cmd}：自己的網頁要叫得動，{r:?}"); }
     for from in ["https://evil.example.com/", "https://opensaid.example.com.evil.example/", "http://opensaid.example.com/", "https://opensaid.example.com:8443/", "https://sub.opensaid.example.com/", "tauri://localhost/", "http://tauri.localhost/"] {
         for cmd in COMMANDS {
@@ -89,7 +89,7 @@ fn the_page_gets_the_state_and_hears_what_changes() {
     let app = app();
     let home = format!("{HOME}/interviews/x");
     let state = call(&app, "live_state", &home, json!({})).unwrap();
-    assert_eq!(state, json!({ "seq": 0, "interview": null, "phase": "idle", "problem": null, "dropped": 0, "sending": "ok", "waiting": 0, "downloading": false, "speaking": "unknown", "lang": "zh-TW", "partial": "", "lines": [], "gone": [] }));
+    assert_eq!(state, json!({ "seq": 0, "interview": null, "phase": "idle", "problem": null, "dropped": 0, "sending": "ok", "waiting": 0, "downloading": false, "speaking": "unknown", "lang": "zh-TW", "partial": "", "lines": [], "gone": [], "others": 0, "others_ending": 0, "expiring": 0, "expired": 0, "unkept": false }));
     let heard = Arc::new(Mutex::new(vec![]));
     let log = heard.clone();
     app.get_webview_window("main").unwrap().listen("live", move |e| log.lock().unwrap().push(serde_json::from_str::<Value>(e.payload()).unwrap()));
@@ -145,6 +145,57 @@ fn signing_out_clears_this_computer_whatever_the_server_says() {
         assert_eq!(shown(&app), says, "{status:?}");
         assert!(b.key.lock().unwrap().is_none() && b.disk.lock().unwrap().is_none(), "{status:?}：這台電腦還留著");
     }
+}
+
+#[test]
+fn an_interview_that_was_not_ended_yet_also_asks_first() {
+    let (base, log) = site_that(Some("204 No Content"));
+    for (takes, asks) in [(false, "unsent=1&ending=1"), (true, "unsent=0&ending=1")] {
+        let (app, b) = busy(&base, takes);
+        call(&app, "live_end", &format!("{HOME}/interviews"), json!({})).unwrap();
+        call(&app, "desk_sign_out", "tauri://localhost/", json!({})).unwrap();
+        assert_eq!(shown(&app), asks);
+        assert!(b.key.lock().unwrap().is_some() && b.disk.lock().unwrap().is_some() && log.lock().unwrap().is_empty(), "還沒回答就清了");
+    }
+}
+
+#[test]
+fn what_others_left_is_asked_about_and_then_deleted_too() {
+    let (base, _) = site_that(Some("204 No Content"));
+    let (app, b) = busy_with(&base, true, Some(OLD_FILE));
+    call(&app, "desk_sign_out", "tauri://localhost/", json!({})).unwrap();
+    assert_eq!(shown(&app), "unsent=0&others=1&others_ending=1");
+    assert!(b.disk.lock().unwrap().is_some());
+    call(&app, "desk_sign_out", "tauri://localhost/", json!({ "anyway": true })).unwrap();
+    assert_eq!((shown(&app).as_str(), b.disk.lock().unwrap().is_none()), ("out", true));
+    // 網頁上按捨棄
+    let (app, b) = busy_with(&base, true, Some(OLD_FILE));
+    call(&app, "desk_discard", &format!("{HOME}/interviews"), json!({})).unwrap();
+    let s = call(&app, "live_state", &format!("{HOME}/interviews"), json!({})).unwrap();
+    assert_eq!((&s["others"], &s["others_ending"], &s["phase"]), (&json!(0), &json!(0), &json!("listening")));
+    assert!(!b.disk.lock().unwrap().as_ref().is_some_and(|d| String::from_utf8_lossy(d).contains("舊版留下")));
+}
+
+#[test]
+fn nothing_is_cleared_while_the_last_words_are_still_coming() {
+    let (base, log) = site_that(Some("204 No Content"));
+    let (app, b) = busy(&base, false);
+    *b.stuck.lock().unwrap() = true;
+    // 問過了也一樣：還在收就不能清
+    call(&app, "desk_sign_out", "tauri://localhost/", json!({ "anyway": true })).unwrap();
+    assert_eq!(shown(&app), "unsent=1&closing");
+    assert!(b.key.lock().unwrap().is_some() && b.disk.lock().unwrap().is_some() && log.lock().unwrap().is_empty(), "還在收音就清了");
+}
+
+#[test]
+fn the_keychain_entry_says_whose_it_is() {
+    let b = kit::Busy::default();
+    for old in ["old-token", "", "{}", r#"{"token":"t"}"#, r#"{"token":"t","me":"a"}"#] {
+        *b.key.lock().unwrap() = Some(old.into());
+        assert!(remembered(&b).is_none(), "{old}：不知道是誰，要重新登入");
+    }
+    *b.key.lock().unwrap() = Some(json!({ "token": "t", "me": me().me, "tenant": me().tenant }).to_string());
+    assert_eq!(remembered(&b), Some(("t".into(), me())));
 }
 
 #[test]

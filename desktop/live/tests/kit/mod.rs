@@ -4,10 +4,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use opensaid_live::{Access, Ask, Clock, Desk, Ears, Event, Keep, Lang, Line, Look, Net, Phase, Refused, Reply, Sending, Sound, Speaker, State, Why};
+use opensaid_live::{Access, Ask, Clock, Desk, Ears, Event, Keep, Lang, Line, Look, Net, Phase, Refused, Reply, Sending, Sound, Speaker, State, Who, Why};
 
 pub const ROOM: &str = "11111111-1111-4111-8111-111111111111";
 pub const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+/// 現在登入的人；同公司的另一個人；同一個人在另一家公司
+pub fn me() -> Who { Who { me: "aaaaaaaa-0000-4000-8000-000000000001".into(), tenant: "cccccccc-0000-4000-8000-000000000001".into() } }
+pub fn them() -> Who { Who { me: "aaaaaaaa-0000-4000-8000-000000000002".into(), ..me() } }
+pub fn elsewhere() -> Who { Who { tenant: "cccccccc-0000-4000-8000-000000000002".into(), ..me() } }
 /// 一步是 0.1 秒
 pub const STEP: f64 = 0.1;
 
@@ -59,6 +63,10 @@ pub struct Server {
     /// 回覆要等幾秒
     pub slow: f64,
     pub no_interviews_left: bool,
+    /// 另一台電腦正在收：查詢與開始都不行，句子照收
+    pub taken: bool,
+    /// 查得到、開始得了，但存不進去也結束不了（503）
+    pub shut: bool,
     /// 接下來幾次先照這裡回，用完才照規則
     pub once: VecDeque<Refused>,
     /// 任何動作都回這個代碼
@@ -74,7 +82,13 @@ pub struct Server {
     pub most_saving: usize,
 }
 #[derive(Default)]
-pub struct Disk { pub bytes: Option<Vec<u8>>, pub full: bool, pub saves: usize }
+pub struct Disk {
+    pub bytes: Option<Vec<u8>>,
+    pub full: bool,
+    pub saves: usize,
+    /// 鑰匙圈拿不到金鑰：讀不出來、寫不進去，舊檔還在
+    pub locked: bool,
+}
 
 pub struct Shared { pub now: Mutex<f64>, pub mic: Mutex<Mic>, pub server: Mutex<Server>, pub disk: Mutex<Disk> }
 pub fn epoch() -> SystemTime { SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000) }
@@ -134,10 +148,12 @@ impl Server {
         let no = |c: &str| Err(Refused::Code(c.into()));
         if let Some(r) = self.once.pop_front() { return Err(r); }
         if self.signed_out { return Err(Refused::SignedOut); }
+        if self.shut && matches!(ask, Ask::Save { .. } | Ask::End { .. }) { return Err(Refused::Offline); }
         if let Some(c) = &self.refuse { return no(c); }
         let (bad, terms, none_left) = (self.bad_text.clone(), self.terms.clone(), self.no_interviews_left);
         let (Ask::Look { interview } | Ask::Start { interview } | Ask::Save { interview, .. } | Ask::Speaker { interview, .. } | Ask::End { interview }) = ask;
         let Some(r) = self.rooms.get_mut(interview) else { return no("not_found") };
+        if self.taken && matches!(ask, Ask::Look { .. } | Ask::Start { .. }) { return no("other_device"); }
         match ask {
             Ask::Look { .. } => Ok(Reply::Look(Look { status: r.status.clone(), transcript: !r.no_consent, terms, last_ms: r.lines.iter().map(|l| l.end_ms).max().unwrap_or(0) })),
             Ask::Start { .. } => {
@@ -175,20 +191,23 @@ impl Server {
     }
 }
 impl Keep for Part {
-    fn load(&mut self) -> Option<Vec<u8>> { self.0.disk.lock().unwrap().bytes.clone() }
+    fn ready(&self) -> bool { !self.0.disk.lock().unwrap().locked }
+    fn load(&mut self) -> Option<Vec<u8>> { let d = self.0.disk.lock().unwrap(); d.bytes.clone().filter(|_| !d.locked) }
     fn save(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
         let mut d = self.0.disk.lock().unwrap();
         d.saves += 1;
-        if d.full { anyhow::bail!("磁碟滿了"); }
+        if d.full || d.locked { anyhow::bail!("存不了"); }
         d.bytes = Some(bytes.to_vec());
         Ok(())
     }
-    fn clear(&mut self) { self.0.disk.lock().unwrap().bytes = None; }
+    fn clear(&mut self) { let mut d = self.0.disk.lock().unwrap(); if !d.locked { d.bytes = None; } }
+    fn wipe(&mut self) { self.0.disk.lock().unwrap().bytes = None; }
 }
 
 /// 一台電腦上的 App，加上一個只靠變更通知更新的假畫面。
 pub struct World { pub all: Arc<Shared>, pub desk: Desk, pub page: State, pub before: HashMap<String, Speaker> }
-fn open(all: &Arc<Shared>) -> Desk {
+/// 剛打開 App，還不知道是誰
+pub fn open(all: &Arc<Shared>) -> Desk {
     let p = || Box::new(Part(all.clone()));
     Desk::new(p(), p(), p(), Arc::new(Part(all.clone())))
 }
@@ -197,7 +216,8 @@ impl World {
         let mut server = Server::default();
         for id in [ROOM, OTHER] { server.rooms.insert(id.into(), Room { status: "planned".into(), ..Default::default() }); }
         let all = Arc::new(Shared { now: Mutex::new(0.0), mic: Mutex::default(), server: Mutex::new(server), disk: Mutex::default() });
-        let desk = open(&all);
+        let mut desk = open(&all);
+        desk.signed_in(me());
         World { page: desk.state(), desk, all, before: HashMap::new() }
     }
     /// 已經在收音的一場
@@ -257,10 +277,13 @@ impl World {
     /// 那一路停了（例如拔掉麥克風）
     pub fn lose(&self, why: Why) { self.hear(Event::Lost { speaker: interview_audio::Speaker::Room, why }); }
     /// 當機或強制結束後重開
-    pub fn crash(&mut self) {
+    pub fn crash(&mut self) { self.reopen(Some(me())); }
+    /// 重開之後鑰匙圈裡是誰；沒有人就是還沒登入
+    pub fn reopen(&mut self, who: Option<Who>) {
         { let mut m = self.mic(); m.on = false; m.out.clear(); }
         { let mut s = self.server(); s.out.clear(); s.saving = 0; }
         self.desk = open(&self.all);
+        if let Some(w) = who { self.desk.signed_in(w); }
         self.page = self.desk.state();
     }
     pub fn sleep(&mut self, secs: f64) { *self.all.now.lock().unwrap() += secs; }

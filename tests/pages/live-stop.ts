@@ -2,7 +2,7 @@
 //
 // 畫面的約定：
 //   App 在收音（phase 是 listening）時，網站每一頁剛好一顆按鈕「停止收音」和一處「正在收音」，不用捲動就看得到，捲動後也在。
-//     每一頁包括首頁、登入、選公司、允許登入、錯誤頁、找不到頁。
+//     每一頁包括首頁、登入、選公司、允許登入、錯誤頁、最外層的錯誤頁、找不到頁。
 //   在正在收的那一場的頁面（/interviews/<id>），只留原本控制面板裡的那一顆（在 region「收音」外面）；其他頁在 region「收音」裡。
 //   沒在收音，或在一般瀏覽器裡，一顆都沒有。
 import assert from "node:assert/strict";
@@ -86,6 +86,16 @@ export default async function liveStop(t: Pages) {
     await look("error", "/interviews", broken, /暫時無法使用/);
   } finally {
     await t.db("alter table iv.interviews_away rename to interviews");
+  }
+  // 連最外層都壞掉（app/global-error.tsx）：包住每一頁的那一條自己出錯，一般的錯誤頁接不住。第一次聽通知就丟錯，之後正常
+  try {
+    const fallen = await (await own500.newContext({ storageState: await page.context().storageState() })).newPage();
+    fallen.setDefaultTimeout(8000);
+    await fallen.addInitScript(`${listening}; (() => { const e = window.__TAURI__.event, was = e.listen; e.listen = (...a) => { e.listen = was; throw new Error("故意的"); }; })()`);
+    // 開發時 Next 會用自己的錯誤視窗蓋住整頁，正式版沒有
+    await fallen.addInitScript(() => addEventListener("DOMContentLoaded", () => { const s = new CSSStyleSheet(); s.replaceSync("nextjs-portal { display: none; }"); document.adoptedStyleSheets = [s]; }));
+    await look("fallen", "/candidates", fallen, /暫時無法使用/);
+  } finally {
     await own500.close();
   }
   await out.context().close();
