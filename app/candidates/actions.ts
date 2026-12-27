@@ -1,7 +1,7 @@
 "use server";
 // 負責人與管理員在應徵者頁會改資料的動作。權限由資料庫規則決定；問 AI 在 suggest/route.ts。
 import { redirect } from "next/navigation";
-import { act, type Result } from "../../core/act.ts";
+import { act, actInBrowser, type Result } from "../../core/act.ts";
 import * as c from "../../core/candidates.ts";
 import { messageOf } from "../../core/errors.ts";
 
@@ -54,4 +54,4 @@ export const reply = async (f: FormData): Promise<Result<string>> =>
   });
 /** data 是發布後的版本號，畫面要拿它才能接著發布。 */
 export const publish = async (f: FormData): Promise<Result<number>> =>
-  act("已發布。之後產生的連結都會用這一版。", f, async (q, who) => ({ ok: true, data: await c.publishNotice(q, who, f.get("body"), f.get("days"), f.get("contact"), f.get("seen")) }));
+  actInBrowser("已發布。之後產生的連結都會用這一版。", f, async (q, who) => ({ ok: true, data: await c.publishNotice(q, who, f.get("body"), f.get("days"), f.get("contact"), f.get("seen")) }));

@@ -1,0 +1,109 @@
+//! 面對面面試的規則：開始、佇列、接續、說話者、術語、HTTP、加密存檔、登入連結。約定在 CONTRACT.md「桌面 App：面對面面試」。
+mod desk;
+pub mod ears;
+pub mod http;
+pub mod keep;
+pub mod login;
+pub mod terms;
+
+use std::time::SystemTime;
+
+pub use desk::Desk;
+pub use interview_audio::{Access, Event, Lang, Why};
+use serde::{Deserialize, Serialize};
+
+/// 哪一個人、在哪一家公司；兩個都一樣才是同一個人
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Who { pub me: String, pub tenant: String }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Speaker { Candidate, Interviewer, Unknown }
+
+/// 一句話；時間從伺服器的 started_at 算起
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Line { pub client_id: String, pub speaker: Speaker, pub text: String, pub start_ms: i64, pub end_ms: i64 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase { Idle, Starting, Listening, Stopping, Ended }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sending { Ok, Offline, SignedOut }
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Shown { #[serde(flatten)] pub line: Line, pub saved: bool }
+
+/// 給畫面的狀態；通知和完整狀態同一個形狀
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct State {
+    pub seq: u64,
+    pub interview: Option<String>,
+    pub phase: Phase,
+    pub problem: Option<String>,
+    pub dropped: usize,
+    pub sending: Sending,
+    pub waiting: usize,
+    pub downloading: bool,
+    pub speaking: Speaker,
+    pub lang: &'static str,
+    pub partial: String,
+    pub lines: Vec<Shown>,
+    pub gone: Vec<String>,
+    // 以下是整台電腦的，不分哪一場，也不帶內容
+    /// 別的帳號還沒送出的句數、結束面試的場數
+    pub others: usize,
+    pub others_ending: usize,
+    /// 24 小時內會滿 7 天的句數、已經因此刪掉的句數
+    pub expiring: usize,
+    pub expired: usize,
+    /// 這台電腦存不了未送出的字
+    pub unkept: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    Look { interview: String },
+    Start { interview: String },
+    Save { interview: String, lines: Vec<Line> },
+    Speaker { interview: String, client_id: String, speaker: Speaker },
+    End { interview: String },
+}
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Look { pub status: String, pub transcript: bool, pub terms: Vec<String>, pub last_ms: i64 }
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reply { Look(Look), Started(SystemTime), Saved(Vec<String>), Done }
+/// Offline 是「留著再試」：連不上、伺服器一時不行、看不懂的回覆
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refused { Offline, SignedOut, Code(String) }
+
+/// 麥克風給的
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sound { Opened, NotOpened(Why), Event(Event) }
+
+// 以下都不能讓呼叫的人等（Keep 除外，它只寫一個小檔案）
+pub trait Clock: Send + Sync { fn now(&self) -> SystemTime; }
+pub trait Ears: Send {
+    fn access(&self) -> Access;
+    fn open(&mut self, mic: Option<String>, lang: Lang);
+    fn poll(&mut self) -> Vec<Sound>;
+    fn set_lang(&mut self, lang: Lang);
+    /// 之後 poll 給最後幾句，最後一個是 Stopped；還沒開好就關，也可能是 NotOpened
+    fn close(&mut self);
+}
+pub trait Net: Send {
+    fn send(&mut self, id: u64, ask: Ask);
+    fn poll(&mut self) -> Vec<(u64, Result<Reply, Refused>)>;
+}
+pub trait Keep: Send {
+    /// 存得了嗎
+    fn ready(&self) -> bool { true }
+    fn load(&mut self) -> Option<Vec<u8>>;
+    fn save(&mut self, bytes: &[u8]) -> anyhow::Result<()>;
+    fn clear(&mut self);
+    /// 登出：讀不出來的舊檔也要刪掉
+    fn wipe(&mut self) { self.clear() }
+}
+
+pub struct SystemClock;
+impl Clock for SystemClock { fn now(&self) -> SystemTime { SystemTime::now() } }

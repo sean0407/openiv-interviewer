@@ -28,6 +28,7 @@ export default async function menu(t: Pages) {
   assert.deepEqual(await items(), [
     "職缺",
     "應徵者",
+    "面試",
     "成員",
     "購買場次",
     "告知頁"

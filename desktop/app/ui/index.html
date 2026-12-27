@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>OpenSaid</title>
+<link rel="stylesheet" href="style.css">
+<main>
+  <h1>OpenSaid</h1>
+  <section id="mic" role="status" hidden>
+    <strong>正在收音</strong>
+    <a id="stop" class="button" href="stop" draggable="false">停止收音</a>
+  </section>
+  <p id="say" role="status">正在連線…</p>
+  <p id="check" hidden></p>
+  <button id="in" hidden>用瀏覽器登入</button>
+  <button id="again" hidden>再試一次</button>
+  <button id="cancel" class="quiet" hidden>取消</button>
+  <button id="out" class="quiet" hidden>登出這台電腦</button>
+  <button id="anyway" class="danger" hidden>還是要登出</button>
+</main>
+<script src="main.js"></script>
+</html>

@@ -12,6 +12,9 @@ export type TokenReply = { token: string; expires_at: Time };
 export type DeskInterview = { id: string; candidate_name: string; job_title: string; mode: Mode; status: "planned" | "live"; started_at: Time | null };
 export type InterviewsReply = { interviews: DeskInterview[] };
 
+/** GET /api/desk/interviews/<id>：transcript 是現在有沒有同意；last_ms 是已存最後一句結束的時間，沒有就是 0 */
+export type LookReply = { status: "planned" | "live" | "ended"; transcript: boolean; terms: string[]; last_ms: number };
+
 /** POST /api/desk/interviews/<id>/start：重送相同 */
 export type StartRequest = { mode: Mode };
 export type StartReply = { started_at: Time };

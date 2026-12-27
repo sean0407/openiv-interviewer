@@ -1,7 +1,7 @@
 "use server";
 // 會改資料的動作。來源檢查由 Next 的 server action 處理；權限由資料庫規則決定。
 import { redirect } from "next/navigation";
-import { act, type Result } from "../core/act.ts";
+import { act, actInBrowser, type Result } from "../core/act.ts";
 import { as } from "../core/db.ts";
 import * as h from "../core/hiring.ts";
 import { begin, devLogin, finish, signedIn } from "../core/session.ts";
@@ -18,14 +18,14 @@ export const editJob = async (f: FormData) => act("已儲存。", f, (q) => h.ed
 export const setStatus = async (f: FormData) => act("狀態已更新。", f, (q) => h.setStatus(q, f.get("job"), f.get("status")));
 export const assign = async (f: FormData) => act("已更新。", f, (q, who) => h.assign(q, who.tenant, f.get("job"), f.get("account"), f.get("lead") === "1"));
 export const unassign = async (f: FormData) => act("已移除。", f, (q) => h.unassign(q, f.get("job"), f.get("account")));
-export const addPerson = async (f: FormData) => act("已加入。對方用這個 Email 的 Google 帳號就能登入。", f, (q) => h.addPerson(q, f.get("email"), f.get("name"), f.has("admin"), f.has("hire")));
-export const editPerson = async (f: FormData) => act("已儲存。", f, (q) => h.editPerson(q, f.get("account"), f.get("version"), f.has("admin"), f.has("hire"), f.has("active")));
+export const addPerson = async (f: FormData) => actInBrowser("已加入。對方用這個 Email 的 Google 帳號就能登入。", f, (q) => h.addPerson(q, f.get("email"), f.get("name"), f.has("admin"), f.has("hire")));
+export const editPerson = async (f: FormData) => actInBrowser("已儲存。", f, (q) => h.editPerson(q, f.get("account"), f.get("version"), f.has("admin"), f.has("hire"), f.has("active")));
 
 export async function switchCompany(form: FormData) {
   const s = await signedIn();
   const to = s.all.find((t) => t.tenant_id === form.get("tenant"));
   if (!to) redirect("/choose");
-  await begin({ me: s.me, tenant: to.tenant_id }, s.exp);
+  await begin({ me: s.me, tenant: to.tenant_id, device: s.device }, s.exp);
   redirect("/");
 }
 export async function signOut() {

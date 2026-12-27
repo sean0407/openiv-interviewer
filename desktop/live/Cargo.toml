@@ -1,0 +1,20 @@
+[package]
+name = "opensaid-live"
+description = "面對面面試的全部規則；不碰視窗，也不碰任何作業系統專用的東西"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+interview-audio.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.23"
+chacha20poly1305 = "0.11"
+getrandom = "0.4"
+sha2 = "0.11"
+strsim = "0.11"
+time = { version = "0.3", features = ["parsing"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+uuid = { version = "1", features = ["v4"] }

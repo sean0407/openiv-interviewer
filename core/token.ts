@@ -1,7 +1,8 @@
-// 登入 cookie：內容加 HMAC 簽章。只放帳號、公司與到期時間；權限每次都回資料庫查。
+// 登入 cookie：內容加 HMAC 簽章。只放帳號、公司、到期時間，App 的還有是哪一張裝置憑證；權限每次都回資料庫查。
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-export type Session = { me: string; tenant: string | null; exp: number };
+/** device：桌面 App 用裝置憑證換來的登入才有，是那張憑證的雜湊。沒有就是瀏覽器登入。 */
+export type Session = { me: string; tenant: string | null; exp: number; device?: string };
 const mac = (body: string, secret: string) => createHmac("sha256", secret).update(body).digest();
 
 export function seal(s: Session, secret: string) {
@@ -15,7 +16,9 @@ export function open(token: string | undefined, secret: string, now = Date.now()
   if (given.length !== want.length || !timingSafeEqual(given, want)) return null;
   try {
     const s = JSON.parse(Buffer.from(body, "base64url").toString()) as Session;
-    return typeof s.me === "string" && (s.tenant === null || typeof s.tenant === "string") && typeof s.exp === "number" && s.exp > now ? s : null;
+    return typeof s.me === "string" && (s.tenant === null || typeof s.tenant === "string") && typeof s.exp === "number" && s.exp > now
+      // 裝置的記號不完整就整張不認，不能當成權限比較大的瀏覽器登入
+      && (s.device === undefined || (typeof s.device === "string" && s.device !== "" && s.tenant !== null)) ? s : null;
   } catch {
     return null;
   }
