@@ -15,7 +15,7 @@ type Said = { ok?: string; error?: string };
 type Send = (action: typeof saveStandard, rev: string, skills?: Skill[]) => Promise<{ said: Said; board?: Board; problems: Problem[] }>;
 
 /** 評分標準。內容和 rev 一起放在 useState，只在自己儲存、定案、開新版本成功後更新，不看重新整理帶來的新資料。 */
-export function Standard({ job, first, hasAi }: { job: string; first: Board; hasAi: boolean }) {
+export function Standard({ job, first, noAi }: { job: string; first: Board; /** 為什麼沒有 AI；可以用就是 null */ noAi: string | null }) {
   const [board, setBoard] = useState(first), [said, say] = useState<Said>({}), [busy, setBusy] = useState(false);
   const tenant = useContext(Tenant), title = useRef<HTMLHeadingElement>(null), working = useRef(false);
   const last = board.versions[0], final = last?.status === "final", older = board.versions.slice(1);
@@ -57,7 +57,7 @@ export function Standard({ job, first, hasAi }: { job: string; first: Board; has
           <SkillList skills={last.skills} />
           <button type="button" onClick={open}>開新版本</button>
         </div>
-      ) : <Editor job={job} board={board} setBoard={setBoard} send={send} once={once} turn={turn} said={said} say={say} hasAi={hasAi} />}
+      ) : <Editor job={job} board={board} setBoard={setBoard} send={send} once={once} turn={turn} said={said} say={say} noAi={noAi} />}
       {older.length > 0 && (
         <div className={css.older}>
           <h3>之前的版本</h3>
@@ -84,9 +84,9 @@ const words = (skills: Skill[]) => skills.map((s, i) => [
 ].join("\n")).join("\n\n");
 const spot = (key: number, part: Problem["part"], index: number | null) => `skill-${key}-${part}-${index ?? 0}`;
 
-function Editor({ job, board, setBoard, send, once, turn, said, say, hasAi }: {
+function Editor({ job, board, setBoard, send, once, turn, said, say, noAi }: {
   job: string; board: Board; setBoard: (b: Board) => void; send: Send; once: (work: () => Promise<void>) => Promise<void>;
-  turn: (b: Board, s: Said) => void; said: Said; say: (s: Said) => void; hasAi: boolean;
+  turn: (b: Board, s: Said) => void; said: Said; say: (s: Said) => void; noAi: string | null;
 }) {
   const [list, setList] = useState(() => items(board.versions[0]?.skills ?? []));
   const [saved, setSaved] = useState(() => JSON.stringify(plain(list)));
@@ -256,14 +256,14 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, hasAi }: {
   return (
     <div className="stack">
       <ol className={css.steps}>
-        <li>{hasAi ? "先有草稿：請 AI 依照上面已儲存的內容寫，或自己新增能力。" : "先有草稿：目前沒有 AI 可用，請按「新增能力」自己填寫。"}</li>
+        <li>{noAi ? `先有草稿：${noAi}，請按「新增能力」自己填寫。` : "先有草稿：請 AI 依照上面已儲存的內容寫，或自己新增能力。"}</li>
         <li>逐項看過、改成你們要的樣子。需要 4 到 6 項能力，每項 1 到 5 題。</li>
         <li>儲存後，明顯問到私事的地方會有提醒。提醒只抓得到一部分，沒有提醒不代表沒問題，定案前請人看過。</li>
         <li>按「定案」。之後每位面試官都用同一份題目與標準。</li>
       </ol>
       <div ref={work} className="stack">
       {/* 用 aria-disabled：真的停用的話，鍵盤焦點會掉回頁首 */}
-      {hasAi && (
+      {!noAi && (
         <div className={css.ai}>
           <button type="button" id="ask-ai" className={list.length ? "" : "main"} aria-disabled={ask.busy || settling} onClick={askAi}>用 AI 產生草稿</button>
           <p>AI 寫的只是草稿，可能有錯。要不要採用、怎麼評分、要不要錄取，都由你們決定。</p>

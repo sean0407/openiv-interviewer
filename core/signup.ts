@@ -2,6 +2,7 @@
 // 這裡不碰 next/*：讀 cookie、讀標頭、轉頁都在 app/signup/actions.ts。
 import { createHmac, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
+import { tell } from "./alert.ts";
 import { as, type Db, type Query } from "./db.ts";
 import { codeOf, messageOf, UserError } from "./errors.ts";
 
@@ -27,6 +28,10 @@ const run = <T>(d: Deps, f: (q: Query) => Promise<T>) => as({ me: null, tenant: 
 /** 成功是 null，被拒絕是代碼。 */
 const refusal = (p: Promise<unknown>) => p.then(() => null, codeOf);
 
+/** 給頁面用：營運是不是停止了新公司登記。問不到也是 true，不丟錯。 */
+export const signupStopped = (on?: Db): Promise<boolean> =>
+  as({ me: null, tenant: null }, (q) => q("select iv.switch_on('signup') as yes"), on).then(([r]) => r!.yes !== true, (e) => { codeOf(e); return true; });
+
 /** 太長的不送進資料庫；\0 資料庫收不了，也當作那一欄不正確。 */
 function raw(v: unknown, code: string) {
   if (typeof v !== "string" || v.length > 1000 || v.includes("\0")) throw new UserError(code);
@@ -45,6 +50,7 @@ async function deliver(mailer: Mailer, mail: Mail, wait: number): Promise<boolea
   } catch {
     // 寄信服務的錯誤可能帶著整封信，所以不記內容
     console.error("[mail] not sent");
+    void tell("mail_failed");
     return false;
   } finally {
     clearTimeout(timer);

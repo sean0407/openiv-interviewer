@@ -1,5 +1,6 @@
 // 每天的排程叫這裡：停用到期的人、記下提醒。約定見 CONTRACT.md「結案、匯出、刪除」。
 import { createHash, timingSafeEqual } from "node:crypto";
+import { flush } from "../../../core/alert.ts";
 import { sweep } from "../../../core/closing.ts";
 import { jobDb } from "../../../core/db.ts";
 import { codeOf, messageOf } from "../../../core/errors.ts";
@@ -26,5 +27,7 @@ export async function GET(request: Request): Promise<Response> {
     // 錯誤內容可能有主機或帳號，只認得出自己寫的這一句
     console.error("[closing] the daily run stopped", (e as Error)?.message === "JOB_DATABASE_URL is missing" ? "JOB_DATABASE_URL is missing" : codeOf(e));
     return say({ error: messageOf("unavailable") }, 500);
+  } finally {
+    await flush(); // 把等著的錯誤通知寄出去；不丟錯，回覆不變
   }
 }

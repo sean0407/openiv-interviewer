@@ -34,7 +34,7 @@ export function remote(url: string) {
   u.search = "";
   return { url: u.toString(), ssl: near ? (false as const) : ("verify-full" as const) };
 }
-type Role = "iv_app" | "iv_job" | "iv_pay";
+type Role = "iv_app" | "iv_job" | "iv_pay" | "iv_ops";
 async function remoteDb(raw: string, role: Role): Promise<Db> {
   const { default: postgres } = await import("postgres");
   const { url, ssl } = remote(raw);
@@ -99,6 +99,12 @@ export function payDb(): Promise<Db> {
   }));
   opening.catch(() => { if (kept.ivPay === opening) kept.ivPay = undefined; });
   return (kept.ivPay = opening);
+}
+
+/** 營運指令（scripts/ops.ts）專用：每個交易都先切成 iv_ops。網址一定要給，不會改用別的資料庫；網站的程式不能引用。 */
+export async function opsDb(url: string): Promise<Db> {
+  const on = await remoteDb(url, "iv_ops");
+  return { tx: (run) => on.tx(async (q) => { await q("set local role iv_ops"); return run(q); }), end: () => on.end() };
 }
 
 /** 以這個人、這家公司的身分執行。 */

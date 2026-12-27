@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Form } from "../../../components/form.tsx";
 import { Shell } from "../../../components/shell.tsx";
-import { ai } from "../../../core/ai.ts";
+import { ai, aiStopped } from "../../../core/ai.ts";
 import { UserError } from "../../../core/errors.ts";
 import * as h from "../../../core/hiring.ts";
 import { context } from "../../../core/session.ts";
@@ -18,6 +18,7 @@ export default async function Job({ params }: { params: Promise<{ id: string }> 
   const { run, here, who } = await context();
   const { job, team, people, board } = await run(async (q) => ({ job: await h.job(q, id), team: await h.team(q, id), people: await h.people(q), board: await standards(q, id) }))
     .catch((e) => { if (e instanceof UserError) notFound(); throw e; });
+  const noAi = ai() === null ? "目前沒有 AI 可用" : job.lead && await aiStopped(who) ? "AI 目前暫停使用" : null;
   const staffs = job.lead || here.is_admin;
   const free = people.filter((p) => p.active && (job.lead || p.account_id !== who.me) && !team.some((t) => t.account_id === p.account_id));
   return (
@@ -31,7 +32,7 @@ export default async function Job({ params }: { params: Promise<{ id: string }> 
           <JobForm key={job.id} job={{ id: job.id, title: job.title, description: job.description, version: job.version }} />
         ) : <p className="long">{job.description || "還沒有內容。"}</p>}
       </section>
-      {job.lead ? <Standard key={job.id} job={job.id} first={board} hasAi={ai() !== null} /> : board.versions[0] && (
+      {job.lead ? <Standard key={job.id} job={job.id} first={board} noAi={noAi} /> : board.versions[0] && (
         <section className="card">
           <h2>評分標準（第 {board.versions[0].version} 版）</h2>
           <SkillList skills={board.versions[0].skills} />
