@@ -30,7 +30,11 @@ const NO = `(?:\\d{1,5}|${CN}{1,7})`;
 const YEAR = `(?:\\d{2,4}|${CN}{2,6})`;
 const DAY = "(?:\\d{1,2}|[〇零一二三四五六七八九十]{1,3})";
 const ERA = `(?:(?:民國|西元)${G})?`;
-const YMD = `${ERA}(?:${YEAR}${G}年${G}${DAY}${G}月${G}${DAY}(?:${G}[日號])?|\\d{2,4}${G}[-/.]${G}\\d{1,2}${G}[-/.]${G}\\d{1,2})`;
+// 日在下一行時，要看得出是被切開的，不是下一行自己的「2019-2023」「5 年經驗」
+const SPLIT = `(?!\\d|${CN}|${S}[年月個人歲名項.、)/-])`;
+const LAST_DAY = `(?:${S}${DAY}(?:${G}[日號])?|${S}\\n${S}${DAY}(?:${G}[日號]|${SPLIT}))`;
+const LAST_NUMBER = `(?:${S}[-/.]${S}\\d{1,2}|${S}(?:\\n${S}[-/.]|[-/.]${S}\\n)${S}\\d{1,2}${SPLIT})`;
+const YMD = `${ERA}(?:${YEAR}${G}年${G}${DAY}${G}月${LAST_DAY}|\\d{2,4}${G}[-/.]${G}\\d{1,2}${LAST_NUMBER})`;
 const YM = `${ERA}${YEAR}${G}年(?!代)(?:${G}${DAY}${G}月)?`;
 const MD = `${DAY}${S}月${S}${DAY}${S}[日號]`;
 const DATE = `(?:${YMD}|\\d{1,2}(?:st|nd|rd|th)?[ -][a-z]{3,9}\\.?,?[ -]\\d{4}|[a-z]{3,9}\\.? \\d{1,2}(?:st|nd|rd|th)?,? \\d{4}|\\d{1,2}[-/.]\\d{1,2}[-/.]\\d{4}|${YM}|${MD}|\\d{6,8}|\\d{1,2}[-/]\\d{1,2})`;
@@ -62,8 +66,8 @@ function mail(hit: string, before: string) {
   return / dot |點|[[(]dot/i.test(host) || MAILBOX.test(host) || (/[._\d]/.test(user) && /[a-z]/i.test(user));
 }
 
-/** before 是命中位置前面的幾十個字。 */
-type Rule = [label: string, pattern: RegExp, ok?: (hit: string, before: string) => boolean];
+/** before、after 是命中位置前後的幾十個字。回傳數字時只遮前面那幾個字。 */
+type Rule = [label: string, pattern: RegExp, ok?: (hit: string, before: string, after: string) => boolean | number];
 const RULES: Rule[] = [
   ["照片", /!\[[^\]]{0,300}\]\([^)]{0,2000}\)|<img\b[^>]{0,2000}>|data:image\/[\w.+-]{1,40};base64,[a-z\d+/=]*(?:\n[a-z\d+/=]{40,})*/giu],
   ["照片", new RegExp(`https?://${URL_END}{1,2000}${IMAGE}(?:\\?${URL_END}*)?|(?<=(?:照片|大頭照|相片|photo)${S}:${S})https?://\\S+`, "giu")],
@@ -111,6 +115,21 @@ function phone(hit: string) {
 /** 市話連區碼是 9 或 10 碼；「0830 0930 1015」不是。 */
 const landline = (hit: string) => phone(hit) && (/^\+?886/.test(hit) || [9, 10].includes(groups(hit.split(/分機|ext|#/i)[0]!).join("").length));
 
+// 台灣的完整號碼：手機、0800、含區碼的市話（02、04 是 10 碼，其他 9 碼）
+const WHOLE = /^(?:0|8860?)(?:9\d{8}|80\d{7}|[24]\d{8}|[35-7]\d{7}|8[1-9]\d{6})$/;
+/** 有「電話」標籤的號碼可能被斷行切開，也可能這一行已經寫完、下一行是別的數字。回傳遮到第幾個字。 */
+function lines(hit: string, after: string) {
+  for (let i = hit.indexOf("\n"); i >= 0; i = hit.indexOf("\n", i + 1)) {
+    const line = hit.slice(0, i), n = line.replace(/\D/g, ""), next = (hit.slice(i + 1) + after).trimStart();
+    const alone = /^\d{1,4}[ \t]*(?:$|[\n,。;])/.test(next); // 整行只有幾個數字，像是被切下來的尾巴
+    const date = /^(?:19|20)\d\d(?!\d)/.test(next) || /^\d{1,3}[ \t]*[年/.]/.test(next);
+    const done = WHOLE.test(n) || (/^[2-8]\d{7}$/.test(n) && (date || (!alone && !n.startsWith("886")))) || (/^[2-8]\d{6}$/.test(n) && date && !alone)
+      || (n.length > 6 && !/^886\d{0,7}$/.test(n) && /^(?:19|20)\d\d[ \t]*[-~至到/.年][ \t]*\S/.test(next));
+    if (done) return line.trimEnd().length;
+  }
+  return hit.length;
+}
+
 // 這幾條在「中文數字也換成阿拉伯數字」的副本上比對；一個字換一個字，位置不變
 const DIGITS = "〇一二三四五六七八九";
 const NUMBERS: Rule[] = [
@@ -123,7 +142,7 @@ const NUMBERS: Rule[] = [
   ["電話", /(?<!\d[-./]?)0([ -])[2-8](?:\1\d){7,8}(?![ -]?\d)/gu],
   // 「C++ 2019-2022」不是電話
   ["電話", /(?<![\w+])\+(?:[ .()-]{0,2}\d){8,15}(?!\d)/gu],
-  ["電話", /(?<=(?:電話|手機|\btel|\bphone|\bmobile)(?:號碼)?\.? ?[:是為]? ?)\(?\d(?:[ .()\n-]{0,2}\d){6,14}(?!\d)/giu, (hit) => !groups(hit).every(year)]
+  ["電話", /(?<=(?:電話|手機|\btel|\bphone|\bmobile)(?:號碼)?\.? ?[:是為]? ?)\(?\d(?:[ .()\n-]{0,2}\d){6,14}(?!\d)/giu, (hit, _, after) => !groups(hit).every(year) && lines(hit, after)]
 ];
 
 const COMPOUND = ["歐陽", "司馬", "上官", "諸葛", "司徒", "司空", "夏侯", "皇甫", "尉遲", "公孫", "慕容", "令狐", "長孫", "宇文", "東方", "南宮", "端木", "范姜", "張簡", "張廖"];
@@ -184,7 +203,12 @@ export function redact(text: string, who: Person): string {
   if (email) rules.push(["Email", new RegExp([...email].map(escape).join("\\n?"), "giu")]);
 
   const find = (from: string, list: Rule[]) =>
-    list.flatMap(([label, pattern, ok]) => [...from.matchAll(pattern)].filter((m) => m[0] && (!ok || ok(m[0], from.slice(Math.max(0, m.index - 40), m.index)))).map((m) => ({ label, from: m.index, to: m.index + m[0].length })));
+    list.flatMap(([label, pattern, ok]) => [...from.matchAll(pattern)].flatMap((m) => {
+      const end = m.index + m[0].length;
+      const keep = ok ? ok(m[0], from.slice(Math.max(0, m.index - 40), m.index), from.slice(end, end + 40)) : true;
+      const size = typeof keep === "number" ? keep : keep ? m[0].length : 0;
+      return size ? [{ label, from: m.index, to: m.index + size }] : [];
+    }));
   const hits = [...find(flat, rules), ...find(digits, NUMBERS)].sort((a, b) => a.from - b.from || b.to - a.to);
 
   let out = "", done = 0;
