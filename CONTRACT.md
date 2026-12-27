@@ -35,7 +35,7 @@
 
 ## 扣場與用量（由資料庫執行，之後各條線不用再改 `db/`）
 - `iv.start_interview(id, mode)`：重送結果相同。`room` 與 `call` 需要 `transcript` 同意，而且剩下的場數減去「進行中還沒扣的」至少 1，否則丟 `no_consent` 或 `no_interviews_left`。`manual` 都不需要。
-- `room` 或 `call` 寫入第一句 `lines` 時，同一個交易自動扣 1 場；之後不再扣。沒有任何一句就結束或取消，不扣。`manual` 不扣，也不能寫 AI 分數以外的 AI 內容。
+- `room` 或 `call` 寫入第一句 `lines` 時，同一個交易自動扣 1 場；之後不再扣。沒有任何一句就結束或取消，不扣。`manual` 不扣；它沒有逐字稿，所以也不會有 AI 分數。
 - AI 用量上限以公司、台灣月份計算：`tenants.ai_limit_micro_usd`，預設 20 美元，網站身分改不了。`iv.add_ai_usage(purpose, micros)` 是唯一寫入的路。
 
 ## 其他定案
@@ -47,11 +47,19 @@
 - 「招募負責人」指這個職缺的負責人（`job_members`），只有 `can_hire` 不算。這位應徵者的任何一場面試開始後，現在或曾經是這個職缺負責人的人都不能再被指派（回 `already_started`），退出的也不能加回；降成非負責人也一樣，所以要留下曾任負責人的紀錄。一般面試官不受限。AI 與人的分數都要在面試開始後才能寫。
 - 被指派又還沒交分的負責人不能觸發 AI 評分。AI 分數每場每項能力只有一筆，不能重打。
 - 評分頁顯示引用前要再核對那句話現在仍是 `candidate` 說的，不是就不顯示那個分數並標示「引用已變動」。
-- `ai_usage` 的明細網站身分讀不到。`iv.company_overview()` 給管理員與招募負責人（不必同時是兩者）：剩餘場數、進行中還沒扣的場數、這個月 AI 用量與上限、職缺數、應徵者數、面試數；不含任何姓名。欄位是 `interviews_left`（帳上餘額）、`interviews_pending`、`ai_used_micro_usd`、`ai_limit_micro_usd`、`jobs`、`candidates`、`interviews`。負責人以外的面試官不能呼叫。
+- `ai_usage` 的明細網站身分讀不到。`iv.company_overview()` 給管理員與招募負責人（不必同時是兩者）：剩餘場數、進行中還沒扣的場數、這個月 AI 用量（只算到昨天，以免看出剛剛有人觸發 AI）與上限、職缺數、應徵者數、面試數；不含任何姓名。欄位是 `interviews_left`（帳上餘額）、`interviews_pending`、`ai_used_micro_usd`、`ai_limit_micro_usd`、`jobs`、`candidates`、`interviews`。負責人以外的面試官不能呼叫。
 - 購買場次、開通公司、結案停用等系統寫入不走 `iv_app`，到那幾項工作時由總控加新的資料庫檔與身分。
+- `iv` 底下所有函式（含 `0001` 的）`search_path` 一律是 `pg_catalog, pg_temp`，`pg_temp` 一定在最後；收回所有人在這個資料庫建暫存物件的權限。每個 SQL 檔在單一交易裡套用。
+- 面試 id 用過就不能再用（帳本裡有就拒絕），刪除應徵者後也一樣；查有沒有扣過要連公司一起比對。
+- 權限要在上鎖之後再查一次：開場、結束、交分、改說話者都是，途中被取消指派就拒絕。
+- 停用或結案的應徵者不能開場、寫逐字稿、寫分數。公司停權後，應徵者連結只能看告知、撤回同意、提出要求，不能新增同意。
+- 逐字稿重送：已存過的 `client_id` 直接略過，不出錯、不改內容，即使面試已結束或已撤回；沒存過的照規則拒絕。但沒有權限的人一律拒絕。
+- 稽核：網站身分看不到任何 `ai_usage` 的紀錄，也讀不到流水號（缺號會透露有人寫了東西），排序用時間。
+- 撤回同意：連結過期或作廢後，招募負責人可以用 `iv.withdraw_for(candidate_id, item)` 代為登記撤回（只能撤回、不能代為同意），稽核記下是誰。撤回後停止新的處理；已存的內容保留到應徵者要求刪除或結案刪除，告知頁要寫清楚怎麼要求。
+- 應徵者的更正以 `requests` 的處理結果呈現在逐字稿旁，不改原文。同一位應徵者最多 20 筆未處理的要求。
 - 資料庫丟出的每一個代碼，`core/errors.ts` 都要有給人看的句子。`already_started` 寫「面試已經開始，不能再改進行方式，也不能再加入負責人。」
 - 並行規則在真的 Postgres 上測（`tests/parallel.test.ts`）。
-- `Schema<T>` 是 `{ parse(value: unknown): T }`。`ask` 在用途是 `follow_up` 或 `score` 而 `consent` 不是 `true` 時丟 `AiOff('no_consent')`，不呼叫 AI、不記用量；呼叫的人要從資料庫查同意，不能直接寫 `true`。
+- `Schema<T>` 是 `{ parse(value: unknown): T }`。凡是送出應徵者內容的用途（`resume`、`follow_up`、`score`）都要 `ai_score` 這一項同意，畫面上叫「AI 輔助」，而且要先遮蔽。`ask` 在這三種用途而 `consent` 不是 `true` 時丟 `AiOff('no_consent')`，不呼叫 AI、不記用量；呼叫的人要從資料庫查同意，不能直接寫 `true`。
 - `iv.device(token)` 不用登入就能呼叫，回傳 `account_id, tenant_id`，無效時 0 列。成員只能建、看、作廢自己的裝置憑證。
 - 逐字稿只能寫進已開始、還沒結束的 `room` 或 `call`。`iv.start_interview` 與扣場要鎖住公司那一列，同時開場不能超用。
 
@@ -65,7 +73,7 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 ```
 - `fakeAi(劇本)` 是替身；真的 `claudeAi()` 只在有金鑰時存在。兩者通過同一套 `tests/contract.test.ts`。
 - `ask` 先查公司用量上限，回傳前驗證 schema，不合格重試一次，再不行丟 `AiOff('failed')`。
-- `core/redact.ts`：`redact(文字, 應徵者)` 移除姓名、Email、電話、生日、地址、身分證字號、照片。送 `score` 之前一定要經過它。
+- `core/redact.ts`：`redact(文字, 應徵者)` 移除姓名、Email、電話、生日、地址、身分證字號、照片。`resume`、`follow_up`、`score` 送出之前一定要經過它。要認得語音轉文字與 PDF 常見的寫法：中文數字的電話、門牌、生日，數字中間的空格與標點，零寬字元與斷行，唸出來的 Email，LINE 帳號與個人網址。履歷上的羅馬拼音姓名認不出來，是已知限制，要寫在畫面上請人檢查。
 
 ## 桌面 App 用的 HTTP
 桌面 App 用系統瀏覽器登入後，拿到只屬於這台裝置的憑證，權限等同本人。
