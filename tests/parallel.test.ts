@@ -167,7 +167,7 @@ async function company(credits: number) {
     q("insert into iv.ai_scores (tenant_id, interview_id, skill_id, standard_id, score, reason, line_ids, model) values ($1, $2, $3, $4, 3, '依原話', array[$5::uuid], 'fake')", [tenant, x.id, skillId, standard, x.line]);
   const score = (id: string, skillId: string, submitted: boolean): Step => (q) =>
     q(`insert into iv.scores (tenant_id, interview_id, account_id, skill_id, score, reason, submitted_at) values ($1, $2, $3, $4, 3, '', ${submitted ? "now()" : "null"})`, [tenant, id, ids[2]!, skillId]);
-  const withdraw = (token: string, item: string): Step => (q) => q("select iv.invite_consent($1, $2, false)", [token, item]);
+  const withdraw = (token: string, item: string): Step => (q) => q("select iv.invite_consent($1, $2, false, null)", [token, item]);
   const erase = (c: string): Step => (q) => q("delete from iv.candidates where id = $1", [c]);
   const used = () => n("select count(*)::int as n from iv.quota_ledger where tenant_id = $1 and kind = 'use'", [tenant]);
   return { tenant, ids, admin, lead, iv, job,standard, skills, skill, notice, planned, live, start, say, setSpeaker, aiScore,score, withdraw, erase, used };
@@ -564,8 +564,8 @@ describe("應徵者連結：排隊中的同意與要求，拿到鎖後要重查�
     noDeadlock([got]);
     return { ...got, committed };
   }
-  const grant = (x: Link): Step => (q) => q("select iv.invite_consent($1, 'keep', true)", [x.token]);
-  const takeBack = (x: Link): Step => (q) => q("select iv.invite_consent($1, 'transcript', false)", [x.token]);
+  const grant = (x: Link): Step => (q) => q("select iv.invite_consent($1, 'keep', true, null)", [x.token]);
+  const takeBack = (x: Link): Step => (q) => q("select iv.invite_consent($1, 'transcript', false, null)", [x.token]);
   const ask = (x: Link): Step => (q) => q("select iv.invite_request($1, 'review', '請覆核')", [x.token]);
   const written = async (x: Link) => [
     await n("select count(*)::int as n from iv.consents where candidate_id = $1", [x.c]),
@@ -830,6 +830,45 @@ describe("0003 升級既有資料", () => {
     assert.equal((await q("select id from iv.invites")).length, before.length + 1);
   });
 
+  test("0004：已有 v1 同意、只有一個連結，升級後照舊有效；沒指派順序的舊連結照發出時間排", async () => {
+    const d = await oldDb("iv_up_consent");
+    let conn: postgres.Sql | undefined;
+    try {
+      await apply(d.conn, files().filter((f) => f >= "0003" && f < "0004"));
+      const id = async (text: string, params: unknown[]) => (await d.run(`${text} returning id`, params))[0]!.id as string;
+      const make = async (version: number) => {
+        const n = await id("insert into iv.notices (tenant_id, version, body, backup_days, contact_email) values ($1, $2, '告知', 7, 'hr@example.com')", [shop, version]);
+        await d.run("update iv.notices set published_at = now() where id = $1", [n]);
+        return n;
+      };
+      const [v1, v2] = [await make(1), await make(2)];
+      const token = { [candidate]: "one-" + randomUUID(), [bare]: "two-" + randomUUID() };
+      const link = (c: string, n: string, t: string, ago: string) =>
+        d.run("insert into iv.invites (tenant_id, candidate_id, notice_id, token_hash, created_at, expires_at) values ($1, $2, $3, $4, now() - $5::interval, now() + interval '29 days')", [shop, c, n, createHash("sha256").update(t).digest("hex"), ago]);
+      await link(candidate, v1, token[candidate]!, "1 hour");
+      // 先放新的再放舊的：順序看發出時間，不看存的先後
+      await link(bare, v2, "newer-" + randomUUID(), "1 hour");
+      await link(bare, v1, token[bare]!, "2 hours");
+      for (const c of [candidate, bare]) await d.run("insert into iv.consents (tenant_id, candidate_id, item, granted, notice_id) values ($1, $2, 'transcript', true, $3)", [shop, c, v1]);
+      const was = await d.run("select t::text as r from iv.consents t order by 1");
+
+      await apply(d.conn, files().filter((f) => f >= "0004"));
+      assert.deepEqual(await d.run("select t::text as r from iv.consents t order by 1"), was, "同意紀錄原封不動");
+      conn = connect("iv_login", "iv_up_consent", 2);
+      const site = asDb(conn);
+      const ok = async (c: string) => (await as(lead, (q) => q("select iv.consented($1, 'transcript') as ok", [c]), site))[0]!.ok;
+      assert.deepEqual([await ok(candidate), await ok(bare)], [true, false]);
+      const see = async (c: string) => (await as(NOBODY, (q) => q("select * from iv.invite_consents($1) where item = 'transcript'", [token[c]]), site))[0]!;
+      assert.deepEqual([(await see(candidate)).current, (await see(bare)).current], [true, false]);
+      // 升級後接著發的連結排在最後
+      await as(lead, (q) => q("insert into iv.invites (tenant_id, candidate_id, notice_id, token_hash) values ($1, $2, $3, $4)", [shop, candidate, v2, "c".repeat(64)]), site);
+      assert.equal(await ok(candidate), false);
+    } finally {
+      await conn?.end({ timeout: 2 });
+      await d.conn.end({ timeout: 2 });
+    }
+  });
+
   test("升級前發的連結照常可用", async () => {
     const open = (text: string, params: unknown[]) => as(NOBODY, (run) => run(text, params), site);
     const view = await open("select * from iv.invite_view($1)", [TOKEN]);
@@ -983,5 +1022,110 @@ describe("混在一起也不死鎖", () => {
       noDeadlock(await together(jobs));
       assert.deepEqual(await leftovers(list[0]!), []);
     }
+  });
+});
+
+describe("同意、撤回、發連結同時送", () => {
+  type Company = Awaited<ReturnType<typeof company>>;
+  const lastId = async (c: string, item: string) => ((await sys("select id from iv.consents where candidate_id = $1 and item = $2 order by seq desc limit 1", [c, item]))[0]?.id ?? null) as string | null;
+  const consent = (token: string, item: string, granted: boolean, seen: string | null): Step => (q) => q("select iv.invite_consent($1, $2, $3, $4)", [token, item, granted, seen]);
+  const withdrawFor = (c: string, item: string): Step => (q) => q("select iv.withdraw_for($1, $2)", [c, item]);
+  const link = (s: Company, c: string, notice: string): Step => (q) => q("insert into iv.invites (tenant_id, candidate_id, notice_id, token_hash) values ($1, $2, $3, $4)", [s.tenant, c, notice, createHash("sha256").update(randomUUID()).digest("hex")]);
+  const publish = async (s: Company, version: number) => {
+    const id = (await sys("insert into iv.notices (tenant_id, version, body, backup_days, contact_email) values ($1, $2, '新告知', 7, 'hr@example.com') returning id", [s.tenant, version]))[0]!.id as string;
+    await sys("update iv.notices set published_at = now() where id = $1", [id]);
+    return id;
+  };
+  const consented = async (c: string, item: string) => (await sys("select iv.consented($1, $2) as ok", [c, item]))[0]!.ok as boolean;
+
+  test("撤回先拿到鎖：帶舊 id 的同意排隊後被擋（連結撤回、負責人代撤、本來沒選過都一樣）", async () => {
+    const s = await company(0);
+    for (const [who, item, stop] of [
+      [NOBODY, "ai_score", (x: { c: string; token: string }) => consent(x.token, "ai_score", false, null)],
+      [s.lead, "ai_score", (x: { c: string }) => withdrawFor(x.c, "ai_score")],
+      [s.lead, "keep", (x: { c: string }) => withdrawFor(x.c, "keep")]
+    ] as const) {
+      const x = await s.planned();
+      const got = await inTurn([who, stop(x)], [NOBODY, consent(x.token, item, true, await lastId(x.c, item))]);
+      assert.deepEqual([got.code, got.message], ["P0001", "changed"]);
+      assert.equal(await consented(x.c, item), false);
+    }
+  });
+
+  test("同意先拿到鎖：排隊的撤回照樣寫進去，最後是不同意", async () => {
+    const s = await company(0);
+    for (const [who, stop] of [[NOBODY, (x: { c: string; token: string }) => consent(x.token, "keep", false, null)], [s.lead, (x: { c: string }) => withdrawFor(x.c, "keep")]] as const) {
+      const x = await s.planned();
+      const got = await inTurn([NOBODY, consent(x.token, "keep", true, null)], [who, stop(x)]);
+      assert.ok(got.ok, got.message);
+      assert.equal(await consented(x.c, "keep"), false);
+      assert.equal(await n("select count(*)::int as n from iv.consents where candidate_id = $1 and item = 'keep'", [x.c]), 2);
+    }
+  });
+
+  test("很多分頁帶同一個 id 同時同意與撤回：同意最多成功一次，撤回全部寫入，不死鎖", async () => {
+    const s = await company(0);
+    for (let round = 0; round < 5; round++) {
+      const x = await s.planned();
+      const got = await together([
+        ...Array.from({ length: 6 }, () => [NOBODY, consent(x.token, "keep", true, null)] as [Who, Step]),
+        ...Array.from({ length: 3 }, () => [NOBODY, consent(x.token, "keep", false, null)] as [Who, Step]),
+        ...Array.from({ length: 3 }, () => [s.lead, withdrawFor(x.c, "keep")] as [Who, Step])
+      ]);
+      noDeadlock(got);
+      const yes = got.slice(0, 6);
+      assert.ok(yes.filter((r) => r.ok).length <= 1);
+      for (const r of yes) if (!r.ok) assert.equal(r.message, "changed");
+      assert.ok(got.slice(6).every((r) => r.ok));
+      assert.equal(await consented(x.c, "keep"), false, "有撤回在，同意只可能排第一個");
+    }
+  });
+
+  test("新版連結先拿到鎖：排隊的舊連結同意是 old_notice，排隊的逐字稿是 no_consent", async () => {
+    const s = await company(3), v2 = await publish(s, 2);
+    const x = await s.planned();
+    const late = await inTurn([s.lead, link(s, x.c, v2)], [NOBODY, consent(x.token, "keep", true, null)]);
+    assert.equal(late.message, "old_notice");
+    const y = await s.live();
+    const line = await inTurn([s.lead, link(s, y.c, v2)], [s.iv, s.say(y.id)]);
+    assert.equal(line.message, "no_consent");
+    assert.equal(await n("select count(*)::int as n from iv.lines where interview_id = $1", [y.id]), 1);
+  });
+
+  test("結案先拿到鎖：排隊的同意與發連結都是 candidate_closed", async () => {
+    const s = await company(0);
+    const close = (c: string): Step => (q) => q("update iv.candidates set status = 'closed' where id = $1", [c]);
+    const x = await s.planned(), y = await s.planned();
+    assert.equal((await inTurn([s.lead, close(x.c)], [NOBODY, consent(x.token, "keep", true, null)])).message, "candidate_closed");
+    assert.equal((await inTurn([s.lead, close(y.c)], [s.lead, link(s, y.c, s.notice)])).message, "candidate_closed");
+    assert.equal(await n("select count(*)::int as n from iv.invites where candidate_id = $1", [y.c]), 1);
+  });
+
+  test("發連結排隊時被取消負責人：拿到鎖後重查，被拒", async () => {
+    const s = await company(0), other: Who = { me: s.ids[3]!, tenant: s.tenant };
+    await as(s.lead, (q) => h.assign(q, s.tenant, s.job, other.me!, true), app);
+    const x = await s.planned();
+    const got = await inTurn([s.lead, async (q) => {
+      await q("update iv.candidates set name = '改名' where id = $1", [x.c]);
+      await q("delete from iv.job_members where job_id = $1 and account_id = $2", [s.job, other.me]);
+    }], [other, link(s, x.c, s.notice)]);
+    assert.equal(got.message, "forbidden");
+  });
+
+  test("同一位應徵者同時發很多連結：順序不重複，也不會和同意、逐字稿、撤回、刪除互相等死", async () => {
+    const s = await company(3), v2 = await publish(s, 2);
+    const x = await s.live();
+    const jobs = (): [Who, Step][] => [
+      ...Array.from({ length: 6 }, (_, i) => [s.lead, link(s, x.c, i % 2 ? v2 : s.notice)] as [Who, Step]),
+      ...Array.from({ length: 4 }, () => [s.iv, s.say(x.id)] as [Who, Step]),
+      ...Array.from({ length: 4 }, () => [NOBODY, consent(x.token, "keep", true, null)] as [Who, Step]),
+      ...Array.from({ length: 4 }, () => [s.lead, withdrawFor(x.c, "transcript")] as [Who, Step])
+    ];
+    const got = await together(jobs());
+    noDeadlock(got);
+    assert.ok(got.slice(0, 6).every((r) => r.ok), JSON.stringify(got.slice(0, 6)));
+    assert.deepEqual((await sys("select seq from iv.invites where candidate_id = $1 order by seq", [x.c])).map((r) => Number(r.seq)), [1, 2, 3, 4, 5, 6, 7]);
+    noDeadlock(await together([...jobs(), [s.lead, s.erase(x.c)]]));
+    assert.equal(await n("select count(*)::int as n from iv.candidates where id = $1", [x.c]), 0);
   });
 });

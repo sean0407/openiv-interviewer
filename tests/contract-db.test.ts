@@ -8,7 +8,7 @@
 //   candidates  job_id, name, email, status('active'|'closed'|'disabled'，預設 active)
 //   resumes     candidate_id, body, follow_ups jsonb（[{ask, quote}]，預設 []）
 //   notices     version, body, backup_days, contact_email（必填）, published_at（null＝草稿）
-//   invites     candidate_id, notice_id, token_hash(sha256 的 hex), created_at, expires_at（預設 30 天後）, revoked_at
+//   invites     candidate_id, notice_id, token_hash(sha256 的 hex), created_at, expires_at（預設 30 天後）, revoked_at, seq（這位應徵者的第幾條，資料庫給）
 //   consents    candidate_id, item('transcript'|'ai_score'|'keep'), granted, notice_id, at
 //   requests    candidate_id, kind('correct'|'review'|'delete'), body（只有 delete 可空）, handled_by, result
 //   interviews  candidate_id, standard_id, mode('room'|'call'|'manual'), status(預設 planned), started_at, ended_at
@@ -33,7 +33,8 @@
 // 應徵者連結（不登入，只能呼叫這些函式；傳「原始 token」，資料庫自己做 sha256）：
 //   iv.invite_view(token) → candidate_name, candidate_email, notice_version, notice_body, backup_days,
 //     company_name, job_title, contact_email, expires_at（無效回 0 列）
-//   iv.invite_consent(token, item, granted)、iv.invite_consents(token) → item, granted（目前狀態）
+//   iv.invite_consents(token) → 三個項目各一列：item, granted（最後一筆，沒有就是 false）, id（最後一筆，沒有就是 null）, current（是不是最後一次發的告知版本）
+//   iv.invite_consent(token, item, granted, seen)：同意要帶看到的 id，撤回不比對
 //   iv.invite_request(token, kind, body)、iv.invite_requests(token) → kind, body, result
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
@@ -610,6 +611,8 @@ async function shop(credits: number) {
   const planned = async (items: string[] = ["transcript", "ai_score"]) => {
     const c = (await add("candidates", { ...t, job_id: job, name: "應徵者", email: "c@example.com" })).id as string;
     await add("assignments", { ...t, candidate_id: c, account_id: ids[2]! });
+    // 同意以最後一次發的連結為準，所以一定先有連結
+    await add("invites", { ...t, candidate_id: c, notice_id: notice, token_hash: sha(randomUUID()) });
     for (const item of items) await consent(c, item, true);
     const id = (await add("interviews", { ...t, candidate_id: c, standard_id: standard, mode: "room" })).id as string;
     return { id, c };
@@ -637,7 +640,7 @@ async function shop(credits: number) {
     const [, sql, params] = await aiStmt(interview_id, k);
     return as(who, (q) => q(sql, params), on);
   };
-  return { tenant, admin, lead, lead2, iv, iv2, job, standard, skills, consent, planned, start, say, end, row, used, join, leave, scoreStmt, scoreAll, aiStmt, aiScore };
+  return { tenant, admin, lead, lead2, iv, iv2, job, notice, standard, skills, consent, planned, start, say, end, row, used, join, leave, scoreStmt, scoreAll, aiStmt, aiScore };
 }
 /** 回傳錯誤的代碼與訊息（寫得進就回「寫入成功」），試做後還原 */
 async function answer(who: Who, [, sql, params]: [string, string, unknown[]]) {
@@ -1062,6 +1065,9 @@ async function linkFor(s: Shop, candidate_id: string) {
 const open = (sql: string, params: unknown[]) => as(NOBODY, (q) => q(sql, params), on);
 const count = async (table: string, column: string, value: string) => (await sys(`select count(*)::int as n from iv.${table} where ${column} = $1`, [value]))[0]!.n as number;
 const denied = (e: any) => DENIED.includes(e.code);
+/** 這一項最後一筆同意或撤回的 id，沒有就是 null */
+const lastId = async (candidate_id: string, item: string) =>
+  ((await sys("select id from iv.consents where candidate_id = $1 and item = $2 order by seq desc limit 1", [candidate_id, item]))[0]?.id ?? null) as string | null;
 
 describe("面試 id 用過就不能再用", () => {
   test("扣過場的 id，刪掉應徵者後本公司與別家公司都不能再建（不然就能免費開場）", async () => {
@@ -1089,9 +1095,9 @@ describe("停權公司、停用或結案的應徵者", () => {
     const token = await linkFor(s, x.c);
     await sys("update iv.tenants set status = 'suspended' where id = $1", [s.tenant]);
     assert.equal((await open("select * from iv.invite_view($1)", [token])).length, 1);
-    for (const item of ["transcript", "ai_score", "keep"]) await assert.rejects(open("select iv.invite_consent($1, $2, true)", [token, item]), denied, item);
+    for (const item of ["transcript", "ai_score", "keep"]) await assert.rejects(open("select iv.invite_consent($1, $2, true, $3)", [token, item, await lastId(x.c, item)]), refused("company_suspended"), item);
     assert.equal(await count("consents", "candidate_id", x.c), 2);
-    await open("select iv.invite_consent($1, 'transcript', false)", [token]);
+    await open("select iv.invite_consent($1, 'transcript', false, null)", [token]);
     await open("select iv.invite_request($1, 'review', '請覆核')", [token]);
     assert.deepEqual([await count("consents", "candidate_id", x.c), await count("requests", "candidate_id", x.c)], [3, 1]);
   });
@@ -1216,7 +1222,7 @@ describe("iv.withdraw_for：招募負責人代為登記撤回", () => {
     const x = await s.planned();
     const token = await linkFor(s, x.c);
     await sys("update iv.invites set created_at = now() - interval '31 days', expires_at = now() - interval '1 day' where candidate_id = $1", [x.c]);
-    await assert.rejects(open("select iv.invite_consent($1, 'transcript', false)", [token]), denied);
+    await assert.rejects(open("select iv.invite_consent($1, 'transcript', false, null)", [token]), denied);
     assert.equal(await state(x.c, "transcript"), true);
     await call(s, x.c, "transcript");
     assert.equal(await state(x.c, "transcript"), false);
@@ -1401,13 +1407,13 @@ describe("應徵者連結：只碰得到自己那一筆", () => {
     const { token } = await invite(A, A.c4);
     const state = async () => Object.fromEntries((await link("select * from iv.invite_consents($1)", [token])).map((r) => [r.item, r.granted]));
     for (const g of [true, false, true, false]) {
-      await link("select iv.invite_consent($1, 'keep', $2)", [token, g]);
+      await link("select iv.invite_consent($1, 'keep', $2, $3)", [token, g, await lastId(A.c4, "keep")]);
       assert.equal((await state()).keep, g);
     }
     const rows = await sys("select notice_id from iv.consents where candidate_id = $1 and item = 'keep'", [A.c4]);
     assert.deepEqual(rows.map((r) => r.notice_id), Array(4).fill(A.notice));
     assert.equal((await state()).transcript ?? false, false);
-    await assert.rejects(link("select iv.invite_consent($1, 'video', true)", [token]));
+    await assert.rejects(link("select iv.invite_consent($1, 'video', true, null)", [token]));
   });
 
   test("更正與覆核只看得到自己的", async () => {
@@ -1428,7 +1434,7 @@ describe("應徵者連結：只碰得到自己那一筆", () => {
       assert.deepEqual(await link("select * from iv.invite_view($1)", [token]), [], name);
       assert.deepEqual(await link("select * from iv.invite_consents($1)", [token]), [], name);
       assert.deepEqual(await link("select * from iv.invite_requests($1)", [token]), [], name);
-      await assert.rejects(link("select iv.invite_consent($1, 'transcript', true)", [token]), { code: "P0001" }, name);
+      await assert.rejects(link("select iv.invite_consent($1, 'transcript', true, null)", [token]), refused("bad_invite"), name);
       await assert.rejects(link("select iv.invite_request($1, 'review', 'x')", [token]), { code: "P0001" }, name);
     }
   });
@@ -1955,5 +1961,217 @@ describe("刪除應徵者", () => {
     const log = JSON.stringify(await sys("select target, detail, action from iv.audit"));
     for (const s of ["a應徵者", "@example.com", "我帶過八個人", "五年門市經驗", "想再確認排班經驗", "有實例", "請人工覆核"]) assert.ok(!log.includes(s), s);
     assert.ok(log.includes("lines.insert"));
+  });
+});
+
+describe("哪一筆同意算數（0004）", () => {
+  const ITEMS = ["transcript", "ai_score", "keep"] as const;
+  /** 發布新版告知（不發連結） */
+  const publish = async (s: Shop, version: number) => {
+    const id = (await add("notices", { tenant_id: s.tenant, version, body: `告知第 ${version} 版`, backup_days: 7, contact_email: "hr@shop.example.com" })).id as string;
+    await sys("update iv.notices set published_at = now() where id = $1", [id]);
+    return id;
+  };
+  /** 由負責人用網站身分發連結 */
+  const invite = async (s: Shop, c: string, notice_id: string, who: Who = s.lead) => {
+    const token = randomUUID() + randomUUID();
+    const [, sql, params] = ins("invites", { tenant_id: s.tenant, candidate_id: c, notice_id, token_hash: sha(token) });
+    await as(who, (q) => q(sql, params), on);
+    return token;
+  };
+  const list = async (token: string) => (await open("select * from iv.invite_consents($1)", [token])) as { item: string; granted: boolean; id: string | null; current: boolean }[];
+  const one = async (token: string, item: string) => (await list(token)).find((r) => r.item === item)!;
+  const send = (token: string, item: string, granted: boolean, seen: string | null) => open("select iv.invite_consent($1, $2, $3, $4)", [token, item, granted, seen]);
+  /** 照畫面現在看到的那一筆選 */
+  const choose = async (token: string, item: string, granted: boolean) => send(token, item, granted, (await one(token, item)).id);
+  const consented = async (c: string, item: string, who?: Who) => {
+    const ask = (q: Query) => q("select iv.consented($1, $2) as ok", [c, item]);
+    return (await (who ? as(who, ask, on) : on.tx(ask)))[0]!.ok as boolean;
+  };
+  const withdraw = (s: Shop, c: string, item: string, who: Who = s.lead) => as(who, (q) => q("select iv.withdraw_for($1, $2)", [c, item]), on);
+  const rows = (c: string) => count("consents", "candidate_id", c);
+  async function fresh(items: string[] = []) {
+    const s = await shop(5), x = await s.planned(items);
+    return { s, ...x, token: await invite(s, x.c, s.notice) };
+  }
+
+  test("三個項目都有一列：還沒選過的 id 是 null；選過的帶最後一筆的 id", async () => {
+    const { c, token } = await fresh();
+    assert.deepEqual((await list(token)).map((r) => [r.item, r.granted, r.id, r.current]).sort(), [...ITEMS].sort().map((i) => [i, false, null, false]));
+    await send(token, "keep", true, null);
+    assert.deepEqual(await one(token, "keep"), { item: "keep", granted: true, id: await lastId(c, "keep"), current: true });
+    assert.equal((await list(token)).length, 3);
+    await choose(token, "keep", false);
+    assert.deepEqual(await one(token, "keep"), { item: "keep", granted: false, id: await lastId(c, "keep"), current: true });
+  });
+
+  test("A：看到不同意 → 別處同意 → 負責人登記撤回 → 舊分頁的同意被擋（changed），沒寫入", async () => {
+    for (const first of [null, false]) {
+      const { s, c, token } = await fresh();
+      if (first === false) await send(token, "ai_score", false, null);
+      const seen = (await one(token, "ai_score")).id;
+      await choose(token, "ai_score", true);
+      await withdraw(s, c, "ai_score");
+      const was = await rows(c);
+      await assert.rejects(send(token, "ai_score", true, seen), refused("changed"));
+      assert.deepEqual([await rows(c), await consented(c, "ai_score")], [was, false]);
+      await choose(token, "ai_score", true); // 重新整理後看到最新的，就能同意
+      assert.equal(await consented(c, "ai_score"), true);
+    }
+  });
+
+  test("B：本來就不是同意時登記撤回也留一筆，舊分頁的同意因此被擋；重複登記也一樣", async () => {
+    for (const first of [null, false]) {
+      const { s, c, token } = await fresh();
+      if (first === false) await send(token, "keep", false, null);
+      const was = await rows(c);
+      for (let i = 1; i <= 2; i++) {
+        const seen = (await one(token, "keep")).id;
+        await withdraw(s, c, "keep");
+        assert.equal(await rows(c), was + i);
+        assert.notEqual((await one(token, "keep")).id, seen);
+        await assert.rejects(send(token, "keep", true, seen), refused("changed"));
+      }
+      assert.equal(await consented(c, "keep"), false);
+      assert.deepEqual((await sys("select granted from iv.consents where candidate_id = $1 and item <> 'keep'", [c])), [], "別的項目不受影響");
+    }
+  });
+
+  test("沒有連結的應徵者沒有同意可撤：not_found，不寫入", async () => {
+    const s = await shop(0);
+    const c = (await add("candidates", { tenant_id: s.tenant, job_id: s.job, name: "沒有連結", email: "n@example.com" })).id as string;
+    for (const item of ITEMS) await assert.rejects(withdraw(s, c, item), refused("not_found"), item);
+    assert.equal(await rows(c), 0);
+    assert.equal(await consented(c, "transcript"), false);
+  });
+
+  test("C：只發布新版不影響；一發新版連結，舊版同意就不算數，開場、逐字稿、改說話者、AI 分數都停", async () => {
+    const { s, id, c, token } = await fresh(["transcript", "ai_score"]);
+    const waiting = (await add("interviews", { tenant_id: s.tenant, candidate_id: c, standard_id: s.standard, mode: "room" })).id as string;
+    await s.start(id, "room");
+    const client = randomUUID();
+    await s.say(id, client);
+    const v2 = await publish(s, 2);
+    assert.deepEqual([await consented(c, "transcript"), await consented(c, "ai_score")], [true, true]);
+    assert.equal((await one(token, "transcript")).current, true);
+    await s.say(id);
+
+    const next = await invite(s, c, v2);
+    for (const who of [undefined, s.lead, s.iv]) for (const item of ["transcript", "ai_score"]) assert.equal(await consented(c, item, who), false, item);
+    const no = refused("no_consent");
+    await assert.rejects(s.say(id), no);
+    await assert.rejects(s.start(waiting, "room"), no);
+    await assert.rejects(s.aiScore(id), no);
+    await assert.rejects(as(s.iv, (q) => q("select iv.set_speaker($1, $2, 'interviewer')", [id, client]), on), no);
+    for (const t of [token, next]) {
+      const r = await one(t, "transcript");
+      assert.deepEqual([r.granted, r.current, r.id], [true, false, await lastId(c, "transcript")], "看得到選過，但不算數");
+    }
+
+    // 在新連結重選就恢復，而且只恢復選的那一項
+    await choose(next, "transcript", true);
+    for (const who of [undefined, s.lead, s.iv]) assert.equal(await consented(c, "transcript", who), true);
+    assert.equal(await consented(c, "ai_score"), false);
+    assert.equal((await one(next, "transcript")).current, true);
+    await s.say(id);
+    await s.start(waiting, "room");
+    await assert.rejects(s.aiScore(id), no);
+  });
+
+  test("新版連結之後作廢或過期，舊版同意也不會復活", async () => {
+    for (const how of ["revoked_at = now()", "created_at = now() - interval '31 days', expires_at = now() - interval '1 day'"]) {
+      const { s, c } = await fresh(["transcript"]);
+      const v2 = await publish(s, 2);
+      await invite(s, c, v2);
+      await sys(`update iv.invites set ${how} where candidate_id = $1 and notice_id = $2`, [c, v2]);
+      assert.equal(await consented(c, "transcript"), false, how);
+    }
+  });
+
+  test("再發同一版的連結不影響同意，兩條連結都還能選；先後看發出的順序，不看時間", async () => {
+    const { s, c, token } = await fresh(["transcript"]);
+    const again = await invite(s, c, s.notice);
+    assert.equal(await consented(c, "transcript"), true);
+    await choose(token, "keep", true);
+    await choose(again, "keep", false);
+    await choose(token, "keep", true);
+    assert.equal(await consented(c, "keep"), true);
+    // 同一個交易裡發兩條，時間完全一樣，後發的算
+    const v2 = await publish(s, 2), t = { tenant_id: s.tenant, candidate_id: c };
+    await as(s.lead, async (q) => { for (const notice_id of [s.notice, v2]) { const [, sql, params] = ins("invites", { ...t, notice_id, token_hash: sha(randomUUID()) }); await q(sql, params); } }, on);
+    assert.equal(await consented(c, "transcript"), false);
+  });
+
+  test("舊連結：看得到、能撤回、能提要求，不能新增同意（old_notice）；它的撤回對新版的同意也有效", async () => {
+    const { s, c, token } = await fresh(["transcript"]);
+    const next = await invite(s, c, await publish(s, 2));
+    assert.equal((await open("select * from iv.invite_view($1)", [token]))[0]!.notice_version, 1);
+    const was = await rows(c);
+    for (const item of ITEMS) await assert.rejects(choose(token, item, true), refused("old_notice"), item);
+    assert.equal(await rows(c), was);
+    await choose(next, "transcript", true);
+    assert.equal(await consented(c, "transcript"), true);
+    await send(token, "transcript", false, null); // 撤回不比對 seen
+    assert.equal(await consented(c, "transcript"), false);
+    await open("select iv.invite_request($1, 'delete', '')", [token]);
+    assert.equal(await count("requests", "candidate_id", c), 1);
+  });
+
+  test("seen 只認這位應徵者這一項的最後一筆：別人的、別項目的、較早的、亂給的、該有卻沒給的都是 changed", async () => {
+    const { s, c, token } = await fresh();
+    const y = await s.planned(["keep"]), other = await fresh(["keep"]);
+    await choose(token, "keep", true);
+    const early = await lastId(c, "keep");
+    await choose(token, "keep", false);
+    await choose(token, "ai_score", true);
+    const was = await rows(c);
+    for (const [name, seen] of [["同公司別人的", await lastId(y.c, "keep")], ["別家公司的", await lastId(other.c, "keep")], ["別項目的", await lastId(c, "ai_score")], ["較早的", early], ["亂給的", randomUUID()], ["沒給", null]] as const)
+      await assert.rejects(send(token, "keep", true, seen), refused("changed"), name);
+    await assert.rejects(send(token, "transcript", true, await lastId(c, "keep")), refused("changed"), "還沒選過的項目帶了 id");
+    assert.equal(await rows(c), was);
+    // 撤回不管 seen 是什麼都寫得進去
+    for (const seen of [null, randomUUID(), early]) await send(token, "keep", false, seen);
+    assert.equal(await rows(c), was + 3);
+  });
+
+  for (const status of ["closed", "disabled"]) test(`D：${status} 的應徵者不能產生連結、不能新增同意、不能送 AI（candidate_closed）；撤回與要求可以`, async () => {
+    const { s, c, token } = await fresh(["transcript", "ai_score"]);
+    await sys("update iv.candidates set status = $2 where id = $1", [c, status]);
+    const was = [await rows(c), await count("invites", "candidate_id", c)];
+    await assert.rejects(invite(s, c, s.notice), refused("candidate_closed"));
+    await assert.rejects(choose(token, "keep", true), refused("candidate_closed"));
+    assert.deepEqual([await rows(c), await count("invites", "candidate_id", c)], was);
+    // 送 AI 之前問的是這個函式
+    for (const item of ["transcript", "ai_score"]) assert.equal(await consented(c, item, s.lead), false, item);
+    await choose(token, "transcript", false);
+    await withdraw(s, c, "ai_score");
+    await open("select iv.invite_request($1, 'review', '請覆核')", [token]);
+    assert.deepEqual([await rows(c), await count("requests", "candidate_id", c)], [was[0]! + 2, 1]);
+    await sys("update iv.candidates set status = 'active' where id = $1", [c]);
+    await invite(s, c, s.notice);
+    await choose(token, "keep", true);
+  });
+
+  test("權限：面試官、管理員、別家公司、沒登入的人發不了連結也登記不了撤回，被拒時看不出狀態", async () => {
+    const { s, c } = await fresh(["transcript"]), other = await shop(0);
+    const was = [await rows(c), await count("invites", "candidate_id", c)];
+    for (const status of ["active", "closed"]) {
+      await sys("update iv.candidates set status = $2 where id = $1", [c, status]);
+      for (const [name, who] of [["面試官", s.iv], ["管理員", s.admin], ["別家公司", other.lead], ["別家換公司", { me: other.lead.me, tenant: s.tenant }], ["沒登入", NOBODY]] as const) {
+        await assert.rejects(invite(s, c, s.notice, who), refused("forbidden"), name);
+        await assert.rejects(withdraw(s, c, "transcript", who), refused("forbidden"), name);
+      }
+    }
+    await sys("update iv.candidates set status = 'active' where id = $1", [c]);
+    assert.deepEqual([await rows(c), await count("invites", "candidate_id", c)], was);
+    // 看得到這位應徵者的人才問得出同意
+    for (const [who, ok] of [[s.lead, true], [s.iv, true], [s.iv2, false], [s.admin, false], [other.lead, false], [NOBODY, false]] as const) assert.equal(await consented(c, "transcript", who), ok);
+  });
+
+  test("沒有留下不檢查的入口：三參數的版本不在；網站自己不能指定連結的順序", async () => {
+    const f = await sys("select p.oid::regprocedure::text as f, has_function_privilege('iv_app', p.oid, 'execute') as app, has_function_privilege('public', p.oid, 'execute') as pub from pg_proc p where p.pronamespace = 'iv'::regnamespace and p.proname in ('invite_consent', 'hold_invite') order by 1");
+    assert.deepEqual(f.map((r) => [r.f, r.app, r.pub]), [["iv.hold_invite(text,boolean)", false, false], ["iv.invite_consent(text,text,boolean,uuid)", true, false]]);
+    const { s, c } = await fresh();
+    await assert.rejects(as(s.lead, (q) => q("insert into iv.invites (tenant_id, candidate_id, notice_id, token_hash, seq) values ($1, $2, $3, $4, 99)", [s.tenant, c, s.notice, sha(randomUUID())]), on), { code: "42501" });
   });
 });

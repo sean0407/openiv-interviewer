@@ -88,7 +88,7 @@ test("actPublic：不用登入；就算瀏覽器登入了，也沒有任何身�
 });
 
 test("actPublic：連結失效、內容有問題、資料列，都和 act 一樣", async () => {
-  assert.match((await actPublic("", (q) => q("select iv.invite_consent($1, 'recording', true)", ["no-such-token"]))).error!, /連結已過期或失效/);
+  assert.match((await actPublic("", (q) => q("select iv.invite_consent($1, 'recording', true, null)", ["no-such-token"]))).error!, /連結已過期或失效/);
   assert.deepEqual(await actPublic("", async () => ({ ok: false, message: "請填內容。", problems: ["body"] })), { error: "請填內容。", problems: ["body"] });
   assert.deepEqual(await actPublic("好。", (q) => q("select 1 as secret")), { ok: "好。" });
 });
