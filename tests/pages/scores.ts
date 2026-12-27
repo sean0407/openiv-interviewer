@@ -11,7 +11,7 @@
 //     還沒交分          寫明「交分後」才看得到別人與 AI 的分數；沒有下面兩區，網頁原始碼裡也不能有
 //     交分後            分數不能再改；region「其他面試官」與「AI 參考分數」。別人還沒交的只寫「還沒交分」。AI 那區寫明只供參考、由人決定；
 //                       每個分數旁有 AI 引用的片段（不是整句），沒有證據寫「證據不足」，引用變了寫「引用已變動」；還沒評過時有「請 AI…」按鈕；
-//                       有句子因為私人事項沒送時寫「有 n 句提到私人事項，沒有送給 AI」，請之前、之後都看得到；沒有應徵者的話可送時說明原因、沒有按鈕
+//                       有句子因為私人事項沒送時寫「有 n 句提到私人事項，沒有送給 AI」，請之前、之後都看得到；有「請 AI…」按鈕時要寫「程式可能會漏」；沒有應徵者的話可送時說明原因、沒有按鈕
 //   POST /scores/ask    用 core/ask.ts 的 askRoute，input 是 { interview }；畫面用 useAsk 與 <AskNote>
 import assert from "node:assert/strict";
 import type { Locator, Page } from "playwright";
@@ -95,6 +95,7 @@ export default async function scores(t: Pages) {
   t.answer("score", reply([5, 4, 3, null], "機器寫的祕密理由"));
   await boss.goto(url);
   await region(boss, "AI 參考分數").getByText(/有 1 句提到私人事項，沒有送給 AI/).waitFor();
+  assert.match(await region(boss, "AI 參考分數").innerText(), /程式可能會漏/);
   await button(boss, "請 AI").click();
   await region(boss, "AI 參考分數").getByText("機器寫的祕密理由1").waitFor();
   const raw = await (await page.goto(url))!.text();

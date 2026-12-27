@@ -43,10 +43,10 @@ describe("私人事項不送給 AI", () => {
     assert.equal(withheld(await k.sheet(r, r.lead)), PRIVATE.length);
   });
 
-  test("擋了幾句：還沒請 AI 就看得到，只算應徵者的，改說話者後跟著變；沒有就是 0；還沒交分的人看不到", LIMIT, async () => {
+  test("擋了幾句：還沒請 AI 就看得到，只算應徵者和不確定的，改說話者後跟著變；沒有就是 0；還沒交分的人看不到", LIMIT, async () => {
     const c = await k.company(), r = await k.interview(c, { talk: [...TALK, ["candidate", PRIVATE[0]!], ["unknown", PRIVATE[2]!]] });
     const count = async () => withheld(await k.sheet(r, r.lead));
-    assert.equal(await count(), 1);
+    assert.equal(await count(), 2);
     await k.speaker(r, 11, "candidate");
     assert.equal(await count(), 2);
     await k.speaker(r, 10, "interviewer");
@@ -54,6 +54,32 @@ describe("私人事項不送給 AI", () => {
     assert.equal(withheld(await k.sheet(await k.interview(c), c.lead)), 0);
     const own = await k.sheet(r, r.iv);
     assert.ok(own.rest === null && !JSON.stringify(own).includes("withheld"));
+  });
+
+  const ASKS = ["你懷孕了嗎？", "你結婚了嗎？", "你有小孩嗎？", "你今年幾歲？", "你信什麼教？", "你是哪裡人？", "你的身體狀況怎麼樣，有沒有慢性病？", "你支持哪個政黨？"];
+  const FINE = ["你們門市怎麼服務帶小孩的客人？", "你怎麼處理懷孕客人的需求？", "你怎麼跟不同年齡層的客人介紹產品？", "你在健康食品門市負責什麼？", "有同事請產假的時候，你怎麼排班？", "客人抱怨小孩哭鬧，你怎麼處理？"];
+  test("面試官問到私人事項：那個問題和回答都不送，到下一個面試官句子才恢復；問工作的照送", LIMIT, async () => {
+    const answers = (ask: string, i: number, tag: string): Talk => [["interviewer", ask], ["candidate", `對，${tag}第${i}個回答。`], ["unknown", `${tag}旁邊的人補充第${i}次。`], ["candidate", `${tag}第${i}次再補一句。`]];
+    const r = await k.ready({ talk: [...ASKS.flatMap((x, i) => answers(x, i, "私事")), ...FINE.flatMap((x, i) => answers(x, i, "工作"))] });
+    const b = k.bot(() => all([{ line: ASKS.length * 4 + 2, text: "工作第0個回答" }]));
+    await k.ask(r, r.lead, b);
+    const sent = b.calls[0]!.material.map((m) => m.text);
+    assert.deepEqual(ASKS.filter((x) => sent.includes(x)), [], "這些問題不該送出");
+    assert.deepEqual(sent.filter((x) => x.includes("私事")), [], "這些回答不該送出");
+    assert.deepEqual(FINE.filter((x) => !sent.includes(x)), [], "這些是工作問題");
+    assert.equal(sent.filter((x) => /^(?:對，)?工作/.test(x)).length, FINE.length * 3, "工作問題的回答都要送");
+    assert.equal(withheld(await k.sheet(r, r.lead)), ASKS.length * 3, "只數回答，不數問題");
+  });
+  test("被問到私事的回答不能當引用；只有這種回答時不送；不確定的句子提到私事也不送", LIMIT, async () => {
+    const c = await k.company(), ask: Talk = [["interviewer", "你懷孕了嗎？"], ["candidate", "對，五個月了，下個月開始請假。"]];
+    const r = await k.interview(c, { talk: [...ask, ...TALK.slice(2), ["unknown", PRIVATE[2]!]] }), b = k.bot(() => first([{ line: 2, text: "下個月開始請假" }]));
+    const got = await k.ask(r, r.lead, b);
+    assert.deepEqual([got[0]!.score, got[0]!.quotes, got[1]!.score], [null, [], 5]);
+    assert.ok(!/懷孕|五個月|憂鬱症/.test(JSON.stringify(b.calls[0]!.material)));
+    assert.equal(withheld(await k.sheet(r, r.lead)), 2);
+    const only = await k.interview(c, { talk: ask }), none = k.bot();
+    await refused(k.ask(only, c.lead, none), ["no_candidate_words"]);
+    assert.equal(none.calls.length, 0);
   });
 
   test("擋掉的句子不能當引用，猜中內容和行號也一樣；其他句子的行號不會跟著移動", LIMIT, async () => {
