@@ -1092,6 +1092,16 @@ describe("同意、撤回、發連結同時送", () => {
     assert.equal(await n("select count(*)::int as n from iv.lines where interview_id = $1", [y.id]), 1);
   });
 
+  test("新版連結先拿到鎖：排隊的舊版連結是 old_notice，同一版的照樣發得出去", async () => {
+    const s = await company(0), v2 = await publish(s, 2);
+    for (const [notice, want] of [[s.notice, "old_notice"], [v2, undefined]] as const) {
+      const x = await s.planned();
+      const got = await inTurn([s.lead, link(s, x.c, v2)], [s.lead, link(s, x.c, notice)]);
+      assert.equal(got.message, want);
+      assert.equal(await n("select count(*)::int as n from iv.invites where candidate_id = $1", [x.c]), want ? 2 : 3);
+    }
+  });
+
   test("結案先拿到鎖：排隊的同意與發連結都是 candidate_closed", async () => {
     const s = await company(0);
     const close = (c: string): Step => (q) => q("update iv.candidates set status = 'closed' where id = $1", [c]);
@@ -1123,8 +1133,12 @@ describe("同意、撤回、發連結同時送", () => {
     ];
     const got = await together(jobs());
     noDeadlock(got);
-    assert.ok(got.slice(0, 6).every((r) => r.ok), JSON.stringify(got.slice(0, 6)));
-    assert.deepEqual((await sys("select seq from iv.invites where candidate_id = $1 order by seq", [x.c])).map((r) => Number(r.seq)), [1, 2, 3, 4, 5, 6, 7]);
+    // 新版的一定發得出去；舊版的要看有沒有排在新版前面
+    const links = got.slice(0, 6), sent = links.filter((r) => r.ok).length;
+    links.forEach((r, i) => { if (!r.ok) assert.deepEqual([i % 2, r.message], [0, "old_notice"]); });
+    const stored = await sys("select v.seq, n.version from iv.invites v join iv.notices n on n.id = v.notice_id where v.candidate_id = $1 order by v.seq", [x.c]);
+    assert.deepEqual(stored.map((r) => Number(r.seq)), Array.from({ length: sent + 1 }, (_, i) => i + 1));
+    assert.deepEqual(stored.map((r) => r.version), stored.map((r) => r.version).sort(), "版本只會往新的走");
     noDeadlock(await together([...jobs(), [s.lead, s.erase(x.c)]]));
     assert.equal(await n("select count(*)::int as n from iv.candidates where id = $1", [x.c]), 0);
   });

@@ -18,15 +18,17 @@ create or replace function iv.consented(p_candidate uuid, p_item text) returns b
     and exists (select 1 from iv.candidates where id = p_candidate and status = 'active') $$;
 
 create or replace function iv.check_invite() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
-declare v_contact text; v_status text;
+declare v_contact text; v_version integer; v_status text;
 begin
   if iv.from_site() and not iv.leads_candidate(new.candidate_id) then raise exception 'forbidden'; end if;
-  select contact_email into v_contact from iv.notices where id = new.notice_id and tenant_id = new.tenant_id and published_at is not null;
+  select contact_email, version into v_contact, v_version from iv.notices where id = new.notice_id and tenant_id = new.tenant_id and published_at is not null;
   if not found then raise exception 'notice_not_published'; end if;
   if v_contact ~* '\.invalid$' then raise exception 'old_notice'; end if;
   select status into v_status from iv.candidates where id = new.candidate_id and tenant_id = new.tenant_id for no key update;
   if iv.from_site() and not iv.leads_candidate(new.candidate_id) then raise exception 'forbidden'; end if;
   if v_status <> 'active' then raise exception 'candidate_closed'; end if;
+  -- 不能退回較舊的版本，不然那一版的舊同意會又算數。每次都查，所以最後一次發的就是最新的
+  if v_version < (select n.version from iv.invites v join iv.notices n on n.id = v.notice_id where v.candidate_id = new.candidate_id order by v.seq desc limit 1) then raise exception 'old_notice'; end if;
   new.seq := (select coalesce(max(seq), 0) + 1 from iv.invites where candidate_id = new.candidate_id);
   return new;
 end $$;

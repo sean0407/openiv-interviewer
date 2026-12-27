@@ -2102,6 +2102,29 @@ describe("哪一筆同意算數（0004）", () => {
     assert.equal(await consented(c, "transcript"), false);
   });
 
+  test("不能再發比上次舊的版本（old_notice），上次那條作廢或過期也一樣；同一版、更新的版本可以", async () => {
+    const { s, c } = await fresh(["transcript"]);
+    const v2 = await publish(s, 2), v3 = await publish(s, 3);
+    await invite(s, c, v2);
+    const sent = () => count("invites", "candidate_id", c);
+    const was = await sent();
+    for (const how of ["seq = seq", "revoked_at = now()", "created_at = now() - interval '31 days', expires_at = now() - interval '1 day'"]) {
+      await sys(`update iv.invites set ${how} where candidate_id = $1 and notice_id = $2`, [c, v2]);
+      await assert.rejects(invite(s, c, s.notice), refused("old_notice"), how);
+      assert.equal(await raw(...ins("invites", { tenant_id: s.tenant, candidate_id: c, notice_id: s.notice, token_hash: sha(randomUUID()) })), false, `${how}（直接 SQL）`);
+    }
+    assert.deepEqual([await sent(), await consented(c, "transcript")], [was, false], "舊版的同意不會復活");
+    const again = await invite(s, c, v2); // 同一版可以再發
+    await choose(again, "transcript", true);
+    await invite(s, c, v2);
+    assert.equal(await consented(c, "transcript"), true, "再發同一版，同意照舊");
+    await invite(s, c, v3);
+    await assert.rejects(invite(s, c, v2), refused("old_notice"));
+    // 只看這位應徵者：別人還是可以發舊版
+    const y = await s.planned();
+    await invite(s, y.c, s.notice);
+  });
+
   test("舊連結：看得到、能撤回、能提要求，不能新增同意（old_notice）；它的撤回對新版的同意也有效", async () => {
     const { s, c, token } = await fresh(["transcript"]);
     const next = await invite(s, c, await publish(s, 2));
