@@ -10,11 +10,12 @@ import { randomUUID } from "node:crypto";
 import type { Page } from "playwright";
 import { openCompany } from "../../core/tenants.ts";
 import type { Pages } from "../../scripts/pages-kit.ts";
+import { strict } from "../pages-strict.ts";
 import { fixtures } from "../candidates-kit.ts";
 import { openJob } from "./candidates.ts";
 import { BRIDGE } from "./live.ts";
 
-export default async function liveStop(t: Pages) {
+async function liveStop(t: Pages) {
   const f = fixtures(t.db), tag = randomUUID().slice(0, 8), mail = `lead.${tag}@stop.test`;
   const { tenant, ids } = await openCompany({ tx: (run) => run(t.db), end: async () => {} }, `辛公司 ${tag}`, [{ email: `admin.${tag}@stop.test`, name: "辛管理員", admin: true }, { email: mail, name: "辛負責人", hire: true }]);
   const job = await openJob(t, tenant, ids[1]!, `停止 ${tag}`), own = { tenant_id: tenant };
@@ -110,3 +111,4 @@ export default async function liveStop(t: Pages) {
   await page.context().close();
   assert.deepEqual(failed, []);
 }
+export default strict(liveStop);

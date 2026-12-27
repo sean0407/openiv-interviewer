@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { after, before } from "node:test";
+import { deleteCandidate } from "../core/closing.ts";
 import { as } from "../core/db.ts";
 import { codeOf } from "../core/errors.ts";
 import { hold as occupy, look } from "../core/live.ts";
@@ -57,6 +58,16 @@ check("退款剛收回場次、還沒提交，第一句才到：先開始的那�
   assert.equal(b.error, undefined);
   assert.deepEqual(await w.c.used(), [r.id]);
   await w.books(0, [[o, "refunded"]]);
+}, { credits: 1 });
+
+check("負責人正在刪除、還沒提交，App 剛好來查：說沒有這一場，不說系統忙", async (w) => {
+  const r = await listening(w), name = await nameOf(w, r), held = hold(pg.app, "none", w.c.tenant, /iv\.delete_candidate/);
+  await shut(w, r);
+  await w.sys("delete from iv.recorders where interview_id = $1", [r.id]);
+  const drop = as(w.c.lead, (q) => deleteCandidate(q, r.candidate, name), held.db);
+  const [a, b] = await overlap(pg, held, drop, () => as(w.c.iv, (q) => occupy(q, r.id, r.auth, true), pg.app));
+  assert.equal(a.error, undefined);
+  assert.equal(codeOf(b.error), "not_found");
 }, { credits: 1 });
 
 check("收音、送字、結束、結案、刪除、退款全部擠在一起：沒有互相卡死，帳對得起來，刪掉的沒有留下佔用", async (w) => {

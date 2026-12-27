@@ -143,7 +143,7 @@ describe("每天的排程", () => {
   const call = async (auth?: string) => { need(SWEEP); const { GET } = (await import(`../${SWEEP}`)) as { GET: (r: Request) => Promise<Response> }; return GET(new Request("http://127.0.0.1:3210/closing/sweep", { headers: auth === undefined ? {} : { authorization: auth } })); };
   test("設定範例有排程要的兩個名稱：有說明、沒有值；約定寫了怎麼部署", () => {
     const env = readFileSync(join(root, ".env.example"), "utf8").split("\n");
-    for (const name of ["CRON_SECRET", "JOB_DATABASE_URL"]) {
+    for (const name of ["JOB_CRON_SECRET", "JOB_DATABASE_URL"]) {
       const at = env.findIndex((l) => l.startsWith(`${name}=`));
       assert.ok(at > 0, `.env.example 沒有 ${name}`);
       assert.equal(env[at], `${name}=`, `${name} 不能放值`);
@@ -211,6 +211,17 @@ describe("驗收 IV15", () => {
     assert.deepEqual(having(/MediaRecorder|getUserMedia|getDisplayMedia|AudioWorklet|type=["']file["']|\bBlob\(\s*\[[^\]]*audio/, site), []);
     assert.deepEqual(having(/["'](?:node:)?fs(?:\/promises)?["']/, site.filter((f) => !["core/db.ts", "core/ai.ts"].includes(f))), [], "網站不寫檔案；core/db.ts 讀 db/*.sql，core/ai.ts 只讀本機替身的回覆");
     for (const f of ["core/db.ts", "core/ai.ts"]) assert.doesNotMatch(code(f), /writeFile|appendFile|createWriteStream|mkdtemp|mkdirSync|openSync/, f);
+  });
+
+  test("桌面 App 只有 keep.rs 寫檔案，寫的是鎖過的字；沒有存聲音，沒有 AI 金鑰，安裝檔也不帶別的檔案", () => {
+    const rust = readdirSync(join(root, "desktop"), { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => relative(root, join(f.parentPath, f.name))).filter((f) => /^desktop\/(?:app|live)\/(?:src\/.*\.rs|ui\/.*\.(?:js|html))$/.test(f)).sort();
+    assert.ok(rust.length >= 12, "桌面 App 的程式不在預期的位置");
+    assert.deepEqual(having(/\bFile::(?:create|options)|OpenOptions|\bfs::(?:write|copy)|\bfs::\{[^}]*(?:write|File)|localStorage|indexedDB/, rust), ["desktop/live/src/keep.rs"]);
+    assert.match(code("desktop/live/src/keep.rs"), /encrypt/);
+    assert.deepEqual(having(/\bhound\b|WavWriter|\.(?:wav|m4a|caf|mp3)\b|MediaRecorder/i, rust), []);
+    assert.deepEqual(having(/ANTHROPIC|sk-ant-|api\.anthropic|x-api-key/i, rust), []);
+    const bundle = JSON.parse(readFileSync(join(root, "desktop/app/tauri.conf.json"), "utf8")).bundle;
+    assert.deepEqual([bundle.resources, bundle.externalBin], [undefined, undefined]);
   });
 
   test("git 現在的檔案與全部歷史：沒有影音檔，沒有 AI 金鑰，沒有環境設定檔", { timeout: 120_000 }, (t) => {

@@ -193,7 +193,10 @@ export async function deviceOwner(authorization: string | null): Promise<Staff> 
 export const deviceMark = (authorization: string | null) => hashed(bearer(authorization)!);
 /** 同一場只能一台電腦收音，規則在 db/0010_recorder.sql。claim：沒有別台佔著就由這台佔住（自己的過期了也算）；不是就只看，還沒過期的那台順便延長。會丟：other_device、not_found、signed_out。 */
 export const hold = async (q: Query, interview: string, authorization: string | null, claim: boolean) =>
-  void (await q("select iv.hold_interview($1, $2, $3)", [interview, bearer(authorization), claim]));
+  void (await q("select iv.hold_interview($1, $2, $3)", [interview, bearer(authorization), claim]).catch((e) => {
+    // 查的同時負責人正好刪掉這位應徵者：就是沒有這一場了，不是系統忙
+    throw (e as { code?: string }).code === "23503" ? new UserError("not_found") : e;
+  }));
 /** 登出這台電腦：只作廢帶來的這一張。已經無效的都丟 signed_out；同時叫兩次，只有一次成功。 */
 export async function revokeDevice(authorization: string | null): Promise<void> {
   const who = await deviceOwner(authorization), hash = deviceMark(authorization);

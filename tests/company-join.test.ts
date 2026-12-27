@@ -121,6 +121,23 @@ describe("收音中的面試被結案或刪除", () => {
       assert.equal((await desk(r.token, method, `${r.at}${path}`, body)).said, "404 not_found", path);
     assert.deepEqual(await c.sys("select 1 from iv.recorders where interview_id = $1", [r.id]), []);
   });
+  test("提案 tests/join/0011_release.sql：結束、結案當下就刪掉佔用，已經結束的一起清；沒結束的不動；回復後照舊", async () => {
+    const holding = async (r: { id: string }) => (await c.sys("select 1 from iv.recorders where interview_id = $1", [r.id])).length;
+    const file = (name: string) => on.tx((q) => script(q, join(import.meta.dirname, "join", name)));
+    const old = await listening();
+    await shut(old);
+    assert.equal(await holding(old), 1, "現在的規則會留著一列；如果這裡變了，提案就不用了");
+    await file("0011_release.sql");
+    try {
+      const closed = await listening(), ended = await listening(), going = await listening();
+      await shut(closed);
+      await as(c.iv, (q) => endInterview(q, ended.id), on);
+      assert.deepEqual([await holding(old), await holding(closed), await holding(ended), await holding(going)], [0, 0, 0, 1]);
+    } finally { await file("0011_release.rollback.sql"); }
+    const again = await listening();
+    await shut(again);
+    assert.equal(await holding(again), 1);
+  });
   test("App 說的話：結案不能說成應徵者撤回同意，也不能請他重新同意；刪了幾句要講", () => {
     const { what, next } = say("candidate_closed", 3);
     assert.match(what, /結案/); assert.match(what, /3 句/);

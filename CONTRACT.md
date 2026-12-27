@@ -378,7 +378,13 @@ AI 不替人決定：不排名、不算總分或平均、不預選、不寫「�
 
 **雲端測試**：`tests/closing-paths.test.ts` 會查全部 git 歷史有沒有 AI 金鑰，checkout 要設 `fetch-depth: 0`；沒設就只有最新一版，那項查不完整。
 
-**I3 合併後要補**：結案或刪除後，桌面 App 停止收音，並清掉那台電腦還沒送出的句子；`/api/desk` 回 `candidate_closed`、404 的處理；`core/live.ts` 與 `desktop/` 納入 `tests/closing-paths.test.ts` 的掃描；桌面磁碟與安裝檔有沒有錄音與金鑰；停用後桌面清單不再出現那一場。
+**收音中被結案或刪除**（檢查在 `tests/company-join.test.ts`、`tests/company-parallel.test.ts`、`tests/pages/company-join.ts`）
+- 結案當下面試就結束：晚到的字一律 `candidate_closed`、不扣場；還沒存第一句的，場次放回來。App 下一次 `GET` 看到 `ended` 與 `transcript: false`，停止收音並刪掉還沒存的字；最晚 10 分鐘內查一次，沒連線就等連上網路。
+- 結束了就沒有「另一台正在收」：`GET /api/desk/interviews/<id>` 只在 `live` 時看佔用，每台都問得到結束。`iv.recorders` 那一列等面試或裝置刪掉才會消失（要當下就刪，提案在 `tests/join/0011_release.sql`）。
+- App 不分撤回和結案，一律說 `no_consent`；面試頁重新拿過狀態，已經結案就改說結案、刪了幾句。還沒刪的說「不會再存」，不說「正在存」。
+- 停用後面試官查不到，是 `not_found`；刪除後也是。App 問兩次都沒有才刪掉那一場的字。
+- 桌面 App 的登入不能下單、退款、下載檔案（`browser_only`）：`/pay` 整頁換成 `BrowserOnly`，結案頁不放下載的按鈕。
+- App 的視窗不會跳出 `confirm()`。要先問的一律用 `components/sure.ts` 的 `sure()`、`asked()`。
 
 ## 付款（`db/0006_pay.sql`）
 綠界信用卡一次付清。20 場 NT$2,490、60 場 NT$5,990（含稅），價格與場數寫在 `iv.pay_plan`，網站送來的一律不看；改價要開新的 SQL 檔，`core/pay.ts` 的 `PLANS` 也要一起改。
