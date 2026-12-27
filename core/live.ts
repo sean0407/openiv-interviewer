@@ -147,6 +147,10 @@ export function request(challenge: unknown, state: unknown): Request | null {
   return typeof challenge === "string" && /^[\w-]{43}$/.test(challenge) && typeof state === "string" && /^[\w-]{1,128}$/.test(state) ? { challenge, state } : null;
 }
 
+/** 核對碼：App 等登入時也顯示同一組，讓本人比對是不是自己那台。只給人看，不是憑證。 */
+export const checkCode = (challenge: string) =>
+  String(createHash("sha256").update(challenge).digest().readUInt32BE(0) % 1_000_000).padStart(6, "0").replace(/^.../, "$& ");
+
 /** 本人按「允許」之後給的代碼：60 秒，要配上 App 自己的 verifier 才換得到憑證。 */
 export function deskCode(who: Staff, challenge: string, now = Date.now()): string {
   const body = Buffer.from(JSON.stringify([who.me, who.tenant, challenge, now + SECONDS * 1000, randomBytes(12).toString("base64url")])).toString("base64url");

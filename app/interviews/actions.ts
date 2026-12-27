@@ -24,7 +24,7 @@ export const allow = async (f: FormData): Promise<Result<string>> =>
     if (!r) return { ok: false, message: "這個登入連結不完整。請回到 OpenSaid App 重新按「登入」。" };
     return { ok: true, data: `opensaid://login?code=${deskCode(who, r.challenge)}&state=${r.state}` };
   });
-/** 屬於好幾家公司的人，在允許之前選這台電腦要用哪一家。和 app/actions.ts 的 switchCompany 一樣，只是回到這一次請求。 */
+/** 屬於好幾家公司的人，在允許之前選 App 要用哪一家。和 app/actions.ts 的 switchCompany 一樣，只是回到這一次請求。 */
 export async function choose(f: FormData) {
   const s = await signedIn(), r = request(f.get("challenge"), f.get("state")), to = s.all.find((c) => c.tenant_id === f.get("tenant"));
   if (!r) redirect("/");

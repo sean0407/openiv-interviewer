@@ -2,14 +2,14 @@
 // 面試中的畫面：逐字稿往下長，控制鈕貼在視窗底部。在 App 裡能收音；一般瀏覽器只能看、改說話者、改用手動。
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Form, Tenant } from "../../../components/form.tsx";
 import type { Line, Speaker } from "../../../core/contract.ts";
 import type { Page } from "../../../core/live.ts";
 import { finish, fixSpeaker, manual } from "../actions.ts";
 import css from "../interviews.module.css";
 import { together, type Lang, type Said } from "../state.ts";
-import { clock, say, SPEAKER } from "../words.ts";
+import { clock, say, SPEAKER, STATUS, TONE } from "../words.ts";
 import { invoke, useInApp, useLive, useMicrophones, type Check } from "./bridge.ts";
 
 const NOW: [Speaker, string, string][] = [["candidate", "應徵者", "1"], ["interviewer", "我", "2"], ["unknown", "不確定", "0"]];
@@ -78,12 +78,15 @@ function End({ id, live }: { id: string; live?: () => void }) {
   );
 }
 
-export function Room({ interview: i, stored }: { interview: Pick<Page, "id" | "status" | "mode" | "mine" | "active" | "transcript">; stored: Line[] }) {
+/** children：名字底下的說明。 */
+export function Room({ interview: i, name, stored, children }: { interview: Pick<Page, "id" | "status" | "mode" | "mine" | "active" | "transcript">; name: string; stored: Line[]; children: ReactNode }) {
   const { id } = i, inApp = useInApp(), router = useRouter(), tenant = useContext(Tenant);
   const live = useLive(inApp === true), { check, recheck } = useMicrophones(inApp === true && i.mine);
   const [mic, setMic] = useState(""), [picked, setPicked] = useState<Lang | null>(null), [failed, setFailed] = useState<string | null>(null);
   const own = live?.interview === id, phase = live?.phase ?? "idle", running = phase === "starting" || phase === "listening" || phase === "stopping";
   const busy = own && running, over = i.status === "ended" || (own && phase === "ended"), partial = own ? live.partial : "";
+  // App 比公司的資料早知道開始了：正在收音，或 App 裡已經有這一場的字。還在準備不算，可能開始失敗
+  const begun = own && (phase === "listening" || live.lines.length > 0), status = over ? "ended" : begun ? "live" : i.status;
   const lines = useMemo(() => together(id, stored, live), [id, stored, live]);
   const { box, away, back } = useFollow(own && !over);
   const send = useCallback((name: string, args?: Record<string, unknown>) => {
@@ -127,18 +130,22 @@ export function Room({ interview: i, stored }: { interview: Pick<Page, "id" | "s
   const signedOut = live?.sending === "signed_out", code = problem ?? (denied ? "no_permission" : signedOut ? "signed_out" : null);
   const said = code ? say(code, live?.dropped) : null;
   const settings = code === "no_permission", signIn = signedOut || code === "signed_out";
-  const byHand = canStart && i.status === "planned" && (!agreed || denied || (problem !== null && STUCK.includes(problem)));
+  const byHand = canStart && status === "planned" && (!agreed || denied || (problem !== null && STUCK.includes(problem)));
   // App 裡有這一場就由它結束；沒有的話（例如別台電腦開始的）直接跟公司說
-  const end = i.mine && !over && (own || i.status === "live") && <End id={id} live={own && i.mode !== "manual" ? () => send("live_end") : undefined} />;
+  const end = i.mine && !over && (own || status === "live") && <End id={id} live={own && i.mode !== "manual" ? () => send("live_end") : undefined} />;
   const waiting = live && (own || !running) && live.waiting > 0 && (
     live.sending === "offline" ? `連不上公司網站，${live.waiting} 句還沒存。連上後會自動補送，先不要關掉 App。`
       : signedOut ? `${live.waiting} 句還沒存。` : busy ? `${live.waiting} 句等著存` : `${live.waiting} 句正在存，先不要關掉 App。`);
 
   return (
     <div ref={box} className={css.talk}>
+      <div>
+        <div className="head"><h1>{name}</h1><span className={`chip ${TONE[status]}`}>{STATUS[status]}</span></div>
+        {children}
+      </div>
       <section className="card">
         <h2>逐字稿</h2>
-        {!lines.length && !partial && <p>{i.mode === "manual" && i.status !== "planned" ? "這一場用手動記錄，沒有逐字稿。" : over ? "這一場沒有逐字稿。" : "開始收音後，說的話會出現在這裡。"}</p>}
+        {!lines.length && !partial && <p>{i.mode === "manual" && status !== "planned" ? "這一場用手動記錄，沒有逐字稿。" : over ? "這一場沒有逐字稿。" : "開始收音後，說的話會出現在這裡。"}</p>}
         <div role="log" aria-label="逐字稿" className={css.log}>
           {lines.map((l) => <One key={l.client_id} line={l} speaker={fixes[l.client_id] ?? l.speaker} fix={i.mine && i.active && agreed ? fix : undefined} />)}
           {/* 一直在變的字不要讓螢幕閱讀器每次都唸 */}
@@ -166,13 +173,13 @@ export function Room({ interview: i, stored }: { interview: Pick<Page, "id" | "s
   function controls() {
     if (!i.mine) return <p>你沒有被指派這一場，只能看。要收音或改說話者，負責人要先在應徵者頁指派給你。</p>;
     if (over) return <p>這場面試已經結束。{waiting}</p>;
-    if (i.mode === "manual" && i.status === "live") return <><p>這一場用手動記錄，不收音、不扣場數。</p><div className={css.buttons}>{end}</div></>;
+    if (i.mode === "manual" && status === "live") return <><p>這一場用手動記錄，不收音、不扣場數。</p><div className={css.buttons}>{end}</div></>;
     if (!i.active) return <><p>這位應徵者已經結案或停用，不能再開始面試。</p><div className={css.buttons}>{end}</div></>;
     if (inApp === null) return null;
     if (!inApp) return <>
-      <p>{i.status === "live" ? "這一場正在用 OpenSaid App 收音。要停止或繼續，請到那台電腦的 App 操作；還沒存的句子要在那裡送完，才不會漏掉。"
+      <p>{status === "live" ? "這一場正在用 OpenSaid App 收音。要停止或繼續，請到那台電腦的 App 操作；還沒存的句子要在那裡送完，才不會漏掉。"
         : "收音要用電腦上的 OpenSaid App：打開 App、登入，再選這一場。沒有 App 也可以改用手動記錄，不扣場數，但這一場之後就不能再收音。"}</p>
-      <div className={css.buttons}>{i.status === "planned" && <Manual id={id} />}{end}</div>
+      <div className={css.buttons}>{status === "planned" && <Manual id={id} />}{end}</div>
     </>;
     if (busy) return <>
       <p className={css.now}><strong className={phase === "listening" ? css.on : undefined}>{phase === "starting" ? "正在準備收音…" : phase === "stopping" ? "正在收尾…" : "正在收音"}</strong>{live.downloading && <span>第一次要下載語音資料，請稍等。</span>}{waiting && <span>{waiting}</span>}</p>
@@ -189,7 +196,7 @@ export function Room({ interview: i, stored }: { interview: Pick<Page, "id" | "s
     return <>
       {waiting && <p>{waiting}</p>}
       {running ? <p>App 正在收另一場面試。<Link href={`/interviews/${live!.interview}`}>回到那一場</Link>，停止之後才能開始這一場。</p>
-        : !agreed ? <p>{problem !== "no_consent" && "應徵者還沒有同意逐字稿，所以不能收音。請應徵者先用他的連結同意，再重新整理這一頁。"}{i.status === "planned" && "也可以改用手動記錄，不扣場數，但這一場之後就不能再收音。"}</p>
+        : !agreed ? <p>{problem !== "no_consent" && "應徵者還沒有同意逐字稿，所以不能收音。請應徵者先用他的連結同意，再重新整理這一頁。"}{status === "planned" && "也可以改用手動記錄，不扣場數，但這一場之後就不能再收音。"}</p>
         : !check || !live ? <p role="status">正在檢查麥克風…</p>
         : check.access === "not_asked" ? <p>收音之前，要先允許 OpenSaid 使用麥克風。按下面的按鈕後，電腦會再問你一次。聲音只用來轉成文字，不會存成檔案。</p> : null}
       {ready && live && <div className={css.setup}>
