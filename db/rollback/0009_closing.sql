@@ -5,6 +5,8 @@
 set local role iv_owner;
 -- 先照網站的上鎖順序（應徵者 → 面試 → 面試的內容 → 同意 → closings → 稽核）把會改到的表鎖好，再開始改（和 0009 一樣）。
 -- 不先鎖的話，會先拿到 closings 再等應徵者，和正在結案的人互相等死。真的卡住時整份取消，可以直接重跑。
+-- 等不到 5 秒就整份取消，不讓後面的人跟著排隊；請挑沒人用時套用
+set local lock_timeout = '5s';
 lock table iv.candidates, iv.interviews, iv.lines, iv.scores, iv.ai_scores, iv.resumes, iv.consents, iv.closings, iv.audit in access exclusive mode;
 drop policy see on iv.candidates;
 create policy see on iv.candidates for select to iv_app using (tenant_id = iv.tenant() and (iv.leads(job_id) or iv.assigned(id)));

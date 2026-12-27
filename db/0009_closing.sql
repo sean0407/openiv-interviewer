@@ -9,6 +9,8 @@ set local role iv_owner;
 
 -- 先照網站的上鎖順序（應徵者 → 面試 → 面試的內容 → 同意 → closings → 稽核）把會改到的表鎖好，再開始改。
 -- 不先鎖的話，會先拿到 closings 再等應徵者，和正在結案的人互相等死。真的卡住時整份取消，可以直接重跑。
+-- 等不到 5 秒就整份取消，不讓後面的人跟著排隊；請挑沒人用時套用
+set local lock_timeout = '5s';
 lock table iv.candidates, iv.interviews, iv.lines, iv.scores, iv.ai_scores, iv.resumes, iv.consents, iv.closings, iv.audit in access exclusive mode;
 
 alter table iv.closings add column disabled_at timestamptz;
@@ -149,7 +151,7 @@ end $$;
 create function iv.closing_counts() returns table (job_id uuid, title text, led boolean, mine boolean, still_open bigint, waiting bigint, disabled bigint, asked bigint)
 language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select j.id, j.title, iv.has_lead(j.id), iv.leads(j.id), count(c.id) filter (where c.status = 'active' and j.status = 'closed'),
-    count(c.id) filter (where c.status = 'closed' and iv.keep_time(c.id) is null and not iv.stopped_at(c.id, now())), count(c.id) filter (where iv.stopped_at(c.id, now())),
+    count(c.id) filter (where c.status = 'closed' and iv.keep_time(c.id) is null and not iv.stopped_at(c.id, now())), count(c.id) filter (where c.status <> 'active' and iv.stopped_at(c.id, now())),
     count(c.id) filter (where exists (select 1 from iv.requests r where r.candidate_id = c.id and r.kind = 'delete' and r.handled_by is null))
     from iv.jobs j left join iv.candidates c on c.job_id = j.id
     where j.tenant_id = iv.tenant() and (iv.is_admin() or iv.leads(j.id)) group by j.id $$;
