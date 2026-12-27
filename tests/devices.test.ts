@@ -203,6 +203,43 @@ describe("登出一台", () => {
     assert.equal((await desk(d.token, "GET", `/interviews/${id}?listening=1`)).said, GONE);
   });
 
+  /** 核對憑證的那個交易一結束就做 then；之後第 dies 個交易連不上資料庫。 */
+  const between = (then: () => Promise<unknown>, dies = 0) => {
+    let n = 0;
+    fake.ivDb = Promise.resolve({ tx: async (run) => {
+      if (++n === dies) throw Object.assign(new Error("連不上"), { code: "ECONNREFUSED" });
+      const r = await on.tx(run);
+      if (n === 1) await then();
+      return r;
+    }, end: async () => {} } as Db);
+  };
+  test("核對完憑證才被登出或停用：不能是 404（App 會把字刪掉），要說得出被登出；問不出來是 503，App 會再試。剛好送到的字存好了就說存好，下一次才說", async () => {
+    const stop = (yes: boolean) => c.sys("update iv.memberships set active = $3 where tenant_id = $1 and account_id = $2", [c.tenant, c.iv.me, yes]);
+    const ways = { 登出: (id: string) => as(c.iv, (q) => q("select iv.sign_out_device($1)", [id]), on), 停用: () => stop(false) };
+    for (const [how, way] of Object.entries(ways)) for (const [method, more, body] of [["GET", "", undefined], ["GET", "?listening=1", undefined], ["POST", "/lines", { lines: [line()] }]] as const) for (const lost of [false, true]) {
+      // 只登出這台、人還有權限：送字和「登出前一刻送到」一樣，已經存好了，不會問到第 3 個交易
+      const kept = how === "登出" && method === "POST";
+      if (kept && lost) continue;
+      const d = await computer(c.iv), { id } = await c.planned([c.iv]), what = `${how} ${method} ${more}${lost ? "，問不出來" : ""}`;
+      assert.equal((await desk(d.token, "POST", `/interviews/${id}/start`, { mode: "room" })).said, "200");
+      try {
+        // 第 1 個交易核對憑證、第 2 個做事、第 3 個問是不是被登出
+        between(() => way(d.id), lost ? 3 : 0);
+        assert.equal((await desk(d.token, method, `/interviews/${id}${more}`, body)).said, kept ? "200" : lost ? "503 unavailable" : GONE, what);
+        fake.ivDb = Promise.resolve(on);
+        assert.equal((await desk(d.token, method, `/interviews/${id}${more}`, body)).said, GONE, `${what}：下一次`);
+      } finally {
+        fake.ivDb = Promise.resolve(on);
+        await stop(true);
+      }
+      assert.equal((await c.sys("select 1 from iv.lines where interview_id = $1", [id])).length, kept ? 1 : 0, `${what}：存進去的句數`);
+    }
+  });
+  test("只是不再負責這一場、憑證還有效：照舊是 404，不說被登出", async () => {
+    const d = await computer(c.iv), { id } = await c.planned([c.lead]);
+    for (const [method, more, body] of [["GET", "", undefined], ["POST", "/lines", { lines: [line()] }]] as const) assert.equal((await desk(d.token, method, `/interviews/${id}${more}`, body)).said, "404 not_found");
+  });
+
   test("過期的、不認得的憑證：照舊只說 signed_out，不說被登出（收音中過期要能繼續收）", async () => {
     const d = await computer(c.iv);
     await c.sys("update iv.devices set created_at = now() - interval '31 days', expires_at = now() - interval '1 day' where id = $1", [d.id]);
