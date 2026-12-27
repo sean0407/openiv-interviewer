@@ -1,0 +1,23 @@
+/* 應徵者相關頁面（負責人、管理員）。顏色與間距沿用 globals.css 的變數。 */
+.tight { margin: 0; }
+.facts { display: grid; gap: var(--s2); }
+.facts li { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: var(--s1) var(--s3); }
+.facts strong { font-weight: 500; }
+.dots { list-style: disc; padding-left: 1.4em; margin-block: var(--s1) var(--s3); }
+/* 全站的 details 是給右上角選單用的，這裡要放得下長一點的標題 */
+.more > summary { max-width: none; width: fit-content; padding: 0; white-space: normal; overflow: visible; text-decoration: underline; text-underline-offset: 3px; }
+.more > summary ~ * { margin-top: var(--s2); }
+.field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); align-content: start; }
+.last { margin-bottom: 0; }
+.item { margin: 0; min-width: 0; padding: var(--s3); border: 1px solid var(--line); border-radius: var(--radius); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+.item legend { font-weight: 600; padding: 0 var(--s1); }
+.ai { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); padding: var(--s3); border: 1px solid var(--line); border-radius: var(--radius); }
+.ai h3, .requests h3 { margin: 0; font-size: var(--fs-base); font-weight: 600; }
+.peek { max-height: 320px; overflow-y: auto; padding: var(--s3); border: 1px solid var(--edge); border-radius: var(--radius); background: var(--bg); }
+.asks { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
+.asks li { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+.asks li > button { justify-self: start; }
+.quote { padding-left: var(--s3); border-left: 3px solid var(--line); white-space: pre-wrap; }
+.requests { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s5); }
+.requests > li + li { border-top: 1px solid var(--line); padding-top: var(--s5); }
+@media (max-width: 480px) { .facts li { grid-template-columns: minmax(0, 1fr); } }
