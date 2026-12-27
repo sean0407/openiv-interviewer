@@ -1,8 +1,10 @@
 -- 評分標準、應徵者、面試、分數、決定、場次與用量。約定見 CONTRACT.md。
--- 上鎖順序一律是：公司 → 應徵者 → 面試，後面才寫其他表；照這個順序就不會互相等死。
+-- 上鎖順序一律是：成員 → 公司 → 職缺 → 應徵者 → 面試，後面才寫其他表；照這個順序就不會互相等死。
+-- （成員排第一，是因為 0001 停用成員時已經是先鎖成員再鎖公司。）
 --  * 開場：鎖公司（場數一次只有一個人能算）、鎖應徵者（同意不能在檢查完後變）、鎖面試。
 --  * 寫逐字稿：還沒扣場才鎖公司；鎖應徵者與面試，所以撤回同意、結束面試不是在它之前就是在它之後。
 --  * 同意與撤回：鎖應徵者，等正在寫的那一句寫完；之後才開始寫的一定看得到撤回。
+--  * 指派負責人：鎖職缺（第一次當上負責人也鎖這一列）與應徵者，所以和開場、升為負責人都分得出先後。
 -- 鎖住之後要用新的一句查詢再讀一次，才讀得到剛剛別人存的；這依賴預設的 read committed。
 set local role iv_owner;
 
@@ -118,6 +120,8 @@ create table iv.interviews (
   started_at timestamptz,
   ended_at timestamptz,
   created_at timestamptz not null default now(),
+  -- 「開始了沒」只看 started_at：沒開始就取消的也是 ended
+  check (status <> 'live' or started_at is not null),
   unique (tenant_id, id),
   unique (tenant_id, id, standard_id),
   foreign key (tenant_id, candidate_id) references iv.candidates (tenant_id, id) on delete cascade,
@@ -267,7 +271,8 @@ create function iv.blind(p_interview uuid) returns boolean language sql stable s
 -- 不用 security definer：網站呼叫時照樣受 RLS 限制
 create function iv.consented(p_candidate uuid, p_item text) returns boolean language sql stable set search_path = '' as $$
   select coalesce((select c.granted from iv.consents c where c.candidate_id = p_candidate and c.item = p_item order by c.seq desc limit 1), false) $$;
--- 是不是網站的身分。觸發器比 RLS 早執行，遇到網站身分而且沒有權限時要直接放過，讓 RLS 擋，錯誤訊息才不會透露那一筆的狀態
+-- 是不是網站的身分。觸發器比 RLS 早執行，所以先查權限再查別的，沒權限一律回 forbidden，才不會透露那一筆的狀態。
+-- 不能放過讓 RLS 擋：RLS 看的是這句 SQL 開始時的資料，剛被取消指派的人會通過，等於跳過同意與扣場
 create function iv.from_site() returns boolean language sql stable set search_path = '' as $$ select current_setting('role', true) = 'iv_app' $$;
 
 -- 評分標準：定案後不可改。改能力與定案都先鎖標準，定案時數到的能力不會再變
@@ -286,7 +291,7 @@ create trigger check_standard before insert or update or delete on iv.standards 
 create function iv.check_skill() returns trigger language plpgsql security definer set search_path = '' as $$
 declare s record;
 begin
-  if tg_op = 'INSERT' and iv.from_site() and not iv.leads_standard(new.standard_id) then return new; end if;
+  if tg_op = 'INSERT' and iv.from_site() and not iv.leads_standard(new.standard_id) then raise exception 'forbidden'; end if;
   for s in select status from iv.standards
     where id in (case when tg_op <> 'INSERT' then old.standard_id end, case when tg_op <> 'DELETE' then new.standard_id end)
     order by id for no key update
@@ -308,7 +313,7 @@ create trigger check_notice before update or delete on iv.notices for each row e
 
 create function iv.check_invite() returns trigger language plpgsql security definer set search_path = '' as $$
 begin
-  if iv.from_site() and not iv.leads_candidate(new.candidate_id) then return new; end if;
+  if iv.from_site() and not iv.leads_candidate(new.candidate_id) then raise exception 'forbidden'; end if;
   if not exists (select 1 from iv.notices where id = new.notice_id and tenant_id = new.tenant_id and published_at is not null) then raise exception 'notice_not_published'; end if;
   return new;
 end $$;
@@ -331,7 +336,7 @@ create trigger stamp_consent before insert on iv.consents for each row execute f
 
 create function iv.check_interview() returns trigger language plpgsql security definer set search_path = '' as $$
 begin
-  if iv.from_site() and not iv.leads_candidate(new.candidate_id) then return new; end if;
+  if iv.from_site() and not iv.leads_candidate(new.candidate_id) then raise exception 'forbidden'; end if;
   if not exists (select 1 from iv.candidates c join iv.standards s on s.tenant_id = c.tenant_id and s.job_id = c.job_id
       where c.tenant_id = new.tenant_id and c.id = new.candidate_id and s.id = new.standard_id and s.status = 'final') then raise exception 'bad_standard'; end if;
   return new;
@@ -344,12 +349,20 @@ begin
 end $$;
 create trigger stamp_end before update on iv.interviews for each row execute function iv.stamp_end();
 
+-- 負責人沒被指派時看得到所有分數，所以開始後不能再加入；曾任的也算，不然降級或退出後就能繞過
 create function iv.check_assignment() returns trigger language plpgsql security definer set search_path = '' as $$
+declare v_job uuid;
 begin
-  if iv.from_site() and not iv.leads_candidate(new.candidate_id) then return new; end if;
+  if iv.from_site() and not iv.leads_candidate(new.candidate_id) then raise exception 'forbidden'; end if;
   -- 鎖住這位成員，避免指派的同時被停用
   perform 1 from iv.memberships where tenant_id = new.tenant_id and account_id = new.account_id and active for share;
   if not found then raise exception 'bad_member'; end if;
+  select j.id into v_job from iv.jobs j join iv.candidates c on c.job_id = j.id
+    where c.id = new.candidate_id and c.tenant_id = new.tenant_id for share of j;
+  if exists (select 1 from iv.past_leads where job_id = v_job and account_id = new.account_id) then
+    perform 1 from iv.candidates where id = new.candidate_id for no key update;
+    if exists (select 1 from iv.interviews where candidate_id = new.candidate_id and started_at is not null) then raise exception 'already_started'; end if;
+  end if;
   return new;
 end $$;
 create trigger check_assignment before insert on iv.assignments for each row execute function iv.check_assignment();
@@ -358,15 +371,15 @@ create trigger check_assignment before insert on iv.assignments for each row exe
 create function iv.check_line() returns trigger language plpgsql security definer set search_path = '' as $$
 declare i iv.interviews; charged boolean;
 begin
-  if iv.from_site() and not iv.assigned_interview(new.interview_id) then return new; end if;
+  if iv.from_site() and not iv.assigned_interview(new.interview_id) then raise exception 'forbidden'; end if;
   select * into i from iv.interviews where id = new.interview_id and tenant_id = new.tenant_id;
-  if not found then return new; end if; -- 外鍵會擋
+  if not found then raise exception 'not_found'; end if;
   charged := exists (select 1 from iv.quota_ledger where interview_id = i.id);
   if not charged then perform 1 from iv.tenants where id = i.tenant_id for no key update; end if;
   perform 1 from iv.candidates where id = i.candidate_id for share;
   -- 同一場一次只讓一個人寫：重送的同一批不會互相等死
   select * into i from iv.interviews where id = i.id for no key update;
-  if not found then return new; end if;
+  if not found then raise exception 'not_found'; end if;
   if i.mode = 'manual' or (i.status <> 'live' and iv.from_site()) then raise exception 'not_live'; end if;
   if not iv.consented(i.candidate_id, 'transcript') then raise exception 'no_consent'; end if;
   if not charged then
@@ -377,24 +390,28 @@ end $$;
 create trigger check_line before insert on iv.lines for each row execute function iv.check_line();
 
 create function iv.check_score() returns trigger language plpgsql security definer set search_path = '' as $$
+declare v_started timestamptz;
 begin
   if tg_op = 'UPDATE' then
     if old.submitted_at is not null then raise exception 'already_submitted'; end if;
-  elsif iv.from_site() and not (new.account_id is not distinct from iv.me() and iv.assigned_interview(new.interview_id)) then return new;
+  elsif iv.from_site() and not (new.account_id is not distinct from iv.me() and iv.assigned_interview(new.interview_id)) then raise exception 'forbidden';
   end if;
-  if not exists (select 1 from iv.interviews i join iv.skills s on s.standard_id = i.standard_id
-      where i.id = new.interview_id and i.tenant_id = new.tenant_id and s.id = new.skill_id) then raise exception 'bad_skill'; end if;
+  select i.started_at into v_started from iv.interviews i join iv.skills s on s.standard_id = i.standard_id
+    where i.id = new.interview_id and i.tenant_id = new.tenant_id and s.id = new.skill_id;
+  if not found then raise exception 'bad_skill'; end if;
+  if v_started is null then raise exception 'not_started'; end if;
   if new.submitted_at is not null and iv.from_site() then new.submitted_at := now(); end if;
   return new;
 end $$;
 create trigger check_score before insert or update on iv.scores for each row execute function iv.check_score();
 
 create function iv.check_ai_score() returns trigger language plpgsql security definer set search_path = '' as $$
-declare v_candidate uuid;
+declare v_candidate uuid; v_started timestamptz;
 begin
-  if iv.from_site() and (iv.blind(new.interview_id) or not (iv.leads_interview(new.interview_id) or iv.assigned_interview(new.interview_id))) then return new; end if;
-  select candidate_id into v_candidate from iv.interviews where id = new.interview_id and tenant_id = new.tenant_id;
-  if not found then return new; end if; -- 外鍵會擋
+  if iv.from_site() and (iv.blind(new.interview_id) or not (iv.leads_interview(new.interview_id) or iv.assigned_interview(new.interview_id))) then raise exception 'forbidden'; end if;
+  select candidate_id, started_at into v_candidate, v_started from iv.interviews where id = new.interview_id and tenant_id = new.tenant_id;
+  if not found then raise exception 'not_found'; end if;
+  if v_started is null then raise exception 'not_started'; end if;
   perform 1 from iv.candidates where id = v_candidate for share;
   if not iv.consented(v_candidate, 'ai_score') then raise exception 'no_consent'; end if;
   if exists (select 1 from unnest(new.line_ids) x (id)
@@ -445,11 +462,20 @@ create trigger no_change before update or truncate on iv.decisions for each stat
 create trigger no_change before update or delete or truncate on iv.quota_ledger for each statement execute function iv.no_change();
 create trigger no_truncate before truncate on iv.audit for each statement execute function iv.no_change();
 
--- 剩下的場數：帳上的，減去進行中還沒扣的
-create function iv.interviews_left(p_tenant uuid) returns bigint language sql stable security definer set search_path = '' as $$
-  select (select coalesce(sum(q.amount), 0) from iv.quota_ledger q where q.tenant_id = p_tenant)
-    - (select count(*) from iv.interviews i where i.tenant_id = p_tenant and i.status = 'live' and i.mode <> 'manual'
-        and not exists (select 1 from iv.quota_ledger q where q.interview_id = i.id)) $$;
+-- 帳上的餘額、進行中還沒扣的場數、這個月（台灣）的 AI 用量。不檢查身分，所以不開放給網站
+create function iv.balance(p_tenant uuid) returns bigint language sql stable security definer set search_path = '' as $$
+  select coalesce(sum(q.amount), 0)::bigint from iv.quota_ledger q where q.tenant_id = p_tenant $$;
+create function iv.pending(p_tenant uuid) returns bigint language sql stable security definer set search_path = '' as $$
+  select count(*) from iv.interviews i where i.tenant_id = p_tenant and i.status = 'live' and i.mode <> 'manual'
+    and not exists (select 1 from iv.quota_ledger q where q.interview_id = i.id) $$;
+create function iv.ai_used(p_tenant uuid) returns bigint language sql stable security definer set search_path = '' as $$
+  select coalesce(sum(u.micro_usd), 0)::bigint from iv.ai_usage u
+    where u.tenant_id = p_tenant and u.day >= date_trunc('month', now() at time zone 'Asia/Taipei')::date $$;
+create function iv.company_overview() returns table (interviews_left bigint, interviews_pending bigint, ai_used_micro_usd bigint, ai_limit_micro_usd bigint, jobs bigint, candidates bigint, interviews bigint)
+language sql stable security definer set search_path = '' as $$
+  select iv.balance(t.id), iv.pending(t.id), iv.ai_used(t.id), t.ai_limit_micro_usd, (select count(*) from iv.jobs j where j.tenant_id = t.id),
+    (select count(*) from iv.candidates c where c.tenant_id = t.id), (select count(*) from iv.interviews i where i.tenant_id = t.id)
+    from iv.tenants t where t.id = iv.tenant() and (iv.is_admin() or iv.can_hire()) $$;
 
 create function iv.start_interview(p_id uuid, p_mode text) returns timestamptz language plpgsql security definer set search_path = '' as $$
 declare i iv.interviews;
@@ -469,7 +495,7 @@ begin
   end if;
   if p_mode <> 'manual' then
     if not iv.consented(i.candidate_id, 'transcript') then raise exception 'no_consent'; end if;
-    if iv.interviews_left(i.tenant_id) < 1 then raise exception 'no_interviews_left'; end if;
+    if (select iv.balance(i.tenant_id) - iv.pending(i.tenant_id)) < 1 then raise exception 'no_interviews_left'; end if;
   end if;
   update iv.interviews set status = 'live', mode = p_mode, started_at = clock_timestamp() where id = p_id returning started_at into i.started_at;
   return i.started_at;
@@ -477,9 +503,7 @@ end $$;
 
 -- AI 用量：這個月還能不能用。不是這家公司的人回 null
 create function iv.ai_on() returns boolean language sql stable security definer set search_path = '' as $$
-  select t.ai_limit_micro_usd > (select coalesce(sum(u.micro_usd), 0) from iv.ai_usage u
-      where u.tenant_id = t.id and u.day >= date_trunc('month', now() at time zone 'Asia/Taipei')::date)
-    from iv.tenants t where t.id = iv.tenant() and iv.member() $$;
+  select t.ai_limit_micro_usd > iv.ai_used(t.id) from iv.tenants t where t.id = iv.tenant() and iv.member() $$;
 create function iv.add_ai_usage(p_purpose text, p_micros bigint) returns void language plpgsql security definer set search_path = '' as $$
 begin
   if not iv.member() then raise exception 'forbidden'; end if;
@@ -533,19 +557,48 @@ drop policy see on iv.audit;
 create policy see on iv.audit for select to iv_app using (tenant_id = iv.tenant() and iv.is_admin()
   and case when split_part(action, '.', 1) in ('scores', 'ai_scores') then not iv.blind(split_part(target, ':', 1)::uuid) else true end);
 
+-- 內部表：曾任負責人的紀錄，網站身分完全碰不到。只增不減，退出或降級都留著
+create table iv.past_leads (
+  tenant_id uuid not null,
+  job_id uuid not null,
+  account_id uuid not null,
+  since timestamptz not null default now(),
+  primary key (job_id, account_id),
+  foreign key (tenant_id, job_id) references iv.jobs (tenant_id, id) on delete cascade,
+  foreign key (tenant_id, account_id) references iv.memberships (tenant_id, account_id) on delete cascade
+);
+alter table iv.past_leads enable row level security;
+create trigger log_change after insert or update or delete on iv.past_leads for each row execute function iv.log_change();
+create function iv.note_lead() returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  if exists (select 1 from iv.past_leads where job_id = new.job_id and account_id = new.account_id) then return null; end if;
+  -- 鎖職缺：和正在把這個人指派給應徵者的交易分出先後
+  perform 1 from iv.jobs where id = new.job_id for no key update;
+  insert into iv.past_leads (tenant_id, job_id, account_id) values (new.tenant_id, new.job_id, new.account_id) on conflict do nothing;
+  return null;
+end $$;
+create trigger note_lead after insert or update on iv.job_members for each row when (new.lead) execute function iv.note_lead();
+-- 既有資料：現在的負責人、開職缺的人，和稽核裡負責人身分變動過的人
+insert into iv.past_leads (tenant_id, job_id, account_id)
+  select tenant_id, job_id, account_id from iv.job_members where lead
+  union select tenant_id, id, created_by from iv.jobs
+  union select j.tenant_id, j.id, split_part(a.target, ':', 2)::uuid from iv.audit a join iv.jobs j on j.tenant_id = a.tenant_id and j.id::text = split_part(a.target, ':', 1)
+    where a.action = 'job_members.update' and a.detail -> 'changed' ? 'lead';
+
 do $$ declare t text; begin
   foreach t in array array['standards', 'skills', 'candidates', 'resumes', 'notices', 'invites', 'consents', 'requests', 'interviews', 'assignments',
     'lines', 'scores', 'ai_scores', 'decisions', 'closings', 'quota_ledger', 'devices', 'ai_usage'] loop
     execute format('create trigger log_change after insert or update or delete on iv.%I for each row execute function iv.log_change()', t);
     execute format('alter table iv.%I enable row level security', t);
-    execute format('grant select on iv.%I to iv_app', t);
+    -- AI 用量明細不給網站讀：看得出 AI 打過分沒。總數走 company_overview
+    if t <> 'ai_usage' then execute format('grant select on iv.%I to iv_app', t); end if;
   end loop;
 end $$;
 
 -- 權限：逐欄給；沒列的都不行
 revoke all on all functions in schema iv from public;
 grant execute on function iv.leads_candidate(uuid), iv.assigned(uuid), iv.assigned_on_job(uuid), iv.leads_standard(uuid), iv.sees_standard(uuid),
-  iv.leads_interview(uuid), iv.assigned_interview(uuid), iv.blind(uuid), iv.consented(uuid, text), iv.ai_on(),
+  iv.leads_interview(uuid), iv.assigned_interview(uuid), iv.blind(uuid), iv.consented(uuid, text), iv.ai_on(), iv.company_overview(),
   iv.start_interview(uuid, text), iv.add_ai_usage(text, bigint), iv.device(text), iv.invite_view(text), iv.invite_consents(text),
   iv.invite_consent(text, text, boolean), iv.invite_requests(text), iv.invite_request(text, text, text) to iv_app;
 grant insert (id, tenant_id, job_id, version), update (status) on iv.standards to iv_app;
@@ -623,7 +676,6 @@ create policy see on iv.closings for select to iv_app using (tenant_id = iv.tena
 create policy make on iv.closings for insert to iv_app with check (tenant_id = iv.tenant() and iv.leads(job_id));
 create policy change on iv.closings for update to iv_app using (tenant_id = iv.tenant() and iv.leads(job_id));
 create policy see on iv.quota_ledger for select to iv_app using (tenant_id = iv.tenant() and iv.is_admin());
-create policy see on iv.ai_usage for select to iv_app using (tenant_id = iv.tenant() and iv.is_admin());
 create policy see on iv.devices for select to iv_app using (tenant_id = iv.tenant() and account_id = iv.me() and iv.member());
 create policy make on iv.devices for insert to iv_app with check (tenant_id = iv.tenant() and account_id = iv.me() and iv.member());
 create policy change on iv.devices for update to iv_app using (tenant_id = iv.tenant() and account_id = iv.me() and iv.member());
