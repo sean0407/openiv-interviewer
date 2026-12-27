@@ -277,7 +277,7 @@ async function scores(t: Pages) {
   await k.interview(c, { name: "管理員面試的人", team: [admin] });
   const top = await t.as("admin@score.test");
   await top.goto(`${t.base}/scores`);
-  assert.deepEqual(await top.getByRole("navigation", { name: "主選單" }).getByRole("link").allTextContents(), ["職缺", "應徵者", "評分", "成員", "告知頁"]);
+  assert.deepEqual(await top.getByRole("navigation", { name: "主選單" }).getByRole("link").allTextContents(), ["職缺", "應徵者", "面試", "評分", "成員", "購買場次", "告知頁"]);
   await t.look(top, "scores-menu-five");
 }
 export default strict(scores);
