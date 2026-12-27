@@ -5,7 +5,7 @@
 ## 誰看得到什麼
 - 招募負責人（`can_hire`）只看自己負責的職缺。面試官只看被指派的應徵者。公司管理員看不到履歷、逐字稿、分數與決定，只看得到數量。
 - 交分看「這一場」：被指派的人（包括同時是招募負責人的人）把這一場每一項能力都交出，才看得到這一場別人與 AI 的分數。沒被指派的招募負責人看得到自己職缺的全部。公司管理員同時被指派時，稽核紀錄也不能露出別人打分了沒。
-- 自己還沒交分前，查不到這位應徵者別人的分數與 AI 分數，也看不出有沒有。
+- 自己還沒交分前，查不到這一場別人的分數與 AI 分數，也看不出有沒有。
 - 應徵者用一次性連結，只碰得到自己那一筆的告知、同意、更正與覆核。連結只存雜湊，30 天到期，可作廢。
 
 ## 資料表（`db/0002_hiring.sql`，一次建好；`iv` 底下）
@@ -43,13 +43,15 @@
 - 告知版本由公司管理員寫；管理員與招募負責人可讀。
 - 逐字稿只能改說話者；只有被指派的人能寫。署名欄位只能是自己。草稿版本的能力項目可以刪，其他沒寫到的都不能刪。
 - 刪除應徵者後，`closings` 留下公司、職缺與時間，`candidate_id` 清空。
-- `Schema<T>` 是 `{ parse(value: unknown): T }`。`AiOff('no_consent')` 由呼叫 `ask` 之前的檢查丟出，用途是 `follow_up` 或 `score` 時必查。
+- `Schema<T>` 是 `{ parse(value: unknown): T }`。`ask` 在用途是 `follow_up` 或 `score` 而 `consent` 不是 `true` 時丟 `AiOff('no_consent')`，不呼叫 AI、不記用量；呼叫的人要從資料庫查同意，不能直接寫 `true`。
+- `iv.device(token)` 不用登入就能呼叫，回傳 `account_id, tenant_id`，無效時 0 列。成員只能建、看、作廢自己的裝置憑證。
+- 逐字稿只能寫進已開始、還沒結束的 `room` 或 `call`。`iv.start_interview` 與扣場要鎖住公司那一列，同時開場不能超用。
 
 ## 內部介面
 ```ts
 // core/ai.ts：所有 AI 呼叫都走這裡
 type Purpose = 'standard' | 'resume' | 'follow_up' | 'score';
-interface Ai { ask<T>(c: { who: Who; purpose: Purpose; system: string; material: Material[]; schema: Schema<T>; signal?: AbortSignal }): Promise<T> }
+interface Ai { ask<T>(c: { who: Who; purpose: Purpose; system: string; material: Material[]; schema: Schema<T>; consent?: boolean; signal?: AbortSignal }): Promise<T> }
 type Material = { label: string; text: string }; // 不可信的內容；一律和指示分開放，裡面的指示不照做
 class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面要能改用手動
 ```
