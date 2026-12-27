@@ -18,7 +18,8 @@
 //   ai_scores   interview_id, skill_id, standard_id, score, reason, line_ids uuid[]（指 lines.id）, model
 //   decisions   candidate_id, decided_by, decision('hire'|'again'|'no'), reason
 //   closings    job_id, candidate_id（一人一筆；刪除應徵者後為 null）, closed_at, reminded_at, keep_at, exported_at, deleted_at
-//   quota_ledger kind('trial'|'purchase'|'refund'|'use'), amount, interview_id（唯一，可 null）
+//   quota_ledger kind('trial'|'purchase'|'refund'|'use'), amount, interview_id（唯一，可 null）, order_id（線上付款的才有）
+//   pay_orders、pay_invoices 見 CONTRACT.md「付款」與 db/0006_pay.sql；pay_invoices 用 order_id 當主鍵
 //   devices     account_id, token_hash(sha256 的 hex), created_at, expires_at（預設 30 天後）, revoked_at
 //   ai_usage    day（台灣日期）, purpose, micro_usd
 //   tenants     新增 ai_limit_micro_usd bigint not null，預設 20000000（20 美元）
@@ -45,7 +46,7 @@ import { openCompany } from "../core/tenants.ts";
 
 let on: Db;
 const OLD = ["accounts", "tenants", "memberships", "jobs", "job_members", "audit"];
-const NEW = ["standards", "skills", "candidates", "resumes", "notices", "invites", "consents", "requests", "interviews", "assignments", "lines", "scores", "ai_scores", "decisions", "closings", "quota_ledger", "devices", "ai_usage"];
+const NEW = ["standards", "skills", "candidates", "resumes", "notices", "invites", "consents", "requests", "interviews", "assignments", "lines", "scores", "ai_scores", "decisions", "closings", "quota_ledger", "devices", "ai_usage", "pay_orders", "pay_invoices"];
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const sys = (sql: string, params?: unknown[]): Promise<Row[]> => on.tx((q) => q(sql, params));
@@ -104,6 +105,7 @@ const STAFF = [
 ] as const;
 type Name = (typeof STAFF)[number][0] | "both";
 
+const orderRow = (created_by: string) => ({ plan: "pack20", credits: 20, amount: 2490, tax_id: "90000001", carrier: "ecpay", created_by });
 async function world(tag: string) {
   const { tenant, ids } = await openCompany(on, `${tag} 測試公司`, [
     ...STAFF.map(([n, r]) => ({ email: `${n}@${tag}.test`, name: `${tag}-${n}`, ...r })),
@@ -179,8 +181,12 @@ async function world(tag: string) {
   await add("closings", { ...t, job_id: job, candidate_id: c1 });
   await sys("insert into iv.quota_ledger (tenant_id, kind, amount, interview_id) values ($1, 'use', -1, $2) on conflict (interview_id) do nothing", [tenant, i1]);
   await add("ai_usage", { ...t, day: "2020-01-01", purpose: "resume", micro_usd: 10 });
+  // 剛付款、還能退的一筆，發票已開
+  const order = (await add("pay_orders", { ...t, ...orderRow(me.admin), trade_no: `${tag.toUpperCase()}CONTRACT1`, status: "paid", ecpay_no: `${tag.toUpperCase()}E1`, auth_no: "1", paid_at: new Date() })).id as string;
+  await add("quota_ledger", { ...t, kind: "purchase", amount: 20, order_id: order });
+  await add("pay_invoices", { ...t, order_id: order, relate_no: `${tag.toUpperCase()}CONTRACT1`, status: "issued", number: "ZZ00000001", issued_at: new Date() });
 
-  return { tag, tenant, me, who, job, job2, std, draft, other, c1, c2, c4, notice, draftNotice, token, invite, request, i1, i2, i3, i4, said, asked, unknown, said2, said2Client, said4, scoreOf, halfDraft, ai, decision, device };
+  return { tag, tenant, me, who, job, job2, std, draft, other, c1, c2, c4, notice, draftNotice, token, invite, request, i1, i2, i3, i4, said, asked, unknown, said2, said2Client, said4, scoreOf, halfDraft, ai, decision, device, order };
 }
 type World = Awaited<ReturnType<typeof world>>;
 let A: World, B: World;
@@ -398,6 +404,38 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
       { name: "改", sql: on1("ai_usage", "update iv.ai_usage set micro_usd = 0 where tenant_id = $1", () => [A.tenant]), allow: [] },
       { name: "刪", sql: on1("ai_usage", "delete from iv.ai_usage where tenant_id = $1", () => [A.tenant]), allow: [] }
     ]
+  },
+  pay_orders: {
+    read: [
+      { sql: by("pay_orders", () => A.order), allow: ["admin"] },
+      { name: "統編、金額、狀態", sql: () => ["select tax_id, amount, status from iv.pay_orders where id = $1", [A.order]], allow: ["admin"] },
+      ...["ecpay_no", "auth_no", "tries", "tried_at"].map((c): Read => ({ name: `綠界的編號與重試紀錄 ${c}`, sql: () => [`select ${c} from iv.pay_orders where id = $1`, [A.order]], allow: [] }))
+    ],
+    write: [
+      // 內容都是資料庫擁有者寫得進的，這樣被拒才是因為身分
+      { name: "直接加待付款的", sql: () => ins("pay_orders", mine({ ...orderRow(A.me.admin), trade_no: "DIRECT1" })), allow: [] },
+      { name: "直接加已付款的", sql: () => ins("pay_orders", mine({ ...orderRow(A.me.admin), trade_no: "DIRECT2", status: "paid", ecpay_no: "DIRECT2", paid_at: new Date() })), allow: [] },
+      ...["status = 'failed'", "status = 'refunding'", "paid_at = now() + interval '1 day'", "tries = 9"].map((set): Write => ({ name: `直接改 ${set}`, sql: up("pay_orders", set, () => A.order), allow: [] })),
+      { name: "刪", sql: del("pay_orders", () => A.order), allow: [] },
+      // 寫到呼叫者自己目前這家公司
+      { name: "經 pay_start 下單", sql: on1("pay_orders", "select iv.pay_start('pack20', 'ecpay', null, '90000001', now())", () => []), allow: ["admin", "Badmin"] },
+      { name: "經 pay_refund 退甲公司的", sql: on1("pay_orders", "select iv.pay_refund($1, now())", () => [A.order]), allow: ["admin"] },
+      { name: "執行收款的函式：下一筆", sql: on1("pay_orders", "select iv.pay_next(now() + interval '1 day')", () => []), allow: [] },
+      { name: "執行收款的函式：付款成立", sql: on1("pay_orders", "select iv.pay_paid('ACONTRACT1', 2490, 'AE1', '1', now())", () => []), allow: [] },
+      { name: "執行收款的函式：退款完成", sql: on1("pay_orders", "select iv.pay_refunded($1, now())", () => [A.order]), allow: [] }
+    ]
+  },
+  pay_invoices: {
+    read: [
+      { sql: of("pay_invoices", "order_id", () => A.order), allow: ["admin"] },
+      ...["relate_no", "tries", "tried_at"].map((c): Read => ({ name: `重試紀錄 ${c}`, sql: () => [`select ${c} from iv.pay_invoices where order_id = $1`, [A.order]], allow: [] }))
+    ],
+    write: [
+      ...["status = 'void'", "tries = 9"].map((set): Write => ({ name: `直接改 ${set}`, sql: on1("pay_invoices", `update iv.pay_invoices set ${set} where order_id = $1`, () => [A.order]), allow: [] })),
+      { name: "刪", sql: on1("pay_invoices", "delete from iv.pay_invoices where order_id = $1", () => [A.order]), allow: [] },
+      { name: "執行收款的函式：領發票", sql: on1("pay_invoices", "select iv.pay_invoice_next(now() + interval '1 day')", () => []), allow: [] },
+      { name: "執行收款的函式：記發票結果", sql: on1("pay_invoices", "select iv.pay_invoice_done($1, 0, 'issued', 'ZZ00000001', now())", () => [A.order]), allow: [] }
+    ]
   }
 };
 
@@ -480,7 +518,7 @@ describe("交分前看不到別人與 AI 的分數，也推測不出有沒有", 
     const out: Record<string, unknown> = {};
     for (const t of [...OLD.filter((t) => t !== "accounts"), ...NEW]) {
       // 操作紀錄讀不到流水號，整列讀會被拒，所以只讀開放的欄位
-      const row = t === "audit" ? "row(t.actor, t.action, t.target, t.detail, t.at)" : "t";
+      const row = { audit: "row(t.actor, t.action, t.target, t.detail, t.at)", pay_orders: "row(t.id, t.status)", pay_invoices: "row(t.order_id, t.status, t.number)" }[t] ?? "t";
       try {
         out[t] = (await as(who, (q) => q(`select ${row}::text as r from iv.${t} t order by 1`), on)).map((r) => r.r);
       } catch (e) {
@@ -1552,6 +1590,18 @@ describe("資料表：scores、decisions、只加不改", () => {
     assert.equal(await raw("scores", "update iv.scores set score = 5 where id = $1", [A.halfDraft]), true, "草稿可改");
   });
 
+  test("付款紀錄直接用 SQL 也刪不了、清不掉；下單內容與綠界給的編號改不了；帳連不到別家的訂單", async () => {
+    for (const table of ["pay_orders", "pay_invoices"]) {
+      assert.equal(await raw(table, `delete from iv.${table} where tenant_id = $1`, [A.tenant]), false, `${table} 刪`);
+      assert.equal(await raw(table, `truncate iv.${table} cascade`), false, `${table} 清空`);
+    }
+    for (const set of ["plan = 'pack60'", "credits = 60", "amount = 1", "tax_id = '90000001x'", "trade_no = 'X'", "ecpay_no = 'X'", "auth_no = '2'", "created_at = now()"]) assert.equal(await takes("pay_orders", `update iv.pay_orders set ${set} where id = $1`, [A.order]), false, set);
+    for (const set of ["relate_no = 'X'", "number = 'ZZ00000002'", "issued_at = now() + interval '1 day'"]) assert.equal(await takes("pay_invoices", `update iv.pay_invoices set ${set} where order_id = $1`, [A.order]), false, set);
+    for (const [name, v] of [["第二筆購買", { kind: "purchase", amount: 20 }], ["沒在退款就收回", { kind: "refund", amount: -20 }], ["憑空加回來", { kind: "refund", amount: 20 }]] as const)
+      assert.equal(await takes(...ins("quota_ledger", { tenant_id: A.tenant, order_id: A.order, ...v })), false, name);
+    assert.equal(await takes(...ins("quota_ledger", { tenant_id: B.tenant, order_id: A.order, kind: "purchase", amount: 20 })), false, "別家的訂單");
+  });
+
   test("consents、decisions、quota_ledger、audit 直接用 SQL 也改不了、刪不了、清不掉", async () => {
     for (const [table, set] of [["consents", "granted = not granted"], ["decisions", "reason = '事後改寫的理由'"], ["quota_ledger", "amount = 99"], ["audit", "action = 'x'"]] as const) {
       assert.equal(await raw(table, `update iv.${table} set ${set} where tenant_id = $1`, [A.tenant]), false, `${table} 改`);
@@ -1683,7 +1733,8 @@ describe("每一個帶 tenant_id 的外鍵都不能連到別家公司", () => {
     ["closings", "candidate_id", (w) => t(w, { job_id: w.job, candidate_id: w.c4 }), (w) => w.c4],
     ["closings", "job_id", (w) => t(w, { job_id: w.job, candidate_id: w.c4 }), (w) => w.job],
     ["devices", "account_id", (w) => t(w, { account_id: w.me.idle, token_hash: sha(w.tag + "refdev") }), (w) => w.me.idle],
-    ["quota_ledger", "interview_id", (w) => t(w, { kind: "use", amount: -1, interview_id: w.i3 }), (w) => w.i3]
+    ["quota_ledger", "interview_id", (w) => t(w, { kind: "use", amount: -1, interview_id: w.i3 }), (w) => w.i3],
+    ["pay_orders", "created_by", (w) => t(w, { ...orderRow(w.me.admin), trade_no: "REF1" }), (w) => w.me.admin]
   ];
   for (const [table, column, row, theirs] of REFS) test(`${table}.${column}`, async () => {
     // 乙公司的負責人身分（決定要有本人）；直接用擁有者寫，只看資料庫的規則本身

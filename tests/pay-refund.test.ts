@@ -1,6 +1,6 @@
 // PY2：退款、付款失敗、付到一半關掉，場次與訂單對得起來。
-// 規則（已決定）：付款後未滿 168 小時，而且那一筆買的場次完全沒用過，才能退，一律全額。
-// 「沒用過」採保守算法：付款後沒有扣過場，而且餘額減掉進行中還沒扣的，仍足以收回整筆。贈送的場次不能拿來抵。
+// 規則（CONTRACT.md「付款」）：綠界的付款時間起未滿 168 小時，而且那一筆買的場次完全沒用過，才能退，一律全額。
+// 用掉的（含進行中還沒扣的）先算贈送的，再照付款先後算買的；輪到那一筆就算用過。
 // 寫功能的人不能改 tests/pay*。
 import assert from "node:assert/strict";
 import { after, before, describe } from "node:test";
@@ -51,21 +51,39 @@ describe("能不能退", () => {
     no(await w.refund(o.id), "refund_late");
     await w.books(20, [[o, "paid"]]);
   });
-  check("付款後用過一場就不能退；贈送的 3 場還在也不能拿來抵", async (w) => {
+  check("只用到贈送的：可以退，贈送剩下的還在", async (w) => {
+    const o = await w.paid();
+    await w.use();
+    assert.deepEqual((await w.show(o.id)).refund, { ok: true });
+    assert.deepEqual(await w.refund(o.id), { ok: true, status: "refunded" });
+    await w.books(2, [[o, "refunded"]]);
+  }, { credits: 3 });
+  check("贈送的 3 場剛好用完還可以退；再用一場就用到買的，不能退", async (w) => {
+    const o = await w.paid();
+    for (let i = 0; i < 3; i++) await w.use();
+    assert.deepEqual((await w.show(o.id)).refund, { ok: true });
+    await w.use();
+    no((await w.show(o.id)).refund as { ok: boolean }, "refund_used");
+    no(await w.refund(o.id), "refund_used");
+    await w.books(19, [[o, "paid"]]);
+    assert.equal(w.ec.calls.length, 0, "不能退就不要去問綠界");
+  }, { credits: 3 });
+  check("沒有贈送的：用一場就不能退", async (w) => {
     const o = await w.paid();
     await w.use();
     no((await w.show(o.id)).refund as { ok: boolean }, "refund_used");
     no(await w.refund(o.id), "refund_used");
-    await w.books(22, [[o, "paid"]]);
-    assert.equal(w.ec.calls.length, 0, "不能退就不要去問綠界");
-  }, { credits: 3 });
-  check("付款前用掉的不算", async (w) => {
+    await w.books(19, [[o, "paid"]]);
+  });
+  check("付款前就用掉的也先算贈送的：贈送 1 場早就用完，付款後再用一場就不能退", async (w) => {
     await w.use(w.now() - 3 * HOUR);
     const o = await w.paid();
-    assert.ok((await w.refund(o.id)).ok);
-    await w.books(2, [[o, "refunded"]]);
-  }, { credits: 3 });
-  check("有一場進行中、還沒扣：收不回整筆就不能退；結束而且沒扣就又可以", async (w) => {
+    assert.deepEqual((await w.show(o.id)).refund, { ok: true });
+    await w.use();
+    no(await w.refund(o.id), "refund_used");
+    await w.books(19, [[o, "paid"]]);
+  }, { credits: 1 });
+  check("進行中還沒扣的，沒有贈送就占買的：不能退；結束而且沒扣就又可以", async (w) => {
     const o = await w.paid(), { id } = await w.c.planned();
     await start(w, id);
     no(await w.refund(o.id), "refund_used");
@@ -73,7 +91,34 @@ describe("能不能退", () => {
     assert.ok((await w.refund(o.id)).ok);
     await w.books(0, [[o, "refunded"]]);
   });
-  check("買兩筆：用過之後才買的那一筆可以退，先買的不行", async (w) => {
+  check("進行中的先占贈送：占得下可以退，退完餘額還夠付它；多一場占到買的就不能退", async (w) => {
+    const a = await w.paid();
+    await start(w, (await w.c.planned()).id);
+    assert.deepEqual((await w.show(a.id)).refund, { ok: true });
+    assert.ok((await w.refund(a.id)).ok);
+    await w.books(1, [[a, "refunded"]]);
+    w.later(MIN);
+    const b = await w.paid();
+    await start(w, (await w.c.planned()).id);
+    no((await w.show(b.id)).refund as { ok: boolean }, "refund_used");
+    no(await w.refund(b.id), "refund_used");
+    await w.books(21, [[a, "refunded"], [b, "paid"]]);
+  }, { credits: 1 });
+  check("買兩筆才用：先算先付款的，不看哪張先下單；用完先付的才輪到後付的", async (w) => {
+    const late = await w.order("pack60"), early = await w.order("pack20");
+    await w.m.notify(w.d, w.ec.notice(w.ec.pay(early.t)));
+    w.later(MIN);
+    await w.m.notify(w.d, w.ec.notice(w.ec.pay(late.t)));
+    await w.use();
+    no((await w.show(early.id)).refund as { ok: boolean }, "refund_used");
+    assert.deepEqual((await w.show(late.id)).refund, { ok: true });
+    for (let i = 0; i < 19; i++) await w.use(w.now());
+    assert.deepEqual((await w.show(late.id)).refund, { ok: true }, "20 場剛好是先付的那一筆");
+    await w.use();
+    for (const o of [early, late]) no(await w.refund(o.id), "refund_used");
+    await w.books(59, [[early, "paid"], [late, "paid"]]);
+  });
+  check("先付的用過、後付的沒有：只退得了後付的", async (w) => {
     const a = await w.paid();
     await w.use();
     w.later(MIN);
@@ -81,6 +126,15 @@ describe("能不能退", () => {
     no(await w.refund(a.id), "refund_used");
     assert.ok((await w.refund(b.id)).ok);
     await w.books(19, [[a, "paid"], [b, "refunded"]]);
+  });
+  check("先付的已經退掉：之後用的算在後付的那一筆", async (w) => {
+    const a = await w.paid();
+    w.later(MIN);
+    const b = await w.paid("pack60");
+    assert.ok((await w.refund(a.id)).ok);
+    await w.use();
+    no(await w.refund(b.id), "refund_used");
+    await w.books(59, [[a, "refunded"], [b, "paid"]]);
   });
   check("沒付、失敗、逾時的訂單沒有東西可退", async (w) => {
     const a = await w.order(), b = await w.order(), c = await w.order();
@@ -127,13 +181,15 @@ describe("同時發生", () => {
     assert.equal(acts(w), "R");
     await w.books(23, [[o, "refunded"]]);
   }, { credits: 23 });
-  check("兩筆同時退，剩下的只夠一筆：只退一筆，餘額不會變負", async (w) => {
-    const a = await w.paid(), b = await w.paid(), { id } = await w.c.planned();
+  check("兩筆同時退，進行中的占著先付的那一筆：只退後付的，餘額不會變負", async (w) => {
+    const a = await w.paid();
+    w.later(MIN);
+    const b = await w.paid(), { id } = await w.c.planned();
     await start(w, id);
     const at = meet(w.d.on, 2), got = await Promise.all([a, b].map((o) => w.refund(o.id, w.c.admin, { on: at() })));
-    assert.deepEqual(got.map((r) => r.ok).sort(), [false, true]);
+    assert.deepEqual(got.map((r) => r.ok), [false, true]);
     assert.equal(await w.c.sum(), 20);
-    assert.equal(a.t.refunded + b.t.refunded, 2490);
+    assert.deepEqual([a.t.refunded, b.t.refunded], [0, 2490]);
   });
   check("等綠界回覆的時候：場次已經收回、不佔住資料庫；排程與再按一次都不會重送", async (w) => {
     const o = await w.paid(), { id } = await w.c.planned();

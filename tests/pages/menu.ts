@@ -16,10 +16,21 @@ export default async function menu(t: Pages) {
 
   const boss = await t.as("boss@menu.test");
   const items = () => boss.getByRole("navigation", { name: "主選單" }).getByRole("link").allTextContents();
-  assert.deepEqual(await items(), ["職缺", "成員", "告知頁"]);
+  assert.deepEqual(await items(), [
+    "職缺",
+    "成員",
+    "購買場次",
+    "告知頁"
+  ]);
   const [c] = await t.db("insert into iv.candidates (tenant_id, job_id, name, email) values ($1, $2, '測試應徵者', 'someone@example.com') returning id", [tenant, job]);
   await t.db("insert into iv.assignments (tenant_id, candidate_id, account_id) values ($1, $2, $3)", [tenant, c!.id, ids[0]]);
   await boss.reload();
-  assert.deepEqual(await items(), ["職缺", "應徵者", "成員", "告知頁"]);
+  assert.deepEqual(await items(), [
+    "職缺",
+    "應徵者",
+    "成員",
+    "購買場次",
+    "告知頁"
+  ]);
   await t.look(boss, "menu-assigned");
 }

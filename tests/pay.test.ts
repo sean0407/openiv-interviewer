@@ -42,6 +42,15 @@ describe("下單", () => {
     for (const plan of ["", "pack21", "PACK20", "__proto__", "constructor", "toString", null, undefined, 20, ["pack20"], {}]) no(await w.m.buy(w.d, w.c.admin, { plan, carrier: "ecpay" }), "bad_plan");
     assert.deepEqual(await w.m.orders(w.d, w.c.admin), []);
   });
+  check("一家公司最多 20 筆待付款；逾時之後又可以買，別家公司不受影響", async (w) => {
+    for (let i = 0; i < 20; i++) await w.order();
+    no(await w.m.buy(w.d, w.c.admin, { plan: "pack20", carrier: "ecpay" }), "too_many_orders");
+    await (await world(pg)).order();
+    w.later(DAY + HOUR);
+    await w.sweep();
+    await w.order();
+    assert.equal((await w.m.orders(w.d, w.c.admin)).filter((o) => o.status === "expired").length, 20);
+  });
   check("只有在職的公司管理員能買、能看訂單", async (w) => {
     const o = await w.paid();
     const off = await w.c.person({ is_admin: true, active: false }), stranger = await world(pg);
@@ -289,7 +298,7 @@ describe("權限在資料庫", () => {
 
 test("每個代碼都有給人看的中文句子；不能退的原因說得清楚", async () => {
   const { say } = await payModule(), other = say("no_such_code");
-  for (const code of ["pay_off", "bad_plan", "bad_carrier", "bad_tax_id", "forbidden", "not_found", "refund_late", "refund_used", "refund_state"]) {
+  for (const code of ["pay_off", "bad_plan", "bad_carrier", "bad_tax_id", "forbidden", "not_found", "too_many_orders", "pay_mismatch", "refund_late", "refund_used", "refund_state", "refund_failed"]) {
     assert.match(say(code), /[一-鿿]{4}/, code);
     assert.notEqual(say(code), other, code);
   }

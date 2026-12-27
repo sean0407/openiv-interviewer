@@ -1,5 +1,5 @@
 // 付款測試共用：真的 Postgres、網站與收款兩種身分、綠界替身（pay-ecpay.ts）、可以往後撥的時鐘。
-// 下面的型別就是 core/pay.ts 的介面。檔案還沒有時，每一條檢查各自失敗，不會整個檔案載入失敗。
+// 下面的型別就是 core/pay.ts 的介面；資料庫函式、退款規則與身分以 CONTRACT.md「付款」為準。檔案還沒有時，每一條檢查各自失敗，不會整個檔案載入失敗。
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -24,7 +24,8 @@ export type Order = {
 /** 其他欄位由寫的人決定。base 是 PUBLIC_BASE_URL；seller 是收款單位，正式一定要有。 */
 export type Config = { mode: "test" | "live"; base: string; seller: { name: string; tax_id: string } | null };
 /**
- * on：網站的連線（iv_app）。sys：收款的連線，只能切成 iv_pay。config 是 null：還沒開放購買。
+ * on：網站的連線，經 as() 用；下單與開始退款走這裡。sys：收款的連線（core/db.ts 的 payDb()，每個交易已經切成 iv_pay），記綠界的回覆與排程走這裡。
+ * config 是 null：還沒開放購買。
  * 所有時間（存進資料庫的 created_at、期限、間隔、送給綠界的時間）一律用 now()，不用資料庫的時鐘。
  */
 export type Deps = { on: Db; sys: Db; config: Config | null; fetch: typeof fetch; now: () => number };

@@ -75,6 +75,10 @@ test("網頁的安全規則：/pay 可以把表單送到綠界，而且只有綠
   for (const [mode, host] of [["test", "https://payment-stage.ecpay.com.tw"], ["live", "https://payment.ecpay.com.tw"]] as const) {
     const rules = await (await load(mode)).headers();
     const csp = rules.filter((r) => getPathMatch(r.source)("/pay")).flatMap((r) => r.headers).filter((h) => h.key === "Content-Security-Policy").at(-1)!.value;
+    for (const path of ["/", "/members", "/pay/notify"]) {
+      const other = rules.filter((r) => getPathMatch(r.source)(path)).flatMap((r) => r.headers).filter((h) => h.key === "Content-Security-Policy").at(-1)!.value;
+      assert.match(other, /form-action 'self'(;|$)/, `${path} 不用放行`);
+    }
     assert.deepEqual(/form-action ([^;]*)/.exec(csp)![1]!.trim().split(/\s+/).sort(), ["'self'", host].sort(), mode);
   }
 });

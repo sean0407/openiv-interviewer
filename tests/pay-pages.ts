@@ -21,7 +21,7 @@ const tenantOf = async (t: Pages, email: string) => (await t.db("select tenant_i
 const one = (p: Page, no: string) => p.locator(`[data-order="${no}"]`);
 const go = async (t: Pages, p: Page) => { await p.goto(`${t.base}/pay`); await p.getByRole("heading", { level: 1, name: "購買場次" }).waitFor(); };
 
-/** 直接放進資料庫的假訂單：各種狀態、很多筆。欄位照 tests/pay-proposal.sql。 */
+/** 直接放進資料庫的假訂單：各種狀態、很多筆。欄位照 db/0006_pay.sql。 */
 export async function crowd(t: Pages, email: string, n = 24) {
   const { tenant_id, account_id } = await tenantOf(t, email), made: { no: string; status: string }[] = [];
   const states = ["pending", "paid", "failed", "expired", "refunding", "refunded"];
@@ -79,7 +79,10 @@ export async function whole(t: Pages, ec: Ecpay) {
   const cron = (secret?: string) => fetch(`${t.base}/pay/sweep`, { headers: secret ? { authorization: `Bearer ${secret}` } : {} }).then((r) => r.status);
   const before = await sum(), tax = taxId();
 
-  await go(t, admin);
+  // 從別頁按選單進來：連結要整頁載入（一般的 <a>），不然會沿用上一頁的安全規則，下面的表單送不到綠界
+  await admin.goto(`${t.base}/members`);
+  await admin.getByRole("navigation", { name: "主選單" }).getByRole("link", { name: "購買場次" }).click();
+  await admin.getByRole("heading", { level: 1, name: "購買場次" }).waitFor();
   for (const word of ["20 場", "NT$2,490", "60 場", "NT$5,990", `剩 ${before} 場`]) assert.ok((await admin.locator("main").innerText()).includes(word), word);
   await admin.locator('input[name=plan][value=pack60]').check();
   await admin.locator('input[name=carrier][value=mobile]').check();
