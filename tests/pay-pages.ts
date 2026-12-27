@@ -1,0 +1,163 @@
+// 付款頁的真瀏覽器檢查共用。畫面的約定（其他文案、排版不限）：
+//   /pay：只有公司管理員，其他人 404。標題「購買場次」；剩餘場數寫成「剩 N 場」
+//     表單：單選 name="plan"（pack20、pack60，旁邊有「20 場」「NT$2,490」「60 場」「NT$5,990」）、單選 name="carrier"（ecpay、mobile）、
+//       選了 mobile 才顯示的 name="barcode"、公司還沒有統編才顯示的 name="tax"；都有標籤。按鈕「前往付款」；錯誤是 role=alert，填的內容要留著
+//       按下後，瀏覽器把伺服器給的欄位用 POST 送到綠界的付款頁（同一個分頁）
+//     每張訂單一個元素 data-order="<trade_no>"，裡面有狀態：待付款、已付款、付款失敗、已逾時、退款處理中、已退款；有發票時有發票號碼
+//       能退的有按鈕「退款」，按了再按「確定退款」才真的退；已付款但不能退的寫出原因
+//     沒有收款設定時寫「還沒開放購買」，沒有「前往付款」，舊訂單還看得到
+//   POST /pay/notify：綠界的通知，不用登入；回覆就是 core/pay.ts notify() 的文字，text/plain
+//   GET /pay/sweep：排程，要有 Authorization: Bearer <CRON_SECRET>；沒設定、沒帶或不對都是 401 或 404，什麼都不做
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import type { Page } from "playwright";
+import type { Pages } from "../scripts/pages-kit.ts";
+import { form, type Ecpay, type Fields, type Trade } from "./pay-ecpay.ts";
+import { clean, DAY } from "./pay-kit.ts";
+import { taxId } from "./signup-kit.ts";
+
+export const CRON = "fake-cron-secret-for-tests-only";
+const tenantOf = async (t: Pages, email: string) => (await t.db("select tenant_id, account_id from iv.memberships where email = $1", [email]))[0]! as { tenant_id: string; account_id: string };
+const one = (p: Page, no: string) => p.locator(`[data-order="${no}"]`);
+const go = async (t: Pages, p: Page) => { await p.goto(`${t.base}/pay`); await p.getByRole("heading", { level: 1, name: "購買場次" }).waitFor(); };
+
+/** 直接放進資料庫的假訂單：各種狀態、很多筆。欄位照 tests/pay-proposal.sql。 */
+export async function crowd(t: Pages, email: string, n = 24) {
+  const { tenant_id, account_id } = await tenantOf(t, email), made: { no: string; status: string }[] = [];
+  const states = ["pending", "paid", "failed", "expired", "refunding", "refunded"];
+  for (let i = 0; i < n; i++) {
+    const status = states[i % states.length]!, done = ["paid", "refunding", "refunded"].includes(status), no = `FAKE${randomUUID().replaceAll("-", "").slice(0, 16).toUpperCase()}`, big = i % 4 === 0, at = new Date(Date.now() - (i + 10) * DAY);
+    const id = (await t.db(`insert into iv.pay_orders (tenant_id, trade_no, plan, credits, amount, status, tax_id, carrier, barcode, created_by, created_at, ecpay_no, paid_at, refunded_at)
+      values ($1, $2, $3, $4, $5, $6, $7, 'mobile', '/AB+1-.9', $8, $9, $10, $11, $12) returning id`, [tenant_id, no, big ? "pack60" : "pack20", big ? 60 : 20, big ? 5990 : 2490, status, taxId(), account_id, at, done ? `T${no}`.slice(0, 20) : null, done ? at : null, status === "refunded" ? at : null]))[0]!.id;
+    if (done) await t.db("insert into iv.pay_invoices (order_id, tenant_id, relate_no, status, number, issued_at) values ($1, $2, $3, $4, $5, $6)", [id, tenant_id, `R${no}`, status === "refunded" ? "void" : "issued", `YY${String(10_000_000 + i)}`, at]);
+    made.push({ no, status });
+  }
+  return made;
+}
+
+/** 沒有收款設定的網站（npm run test:pages 就是這樣）。 */
+export async function closed(t: Pages) {
+  for (const email of ["lead@a.test", "iv@a.test"]) assert.equal((await (await t.as(email)).goto(`${t.base}/pay`))!.status(), 404, email);
+  const admin = await t.as("admin@a.test");
+  await go(t, admin);
+  await admin.getByText("還沒開放購買").first().waitFor();
+  assert.equal(await admin.getByRole("button", { name: "前往付款" }).count(), 0);
+  await t.look(admin, "pay-closed");
+  const made = await crowd(t, "admin@a.test");
+  await go(t, admin);
+  const words: Record<string, string> = { pending: "待付款", paid: "已付款", failed: "付款失敗", expired: "已逾時", refunding: "退款處理中", refunded: "已退款" };
+  for (const { no, status } of made) await one(admin, no).getByText(words[status]!).first().waitFor();
+  assert.equal(await admin.getByRole("button", { name: "退款", exact: true }).count(), 0, "都超過 7 天了");
+  assert.match(await one(admin, made[1]!.no).innerText(), /7 ?天/, "已付款但不能退，要說原因");
+  await t.look(admin, "pay-many");
+  await t.look(admin, "pay-many", true);
+  const other = await t.as("admin@b.test");
+  await go(t, other);
+  for (const { no } of made) assert.equal(await one(other, no).count(), 0, "看到別家公司的訂單");
+  const shut = await fetch(`${t.base}/pay/notify`, { method: "POST", body: "RtnCode=1" });
+  assert.ok(!(await shut.text()).includes("1|OK"));
+  assert.ok([401, 404].includes((await fetch(`${t.base}/pay/sweep`)).status), "沒有設定密碼時，誰都不能叫排程");
+}
+
+/** 有設定（編的）的網站：從選方案到付款、通知、發票、退款。 */
+export async function whole(t: Pages, ec: Ecpay) {
+  const { tenant_id } = await tenantOf(t, "admin@a.test"), admin = await t.as("admin@a.test");
+  const sum = async () => Number((await t.db("select coalesce(sum(amount), 0) as n from iv.quota_ledger where tenant_id = $1", [tenant_id]))[0]!.n);
+  const seen: string[] = [], arrived: Trade[] = [];
+  // 瀏覽器到綠界的付款頁：由這裡接住，不會真的連出去
+  await admin.context().route((u) => /(^|\.)ecpay\.com\.tw$/.test(u.hostname), async (r) => {
+    assert.equal(r.request().method(), "POST");
+    arrived.push(ec.checkout(r.request().url(), Object.fromEntries(new URLSearchParams(r.request().postData() ?? "")) as Fields));
+    await r.fulfill({ contentType: "text/html; charset=utf-8", body: "<!doctype html><title>假的付款頁</title><link rel=icon href=data:,><h1>假的付款頁</h1>" });
+  });
+  const pay = admin.getByRole("button", { name: "前往付款" }), alert = (has: RegExp) => admin.getByRole("alert").filter({ hasText: has }).first().waitFor();
+  const buy = async () => { await pay.click(); await admin.getByRole("heading", { name: "假的付款頁" }).waitFor(); return arrived.at(-1)!; };
+  const notify = async (body: string) => {
+    const r = await fetch(`${t.base}/pay/notify`, { method: "POST", body, headers: { "content-type": "application/x-www-form-urlencoded" } });
+    return [r.status, r.headers.get("content-type")?.split(";")[0], await r.text()];
+  };
+  const cron = (secret?: string) => fetch(`${t.base}/pay/sweep`, { headers: secret ? { authorization: `Bearer ${secret}` } : {} }).then((r) => r.status);
+  const before = await sum(), tax = taxId();
+
+  await go(t, admin);
+  for (const word of ["20 場", "NT$2,490", "60 場", "NT$5,990", `剩 ${before} 場`]) assert.ok((await admin.locator("main").innerText()).includes(word), word);
+  await admin.locator('input[name=plan][value=pack60]').check();
+  await admin.locator('input[name=carrier][value=mobile]').check();
+  await admin.locator("input[name=barcode]").fill("/ab");
+  await admin.locator("input[name=tax]").fill(tax);
+  await t.look(admin, "pay-form");
+  await pay.click();
+  await alert(/手機條碼/);
+  assert.deepEqual([await admin.locator("input[name=barcode]").inputValue(), await admin.locator("input[name=tax]").inputValue()], ["/ab", tax], "填的內容要留著");
+  await admin.locator("input[name=barcode]").fill("/AB+1-.9");
+  await admin.locator("input[name=tax]").fill("12345678");
+  await pay.click();
+  await alert(/統一編號/);
+  await t.look(admin, "pay-wrong");
+  await admin.locator("input[name=tax]").fill(tax);
+  const big = await buy();
+  assert.equal(big.amount, 5990);
+
+  // 先回到網站，通知還沒到
+  await go(t, admin);
+  await one(admin, big.no).getByText("待付款").first().waitFor();
+  assert.equal(await sum(), before);
+  // 偽造的不收，真的才收；重複送不多加
+  ec.pay(big);
+  assert.notEqual((await notify(form({ ...Object.fromEntries(new URLSearchParams(ec.notice(big))), TradeAmt: "1" })))[2], "1|OK");
+  assert.equal(await sum(), before);
+  for (let i = 0; i < 2; i++) assert.deepEqual(await notify(ec.notice(big)), [200, "text/plain", "1|OK"]);
+  assert.equal(await sum(), before + 60);
+  await admin.reload();
+  await one(admin, big.no).getByText("已付款").first().waitFor();
+  assert.ok((await admin.locator("main").innerText()).includes(`剩 ${before + 60} 場`));
+  assert.notEqual((await (await fetch(`${t.base}/pay/notify`)).text()), "1|OK", "用網址打開不能當作通知");
+
+  // 排程：要有密碼
+  for (const secret of [undefined, "", "wrong", CRON.slice(1)]) assert.ok([401, 404].includes(await cron(secret)), String(secret));
+  assert.equal(ec.invoices.size, 0);
+  assert.equal(await cron(CRON), 200);
+  const bill = [...ec.invoices.values()].find((x) => x.data.CarrierNum === "/AB+1-.9");
+  assert.ok(bill, "沒有開發票");
+  await admin.reload();
+  await one(admin, big.no).getByText(bill.number).waitFor();
+  await t.look(admin, "pay-paid");
+
+  // 第二筆：通知先到，人後回來
+  await admin.locator('input[name=plan][value=pack20]').check();
+  await admin.locator('input[name=carrier][value=ecpay]').check();
+  if (await admin.locator("input[name=tax]").count()) await admin.locator("input[name=tax]").fill(tax);
+  const small = await buy();
+  assert.equal(small.amount, 2490);
+  assert.equal((await notify(ec.notice(ec.pay(small))))[2], "1|OK");
+  await go(t, admin);
+  await one(admin, small.no).getByText("已付款").first().waitFor();
+
+  // 退款：要再確認一次；按第一下還不能退
+  const row = one(admin, small.no);
+  await row.getByRole("button", { name: "退款", exact: true }).click();
+  await row.getByRole("button", { name: "確定退款" }).waitFor();
+  assert.equal(small.refunded, 0);
+  await t.look(admin, "pay-refund-ask");
+  await row.getByRole("button", { name: "確定退款" }).click();
+  // 剛好在 20:15–20:30 執行時會是處理中
+  await row.getByText(/已退款|退款處理中/).first().waitFor();
+  assert.equal(await sum(), before + 60);
+  if (await row.getByText("已退款").count()) assert.equal(small.refunded, 2490);
+  await t.look(admin, "pay-refunded");
+  // 超過 7 天：沒有按鈕，說得出原因
+  await t.db("update iv.pay_orders set paid_at = paid_at - interval '8 days' where trade_no = $1", [big.no]);
+  await admin.reload();
+  assert.match(await one(admin, big.no).innerText(), /7 ?天/);
+  assert.equal(await one(admin, big.no).getByRole("button", { name: "退款", exact: true }).count(), 0);
+
+  seen.push(await admin.content());
+  const other = await t.as("admin@b.test");
+  await go(t, other);
+  for (const x of [big, small]) assert.equal(await one(other, x.no).count(), 0, "看到別家公司的訂單");
+  for (const html of seen) { clean("網頁", html); assert.ok(!html.includes(CRON)); }
+  await crowd(t, "admin@a.test");
+  await go(t, admin);
+  await t.look(admin, "pay-whole-many");
+  assert.deepEqual(ec.problems, []);
+}
