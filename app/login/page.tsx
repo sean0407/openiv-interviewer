@@ -16,6 +16,7 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
       {/* 一般連結：這是會轉到 Google 的 API，不能讓 Next 預先載入 */}
       <a href="/api/google/start" className="button main">用 Google 帳號登入</a>
       <p>要先由公司管理員把你的 Email 加入，才能登入。</p>
+      <p>公司還沒註冊？<a href="/signup">註冊公司，試用 3 場</a></p>
       {(await devLogin()) && (
         <form action={signInDev} className="card stack">
           <h2>本機測試登入</h2>
