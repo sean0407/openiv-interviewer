@@ -19,18 +19,16 @@ alter table iv.resumes alter column follow_ups type jsonb using iv.old_follow_up
 alter table iv.resumes alter column follow_ups set default '[]', add constraint resumes_follow_ups_check check (iv.follow_ups_ok(follow_ups));
 drop function iv.old_follow_ups(text[]);
 
--- 告知頁的聯絡 Email。既有的版本沒有這一欄：填最早加入、還在用的管理員（告知頁是管理員發布的），沒有才找其他成員；
--- 一個成員都沒有的公司沒有人能發連結，填一看就知道無效的地址。發布後不可改的觸發器只在這裡暫停
+-- 告知頁的聯絡 Email。既有的版本填一看就知道無效的地址，不拿成員的 Email 頂替：那是沒問過就公開個人信箱，發布後又改不了。
+-- 公司正式使用前要發新版。發布後不可改的觸發器只在這裡暫停
 alter table iv.notices add column contact_email text check (length(contact_email) <= 254
   and contact_email ~ '^[^\s\u00a0\u3000[:cntrl:]@<>"(),:;\\]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$');
 alter table iv.notices disable trigger check_notice;
-update iv.notices n set contact_email = coalesce(
-  (select m.email from iv.memberships m where m.tenant_id = n.tenant_id and length(m.email) <= 254
-      and m.email ~ '^[^\s\u00a0\u3000[:cntrl:]@<>"(),:;\\]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$'
-    order by (m.active and m.is_admin) desc, m.is_admin desc, m.active desc, m.created_at, m.email limit 1),
-  'no-contact@example.invalid');
+update iv.notices set contact_email = 'no-contact@example.invalid';
 alter table iv.notices enable trigger check_notice;
 alter table iv.notices alter column contact_email set not null;
+-- not valid：不查既有的，之後新增、修改、發布都不能用無效的地址（舊草稿要先換掉才能發布）
+alter table iv.notices add constraint notices_real_contact check (contact_email !~* '\.invalid$') not valid;
 
 -- 要求刪除：可以不寫內容，未處理的最多一筆
 alter table iv.requests drop constraint requests_kind_check, drop constraint requests_body_check;
