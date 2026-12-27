@@ -25,6 +25,7 @@ ul { list-style: none; padding: 0; }
 
 header { background: var(--card); border-bottom: 1px solid var(--line); padding-top: env(safe-area-inset-top); }
 .bar { max-width: 960px; margin: auto; padding: var(--s2) var(--s4); display: flex; align-items: center; gap: var(--s4); }
+.bar > details { flex-shrink: 0; } /* 公司名稱很長時，縮的是公司名稱，不是使用者的名字 */
 .brand { font-weight: 600; text-decoration: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
 nav { display: flex; gap: var(--s2); flex: 1 0 auto; }
 nav a, summary { min-height: var(--control); min-width: var(--control); display: inline-flex; align-items: center; justify-content: center; text-decoration: none; padding: 0 var(--s2); }
