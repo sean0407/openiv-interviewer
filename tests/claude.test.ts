@@ -1,11 +1,14 @@
 // core/claude.ts 自己的部分：送出的樣子、費用、逾時、哪些算失敗、不外洩。共用的規則在 contract.test.ts。只打本機的假伺服器。
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
+import { createServer as tcp, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { createServer as tls } from "node:tls";
 import { ai, AiOff, type Ai, type Purpose } from "../core/ai.ts";
 import { claudeAi, MAX_TOKENS } from "../core/claude.ts";
 import { localDb, type Db, type Who } from "../core/db.ts";
@@ -31,10 +34,29 @@ const half = (res: ServerResponse) => {
   setTimeout(() => res.destroy(), 20);
 };
 
+/** 只給測試用的自簽憑證，每次現做 */
+const CERT = (() => {
+  const at = mkdtempSync(join(tmpdir(), "iv-cert-"));
+  try {
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=127.0.0.1", "-keyout", join(at, "key"), "-out", join(at, "cert")], { stdio: "ignore" });
+    return { key: readFileSync(join(at, "key")), cert: readFileSync(join(at, "cert")) };
+  } finally {
+    rmSync(at, { recursive: true, force: true });
+  }
+})();
+
 let on: Db, app: Db, fake: Awaited<ReturnType<typeof fakeClaude>>, dir: string, n = 0;
 let got: Got[] = [];
 let answer: (res: ServerResponse, got: Got) => unknown;
-const envs = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_LOG", "IV_FAKE_AI", "NODE_ENV"];
+/** SDK 會讀的每一個環境變數，都設成別人的 */
+const OTHERS = {
+  ANTHROPIC_API_KEY: "other-key", ANTHROPIC_AUTH_TOKEN: "other-token", ANTHROPIC_BASE_URL: "http://127.0.0.1:9", ANTHROPIC_LOG: "debug",
+  ANTHROPIC_CUSTOM_HEADERS: "Authorization: Bearer other-gateway\nx-api-key: other-key-2\nX-Gateway-Token: other-secret\nanthropic-beta: other-beta\nanthropic-version: other",
+  ANTHROPIC_PROFILE: "other-profile", ANTHROPIC_CONFIG_DIR: "/other", ANTHROPIC_IDENTITY_TOKEN: "other-identity", ANTHROPIC_IDENTITY_TOKEN_FILE: "/other/token",
+  ANTHROPIC_FEDERATION_RULE_ID: "other-rule", ANTHROPIC_ORGANIZATION_ID: "other-org", ANTHROPIC_SERVICE_ACCOUNT_ID: "other-account", ANTHROPIC_WORKSPACE_ID: "other-workspace",
+  ANTHROPIC_SCOPE: "other-scope", ANTHROPIC_WEBHOOK_SIGNING_KEY: "other-hook", ANTHROPIC_OPEN_TELEMETRY: "true", ANTHROPIC_OPEN_TELEMETRY_PROPAGATION: "true", ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE: "content"
+};
+const envs = [...Object.keys(OTHERS), "IV_FAKE_AI", "NODE_ENV"];
 const saved = Object.fromEntries(envs.map((k) => [k, process.env[k]]));
 const setEnv = (more: Record<string, string>) => { for (const k of envs) delete process.env[k]; Object.assign(process.env, more); };
 
@@ -194,6 +216,34 @@ test("連不上：沒有送到，不記費用", async () => {
   assert.deepEqual(await bills(c.tenant), []);
 });
 
+test("還沒連上就失敗（TLS 交握、憑證、找不到主機）：沒有送出，不記費用", async () => {
+  const drop = tcp((s) => { s.on("error", () => {}); s.once("data", () => s.destroy()); }).listen(0, "127.0.0.1");
+  // 自己簽的憑證：交握走到一半被我們拒絕
+  const self = tls({ key: CERT.key, cert: CERT.cert }).listen(0, "127.0.0.1");
+  self.on("tlsClientError", () => {});
+  try {
+    await Promise.all([drop, self].map((s) => s.listening || new Promise((ok) => s.once("listening", ok))));
+    const at = (s: { address(): unknown }) => `https://127.0.0.1:${(s.address() as AddressInfo).port}`;
+    for (const [name, baseURL] of [["不是 TLS", fake.url.replace("http:", "https:")], ["交握中斷線", at(drop)], ["憑證不可信", at(self)], ["找不到主機", "http://no-such-host.invalid"]] as const) {
+      const c = await company();
+      await heard(() => assert.rejects(ask(claudeAi({ key: KEY, baseURL, db: app }), c.who), off, name));
+      assert.deepEqual(await bills(c.tenant), [], name);
+    }
+  } finally {
+    drop.close();
+    self.close();
+  }
+});
+
+test("送出後才斷線，一個字都沒回：照高估記", async () => {
+  const c = await company();
+  answer = (res) => res.destroy();
+  await heard(() => assert.rejects(ask(real(), c.who), off));
+  const all = await bills(c.tenant);
+  assert.equal(all.length, 2);
+  for (const m of all) assert.ok(m > FULL, `${m}`);
+});
+
 test("錯誤與紀錄不含提示詞、材料、回覆或金鑰，就算開了 ANTHROPIC_LOG=debug", async () => {
   const c = await company();
   setEnv({ ANTHROPIC_LOG: "debug" });
@@ -216,9 +266,14 @@ test("錯誤與紀錄不含提示詞、材料、回覆或金鑰，就算開了 A
 
 test("只用自己的金鑰與官方網址，不理會電腦上別的 ANTHROPIC_ 設定", async () => {
   const c = await company();
-  setEnv({ ANTHROPIC_AUTH_TOKEN: "other-token", ANTHROPIC_API_KEY: "other-key", ANTHROPIC_BASE_URL: "http://127.0.0.1:9" });
+  setEnv(OTHERS);
   answer = (res) => reply(res, GOOD);
-  await ask(real(), c.who);
+  const said = await heard(() => ask(real(), c.who));
+  assert.deepEqual(said, []);
+  assert.ok(!JSON.stringify(got[0]).includes("other"), JSON.stringify(got[0]!.headers));
+  assert.equal(got[0]!.headers["anthropic-version"], "2023-06-01");
+  // 只有我們自己的，加上連線本身一定會有的
+  assert.deepEqual(Object.keys(got[0]!.headers).sort(), ["accept", "accept-encoding", "accept-language", "anthropic-version", "authorization", "connection", "content-length", "content-type", "host", "sec-fetch-mode", "user-agent"]);
   assert.deepEqual([got[0]!.headers["x-api-key"], got[0]!.headers.authorization], [undefined, `Bearer ${KEY}`]);
   // 沒給 baseURL：打官方網址，不是環境變數那個。fetch 換掉，不會真的連出去
   const was = globalThis.fetch;

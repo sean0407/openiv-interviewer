@@ -83,9 +83,10 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 - `core/ai.ts` 匯出 `ai(): Ai | null`。環境變數有 `ANTHROPIC_API_KEY` 就是真的 `claudeAi()`；不是正式環境而且有 `IV_FAKE_AI`（一個 JSON 檔的路徑，內容是 `{用途: 回覆}`，每次呼叫重新讀，沒有那個用途就當作失敗）就是替身；都沒有是 `null`，畫面改用手動。正式環境不理會 `IV_FAKE_AI`。
 - `core/<名稱>.ts` 要用 AI 的函式一律由呼叫端傳入 `ai: Ai`，測試傳 `fakeAi(劇本)`。不能在資料庫交易裡等 AI：先讀完結束交易，問 AI，再開新的交易寫入，寫入時重新確認資料沒被別人改過。
 - AI 只產生草稿，人看過、按下才算數；`AiOff` 或 `ai()` 是 `null` 時，同一頁要能全部手動完成，而且已經輸入的內容不能不見。
-- 伺服器動作一律經過 `core/act.ts` 的 `act()`（從 `app/actions.ts` 移出來共用），成功與失敗都回一句給人看的話。
-- 頁面測試：`tests/pages/<名稱>*.ts` 預設匯出 `async (t: Pages) => void`，由 `npm run test:pages` 依檔名順序執行。`Pages`（在 `scripts/pages-kit.ts`）有 `browser`、`base`、`as(email)`（登入後的 Page）、`look(page, name)`（320、375、1366 寬各量版面並截圖）、`answer(用途, 回覆)`（改寫 `IV_FAKE_AI`，回覆是 `undefined` 就拿掉）、`db`（資料庫擁有者的查詢，只用來準備與核對資料）。每個檔案自己準備資料，不依賴別的檔案。
-- 應徵者的連結是 `/c/<token>`，不用登入；頁面不能被搜尋引擎收錄，也不能把 token 送到別的網站（`Referrer-Policy: no-referrer`）。
+- 伺服器動作一律經過 `core/act.ts` 的 `act()`，成功與失敗都回一句給人看的話（`Result`）。`f` 的回傳值只有兩種會到畫面：`{ ok: false, message, problems? }`（內容有問題，整個交易取消）與 `{ ok: true, data }`（例如新的版本號，只放畫面需要的）；其他回傳值一律丟掉。應徵者連結（`/c/<token>`）用 `actPublic(ok, f)`：不看登入，查詢沒有任何身分，只能呼叫 `iv.invite_*`。
+- 問 AI 不能用伺服器動作（Next 讓同一個瀏覽器的動作排隊，等 AI 時手動儲存會卡住）。寫一個 `route.ts`，`POST` 用 `core/ask.ts` 的 `askRoute(request, f)`，把 `signal` 傳給 `ai().ask`，回傳值規則和 `act()` 相同；`ai()` 是 `null` 就丟 `new AiOff("failed")`。畫面用 `components/ask.tsx` 的 `useAsk(url)` 與 `<AskNote>`：等待時照常能改、能存，取消或離開後遲到的結果不會出現；要填進欄位時用 `await go(input)` 的回傳值，是 `null` 就什麼都不做。
+- 頁面測試：`tests/pages/<名稱>*.ts` 預設匯出 `async (t: Pages) => void`，由 `npm run test:pages` 依檔名順序執行。`Pages`（在 `scripts/pages-kit.ts`）有 `browser`、`base`、`as(email)`（登入後的 Page）、`look(page, name)`（320、375、1366 寬各量版面並截圖）、`answer(用途, 回覆)`（改寫 `IV_FAKE_AI`，回覆是 `undefined` 就拿掉）、`db`（資料庫擁有者的查詢，只用來準備與核對資料）。每個檔案自己準備資料，不依賴別的檔案；開始前會關掉所有視窗、清空 `answer`。任何分頁的瀏覽器錯誤都算沒通過。只給測試用的頁面取名 `page.dev.tsx`、`route.dev.ts`，正式版不會有。
+- 應徵者的連結是 `/c/<token>`，不用登入；頁面不能被搜尋引擎收錄，也不能把 token 送到別的網站（`Referrer-Policy: no-referrer`），也不快取；`next.config.mjs` 已經替 `/c/` 底下全部設好。
 
 ## 桌面 App 用的 HTTP
 桌面 App 用系統瀏覽器登入後，拿到只屬於這台裝置的憑證，權限等同本人。
@@ -102,5 +103,5 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 錯誤格式 `{"error": {"code", "message"}}`；沒有權限和不存在都回 404。
 
 ## 範圍
-`db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/redact.ts`、`core/contract.ts`、`scripts/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
+`db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`scripts/`、`components/`、`next.config.mjs`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
 `ivw:jobs`→`app/jobs/`、`core/standards.ts`；`ivw:candidates`→`app/candidates/`、`app/c/`、`core/candidates.ts`；`ivw:live`→`app/api/desk/`、`app/interviews/`、`core/live.ts`；`ivw:desktop`→`desktop/`；`ivw:score`→`app/scores/`、`core/scores.ts`；`ivw:decide`→`app/compare/`、`core/decisions.ts`；`ivw:quota`→`core/quota.ts`；`ivw:pay`→`app/pay/`、`core/pay.ts`；`ivw:signup`→`app/signup/`、`core/signup.ts`；`ivw:ops`→`app/ops/`、`core/ops.ts`。各自的測試是 `tests/<名稱>*.test.ts` 與 `tests/pages/<名稱>*.ts`，伺服器動作放在各自資料夾的 `actions.ts`。

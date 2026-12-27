@@ -2,6 +2,7 @@
 //
 // 取消之後，請求會在背景跑完才知道費用。無伺服器平台可能在回應送出後就把背景工作停掉，那一筆就記不到；
 // 部署到那種平台時，要用平台的「回應後繼續執行」（例如 Next 的 after）撐到跑完。
+import { subscribe } from "node:diagnostics_channel";
 import Anthropic from "@anthropic-ai/sdk";
 import { jsonSchemaOutputFormat } from "@anthropic-ai/sdk/helpers/json-schema";
 import { aiWith, type Ai, type Send } from "./ai.ts";
@@ -24,17 +25,26 @@ const cost = (u: Usage, us: boolean) =>
 /** 一個 token 至少是一個位元組，所以位元組數不會低估。 */
 const atMost = (text: string) => Buffer.byteLength(text);
 
-/** 連都沒連上，請求一定沒送到。 */
-const UNSENT = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"];
+/**
+ * 還沒連上就失敗的錯誤（找不到主機、拒絕連線、網路不通、TLS 交握或憑證失敗）：請求一定沒送出。
+ * 由 Node 的 fetch 自己回報是哪個階段，不猜錯誤代碼：同一個代碼在送出之後也可能出現，那時要照高估記。
+ */
+const unconnected = new WeakSet<object>();
+subscribe("undici:client:connectError", (m) => void unconnected.add((m as { error: object }).error));
 function unsent(e: unknown) {
-  for (let x = e as { code?: string; cause?: unknown } | undefined, i = 0; x && i < 5; x = x.cause as typeof x, i += 1) if (UNSENT.includes(x.code ?? "")) return true;
+  for (let x = e, i = 0; x instanceof Error && i < 5; x = x.cause, i += 1) if (unconnected.has(x)) return true;
   return false;
 }
 
 export function claudeAi({ key = process.env.ANTHROPIC_API_KEY?.trim(), baseURL = "https://api.anthropic.com", timeout = TIMEOUT, db }: { key?: string; baseURL?: string; timeout?: number; db?: Db } = {}): Ai {
   if (!key) throw new Error("ANTHROPIC_API_KEY is missing");
-  // 金鑰與網址都明寫，才不會用到電腦上別的 ANTHROPIC_ 設定；紀錄關掉，因為 SDK 會印出內容
-  const client = new Anthropic({ apiKey: key, baseURL, maxRetries: 0, timeout, logLevel: "off" });
+  // SDK 會把 ANTHROPIC_CUSTOM_HEADERS 併進標頭，蓋得掉金鑰，也會把別的閘道的憑證送出去：標頭全部換成這幾個
+  const headers = { "content-type": "application/json", accept: "text/event-stream", "anthropic-version": "2023-06-01", authorization: `Bearer ${key}` };
+  // 其他設定都明寫，才不會用到電腦上別的 ANTHROPIC_ 變數；紀錄與追蹤關掉，因為會帶出內容
+  const client = new Anthropic({
+    apiKey: key, baseURL, maxRetries: 0, timeout, logLevel: "off", openTelemetry: false, webhookKey: null,
+    fetch: (url, init) => globalThis.fetch(url, { ...init, headers })
+  });
 
   const send: Send = async ({ system, material, json }, spend) => {
     const messages = [{
@@ -47,10 +57,9 @@ export function claudeAi({ key = process.env.ANTHROPIC_API_KEY?.trim(), baseURL 
     }];
     let usage: Usage | undefined, us = false, stop: string | null = null;
     let sent = false, thought = false, text = "";
-    let why = "回覆格式（json）不能用，沒有送出";
+    let why = "連線中斷或逾時";
     try {
       const format = jsonSchemaOutputFormat(json as { type: "object" });
-      why = "連線中斷或逾時";
       sent = true;
       // call.signal 故意不用：斷線就拿不到費用。用串流，逾時或斷線時至少知道輸入花了多少
       const stream = await client.messages.create(

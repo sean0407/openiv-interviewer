@@ -1,5 +1,6 @@
 // 所有 AI 呼叫都走這裡：同意、遮蔽、用量上限、格式檢查、重試與記帳。各家模型只要提供「送出那一段」（Send）。
 import { readFile } from "node:fs/promises";
+import { jsonSchemaOutputFormat } from "@anthropic-ai/sdk/helpers/json-schema";
 import { claudeAi } from "./claude.ts";
 import { as, type Db, type Who } from "./db.ts";
 import { UserError } from "./errors.ts";
@@ -10,7 +11,7 @@ export type Purpose = "standard" | "resume" | "follow_up" | "score";
 /** 不可信的內容（履歷、逐字稿）；一律和指示分開放。 */
 export type Material = { label: string; text: string };
 /**
- * parse 是最後的把關。json 是同一個樣子的 JSON Schema（最外層是 object），真的模型靠它照格式回；裡面不能放應徵者內容。
+ * parse 是最後的把關。json 是同一個樣子的 JSON Schema（最外層是 object），真的模型靠它照格式回；每一層欄位都要寫 type；裡面不能放應徵者內容。
  * 型別上可省略，但 ask 沒拿到就丟程式錯誤，替身也一樣，才不會測試都過、上線才失敗。
  */
 export type Schema<T> = { parse(value: unknown): T; json?: Record<string, unknown> };
@@ -58,6 +59,12 @@ export function aiWith(send: Send, on?: Db): Ai {
     async ask({ who, purpose, system, material, schema, person, consent, signal }) {
       const json = schema.json;
       if (json?.type !== "object") throw new TypeError("ask() needs schema.json: a JSON Schema whose type is object");
+      try {
+        // 和真的送出前同一個轉換；每一層欄位都要寫 type，少了就送不出去
+        jsonSchemaOutputFormat(json as { type: "object" });
+      } catch (e) {
+        throw new TypeError(`schema.json cannot be sent: ${(e as Error).message}`);
+      }
       const personal = purpose !== "standard";
       if (personal) {
         // 沒有姓名就遮不掉姓名，也不能送

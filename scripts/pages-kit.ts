@@ -34,6 +34,16 @@ const freePort = () => new Promise<number>((resolve, reject) => {
   });
 });
 
+/** 之後在這個瀏覽器開的每個視窗、每個分頁，錯誤都記進 problems；不管是不是用 as() 開的。 */
+export function watch(browser: Browser, problems: string[]) {
+  const add = (page: Page | null, what: string) => problems.push(`${page ? new URL(page.url()).pathname : "?"}: ${what.slice(0, 300)}`);
+  browser.on("context", (ctx) => {
+    ctx.on("weberror", (e) => add(e.page(), String((e.error() as Error)?.message ?? e.error())));
+    // 404 是測試故意打開的
+    ctx.on("console", (m) => { if (m.type() === "error" && !/404/.test(m.text())) add(m.page(), m.text()); });
+  });
+}
+
 /** problems 是看到的版面問題與瀏覽器錯誤，全部跑完要是空的。 */
 export async function openPages() {
   const port = await freePort(), base = `http://127.0.0.1:${port}`;
@@ -41,6 +51,7 @@ export async function openPages() {
   const browser = await chromium.launch({ channel: "chrome" });
   const dir = mkdtempSync(join(tmpdir(), "iv-pages-")), script = join(dir, "ai.json"), socket = join(dir, "db.sock");
   const problems: string[] = [];
+  watch(browser, problems);
   let shots = 0;
   let server: ReturnType<typeof spawn> | undefined;
 
@@ -57,8 +68,6 @@ export async function openPages() {
   async function as(email: string) {
     const ctx = await browser.newContext({ viewport: { width: 1366, height: 800 } });
     const page = await ctx.newPage();
-    page.on("pageerror", (e) => problems.push(`${email}: ${e.message}`));
-    page.on("console", (m) => m.type() === "error" && !/404/.test(m.text()) && problems.push(`${email}: ${m.text().slice(0, 300)}`));
     await page.goto(`${base}/login`);
     const listed = page.locator(`button[value="${email}"]`);
     if (await listed.count()) await listed.click();
@@ -107,13 +116,21 @@ export async function openPages() {
     }
   }
 
+  const write = (all: object) => {
+    // 先寫好再換上去，網站不會讀到寫一半的檔案
+    writeFileSync(`${script}.new`, JSON.stringify(all));
+    renameSync(`${script}.new`, script);
+  };
   const answer: Pages["answer"] = (purpose, reply) => {
     const all = JSON.parse(readFileSync(script, "utf8"));
     if (reply === undefined) delete all[purpose];
     else all[purpose] = reply;
-    // 先寫好再換上去，網站不會讀到寫一半的檔案
-    writeFileSync(`${script}.new`, JSON.stringify(all));
-    renameSync(`${script}.new`, script);
+    write(all);
+  };
+  /** 每個測試檔開始前：關掉上一個檔案的視窗，清空 AI 替身。 */
+  const fresh = async () => {
+    await Promise.all(browser.contexts().map((c) => c.close()));
+    write({});
   };
 
   const db: Query = (sql, params) => new Promise<Row[]>((resolve, reject) => {
@@ -133,7 +150,7 @@ export async function openPages() {
   });
 
   try {
-    writeFileSync(script, "{}");
+    write({});
     // 清空金鑰（.env.local 也蓋不過空字串），頁面測試絕不能打到真的 AI；測試檔自己呼叫 ai() 時也一樣
     Object.assign(process.env, { ANTHROPIC_API_KEY: "", IV_FAKE_AI: script });
     const env = { ...process.env, IV_DATA: join(dir, "db"), DATABASE_URL: "", DEV_LOGIN: "1" };
@@ -156,5 +173,5 @@ export async function openPages() {
     throw e;
   }
   const pages: Pages = { browser, base, as, look, answer, db };
-  return { pages, problems, shots: () => shots, close };
+  return { pages, problems, shots: () => shots, fresh, close };
 }

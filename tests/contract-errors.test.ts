@@ -26,3 +26,11 @@ test("每一個代碼在 core/errors.ts 都有中文句子", () => {
   assert.equal(MESSAGES.already_started, "面試已經開始，不能再改進行方式，也不能再加入負責人。");
   assert.match(MESSAGES.not_started ?? "", /還沒開始.*評分/);
 });
+
+test("畫面檢查用的代碼也有句子，上限寫得出來", () => {
+  const want: Record<string, RegExp> = {
+    resume_too_long: /40,000/, no_resume: /履歷/, bad_notice: /告知/, bad_email: /Email/, empty_request: /要求/, empty_result: /結果/, follow_up_too_long: /20,000/,
+    no_notice: /還沒有.*告知.*公司管理員.*發布/, bad_name: /120/, ai_limit: /本月.*上限.*手動/, ai_failed: /手動/, ai_no_consent: /同意/
+  };
+  for (const [code, says] of Object.entries(want)) assert.match(messageOf(code)!, says, code);
+});

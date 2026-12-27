@@ -83,6 +83,15 @@ function aiContract(name: string, make: Make) {
       assert.deepEqual([s.seen.length, await spent(c.tenant)], [0, 0]);
     });
 
+    test("json 裡有欄位沒寫 type：真的模型送不出去，所以也是程式錯誤，不送出", async () => {
+      const c = await company();
+      const s = calls(() => ({ score: 1 }));
+      const ai = make(s.script, { db: app, cost: 1 });
+      for (const properties of [{ score: {} }, { score: { type: "number" }, list: { type: "array", items: {} } }, { deep: { type: "object", properties: { x: { description: "x" } } } }])
+        await assert.rejects(ask(ai, c.who, { schema: { parse: schema.parse, json: { type: "object", properties } } }), (e) => e instanceof TypeError && /schema\.json/.test(e.message));
+      assert.deepEqual([s.seen.length, await spent(c.tenant)], [0, 0]);
+    });
+
     test("格式不對重試一次：第二次合格就回傳，兩次都算錢", async () => {
       const c = await company();
       let i = 0;

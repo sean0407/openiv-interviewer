@@ -3,9 +3,10 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
+import type { Page } from "playwright";
 import { openPages, type Pages } from "./pages-kit.ts";
 
-const { pages, problems, shots, close } = await openPages();
+const { pages, problems, shots, fresh, close } = await openPages();
 const { browser, base, as, look } = pages;
 const folder = join(import.meta.dirname, "../tests/pages");
 const files = readdirSync(folder).filter((f) => f.endsWith(".ts")).sort();
@@ -19,7 +20,10 @@ try {
   await visitor.goto(`${base}/login?error=not_allowed`);
   await look(visitor, "login");
 
+  // 主選單：每種身分看得到的項目，窄畫面也放得下（look 會量）
+  const menu = (page: Page) => page.getByRole("navigation", { name: "主選單" }).getByRole("link").allTextContents();
   const lead = await as("lead@a.test");
+  assert.deepEqual(await menu(lead), ["職缺", "應徵者", "告知頁"]);
   await look(lead, "jobs");
   await look(lead, "jobs", true);
   assert.equal(await lead.getByText("乙公司的機密職缺").count(), 0);
@@ -51,6 +55,8 @@ try {
   assert.equal((await lead.goto(`${base}/members`))!.status(), 404);
 
   const iv = await as("iv@a.test");
+  assert.deepEqual(await menu(iv), ["職缺", "應徵者"]);
+  await look(iv, "menu-interviewer");
   assert.equal(await iv.getByRole("link", { name: "開新職缺" }).count(), 0);
   assert.equal((await iv.goto(made))!.status(), 404, "not on this job");
   await iv.goto(base);
@@ -59,6 +65,7 @@ try {
   assert.equal(await iv.locator("main form").count(), 0, "an interviewer has nothing to change");
 
   const admin = await as("admin@a.test");
+  assert.deepEqual(await menu(admin), ["職缺", "成員", "告知頁"]);
   await admin.goto(`${base}/members`);
   await look(admin, "members");
   await look(admin, "members", true);
@@ -105,6 +112,9 @@ try {
   assert.equal(await tab.getByText("only-a@a.test").count(), 0);
 
   const other = await as("admin@b.test");
+  assert.deepEqual(await menu(other), ["職缺", "應徵者", "成員", "告知頁"]);
+  await look(other, "menu-all");
+  assert.deepEqual(await other.getByRole("navigation").getByRole("link").evaluateAll((all) => all.map((a) => a.getAttribute("href"))), ["/", "/candidates", "/members", "/candidates/notice"]);
   assert.equal((await other.goto(made))!.status(), 404, "another company's job");
   await look(other, "missing");
 
@@ -131,6 +141,7 @@ try {
 
   for (const file of files) {
     const { default: run } = (await import(pathToFileURL(join(folder, file)).href)) as { default: (t: Pages) => Promise<void> };
+    await fresh();
     const before = problems.length;
     await run(pages);
     for (let i = before; i < problems.length; i += 1) problems[i] = `tests/pages/${file} ${problems[i]}`;

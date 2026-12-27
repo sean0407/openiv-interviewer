@@ -1,8 +1,8 @@
 "use client";
 import { createContext, useContext, useState, useTransition, type FormEvent, type ReactNode } from "react";
-import type { Result } from "../app/actions.ts";
+import type { Result } from "../core/act.ts";
 
-const Tenant = createContext("");
+export const Tenant = createContext("");
 export const TenantProvider = ({ id, children }: { id: string; children: ReactNode }) => <Tenant value={id}>{children}</Tenant>;
 
 /** 每次送出都帶上這個畫面是替哪家公司開的。送出後保留使用者打的字（React 內建的表單動作會清掉），並顯示結果。 */
