@@ -255,6 +255,46 @@ describe("不扣，而且佔用的那一場放回來", () => {
     await books(c, 0, 0, [id]);
   });
 
+  test("整句只有看不見的字元：視同空白，不存、不扣；只有標點的照存照扣", T, async () => {
+    const c = await company(1), { id } = await c.planned();
+    const unseen = ["\u200b", "\u2060", "\u200e", "\u0085", "\u0001", "\ufeff", "\u00ad", "\u200b \u2060\u3000\u200e\n\u0085\0\u0001"].map((t) => line(t));
+    await run(c.iv, start(id));
+    for (const l of unseen) assert.deepEqual(await run(c.iv, say(c.iv, id, [l])), [l.client_id]);
+    assert.deepEqual(await run(c.iv, say(c.iv, id, unseen)), idsOf(unseen));
+    assert.deepEqual(await c.lines(id), []);
+    await books(c, 1, 1, []);
+    const mark = line("……？"), family = line("\u200b👨\u200d👩\u200d👧"); // 看得見的句子裡，看不見的字元不能拿掉
+    assert.deepEqual(await run(c.iv, say(c.iv, id, [unseen[0]!, mark])), [unseen[0]!.client_id, mark.client_id]);
+    await books(c, 0, 0, [id]);
+    await run(c.iv, say(c.iv, id, [family]));
+    assert.deepEqual(await c.lines(id), [mark, family].map(({ client_id, text }) => ({ client_id, text })));
+  });
+
+  test("同一個編號大小寫不同：只存一句，回傳先送來的寫法", T, async () => {
+    const c = await company(2);
+    for (const upperFirst of [false, true]) {
+      const { id } = await c.planned(), low = `abcdef${randomUUID().slice(6)}`, up = low.toUpperCase();
+      const [first, second] = upperFirst ? [up, low] : [low, up];
+      await run(c.iv, start(id));
+      assert.deepEqual(await run(c.iv, say(c.iv, id, [line("先", { client_id: first }), line("後", { client_id: second })])), [first]);
+      assert.deepEqual(await run(c.iv, say(c.iv, id, [line("再送", { client_id: second })])), [second]);
+      assert.deepEqual(await c.lines(id), [{ client_id: low, text: "先" }]);
+    }
+    assert.equal(await c.sum(), 0);
+  });
+
+  test("不成對的 surrogate 存成 \ufffd，不會讓整批失敗", T, async () => {
+    const c = await company(1), { id } = await c.planned();
+    await run(c.iv, start(id));
+    const alone = line("\ud800");
+    assert.deepEqual(await run(c.iv, say(c.iv, id, [alone])), [alone.client_id]);
+    await books(c, 0, 0, [id]); // 換成 \ufffd 之後看得見，不算空白
+    const batch = [line("好的"), line("前\ud800後"), line("\udc00尾"), line("𠮷")];
+    assert.deepEqual(await run(c.iv, say(c.iv, id, batch)), idsOf(batch));
+    const stored = new Map((await c.lines(id)).map((l) => [l.client_id, l.text]));
+    assert.deepEqual([alone, ...batch].map((l) => stored.get(l.client_id)), ["\ufffd", "好的", "前\ufffd後", "\ufffd尾", "𠮷"]);
+  });
+
   test("交易中途失敗：做到一半的開場、句子、結束都不算", T, async () => {
     const c = await company(1), { id } = await c.planned();
     const fails = async (...steps: Step[]) => {
@@ -347,6 +387,20 @@ describe("拒絕，而且不扣", () => {
     await books(away, 3, 0, []);
   });
 
+  test("沒有要存的句子（[] 或整批空白）也要有權限：不能只回成功", T, async () => {
+    const c = await company(1), away = await company(1), { id } = await c.planned(), batches = [[], [line("")], [line(" \n"), line("\u3000")]];
+    await run(c.iv, start(id));
+    for (const batch of batches) {
+      assert.deepEqual(await run(c.iv, say(c.iv, id, batch)), idsOf(batch));
+      await refused(run(c.iv, say(c.iv, randomUUID(), batch)), "forbidden");
+      for (const who of [c.lead, c.admin, c.onJob, away.iv, away.lead, away.admin]) for (const as of [who, { ...who, tenant: c.tenant }])
+        await refused(run(who, say(as, id, batch)), "forbidden");
+    }
+    await c.suspend();
+    for (const batch of batches) await refused(run(c.iv, say(c.iv, id, batch)), "forbidden");
+    assert.deepEqual([await c.lines(id), await c.used()], [[], []]);
+  });
+
   test("面試中被取消指派：不能再寫、不能結束", T, async () => {
     const c = await company(1), { id, candidate } = await c.planned();
     await run(c.iv, start(id));
@@ -431,4 +485,17 @@ test("開場失敗的說明：只有場次用完與沒同意能改用手動；�
   assert.deepEqual(notStarted(db("deadlock detected", "40P01")), { code: "40P01", message: MESSAGES["40P01"], manual: false });
   for (const e of [db("connection to 某公司 lost", "08006"), new Error("no_interviews_left?"), undefined, "字"])
     assert.deepEqual(notStarted(e), { code: "unavailable", message: MESSAGES.unavailable, manual: false });
+});
+
+test("超大的字串：不送到資料庫就拒絕，也不會越長越慢", async () => {
+  const who = { me: randomUUID(), tenant: randomUUID() };
+  let asked = 0;
+  // 量這個程式用掉的 CPU 時間，機器忙不影響；上限是正常的十倍以上，只抓得到平方級的寫法。先試短的，壞掉時不會卡很久
+  for (const size of [50_000, 500_000, 5_000_000]) for (const word of ["字", "𠮷", "\ud800"]) {
+    const l = line(word.repeat(size)), from = process.cpuUsage();
+    await refused(saveLines(async () => { asked++; return []; }, who, randomUUID(), [l]), "refused");
+    const { user, system } = process.cpuUsage(from);
+    assert.ok(user + system < 3_000_000, `${size} 字用了 ${(user + system) / 1e6} 秒`);
+  }
+  assert.equal(asked, 0);
 });
