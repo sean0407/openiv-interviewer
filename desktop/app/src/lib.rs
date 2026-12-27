@@ -2,7 +2,8 @@
 mod commands;
 mod system;
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use interview_audio::Device;
@@ -37,7 +38,9 @@ pub fn remembered(vault: &dyn Vault) -> Option<(String, Who)> {
     let kept: Value = serde_json::from_str(&vault.get()?).ok()?;
     Some((kept["token"].as_str()?.into(), serde_json::from_value(kept.clone()).ok()?))
 }
-pub struct Parts { pub desk: Desk, pub http: Http, pub vault: Box<dyn Vault> }
+/// 跳出系統的確認視窗，等使用者按；只有按了「捨棄」才是 true
+pub type Confirm = Box<dyn Fn(&str) -> bool + Send + Sync>;
+pub struct Parts { pub desk: Desk, pub http: Http, pub vault: Box<dyn Vault>, pub confirm: Confirm }
 
 struct Shell {
     home: Url,
@@ -46,10 +49,15 @@ struct Shell {
     vault: Mutex<Box<dyn Vault>>,
     /// 正在等瀏覽器回來的那一次登入
     login: Mutex<Option<(Login, Instant)>>,
+    /// 按過幾次登出。登入從開始到進網站，中間變了就不算；改的時候拿著 login
+    outs: AtomicU64,
     /// 去登入之前在網站的哪一頁
     back: Mutex<Option<Url>>,
-    /// 上次把網站的 cookie 放進視窗。放 cookie、換憑證、清 cookie 都拿著它；要一起拿時先拿它再拿 desk
+    /// 上次把網站的 cookie 放進視窗。放 cookie、換頁、換憑證、清 cookie 都拿著它；要一起拿時照 login、它、desk 的順序
     entered: Mutex<Option<Instant>>,
+    confirm: Confirm,
+    /// 確認視窗開著
+    confirming: AtomicBool,
 }
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 fn window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> { app.get_webview_window("main") }
@@ -107,14 +115,14 @@ fn sign_in<R: Runtime>(app: &AppHandle<R>) {
     *lock(&shell.login) = Some((login, Instant::now()));
     system::browser(&url);
 }
-/// 用這台電腦的憑證進網站，回到原來那一頁
-fn enter<R: Runtime>(app: &AppHandle<R>) -> Result<(), Refused> {
+/// 用這台電腦的憑證進網站，回到原來那一頁。outs 是開始時按過幾次登出
+fn enter<R: Runtime>(app: &AppHandle<R>, outs: u64) -> Result<(), Refused> {
     let shell = app.state::<Shell>();
     let token = shell.http.mine()?;
     let set = shell.http.web_session_of(&token)?;
-    // 等的時候換了人或登出了：這個 cookie 是前一個人的，不能放
+    // 等的時候換了人或按了登出：這個 cookie 不能放，也不能換頁
     let mut entered = lock(&shell.entered);
-    if !shell.http.has(&token) { return Ok(()); }
+    if !shell.http.has(&token) || shell.outs.load(SeqCst) != outs { return Ok(()); }
     let (Ok(mut cookie), Some(w)) = (Cookie::parse(set), window(app)) else { return Err(Refused::Offline) };
     cookie.set_domain(shell.home.host_str().unwrap_or("").to_string());
     // 沒有期限的 cookie 只在記憶體，關掉 App 就沒了
@@ -122,15 +130,16 @@ fn enter<R: Runtime>(app: &AppHandle<R>) -> Result<(), Refused> {
     cookie.set_max_age(None);
     w.set_cookie(cookie).map_err(|_| Refused::Offline)?;
     *entered = Some(Instant::now());
-    drop(entered);
     let back = lock(&shell.back).take();
     let to = site_page(&w, &shell).or(back).or(shell.home.join("interviews").ok()).ok_or(Refused::Offline)?;
     w.navigate(to).map_err(|_| Refused::Offline)
 }
 /// 網站要人登入：先用憑證再進一次；剛進過還這樣，就請人用瀏覽器登入
 fn expired<R: Runtime>(app: &AppHandle<R>) {
-    let just = lock(&app.state::<Shell>().entered).is_some_and(|t| t.elapsed() < Duration::from_secs(60));
-    if just || enter(app) == Err(Refused::SignedOut) { sign_in(app); }
+    let shell = app.state::<Shell>();
+    let outs = shell.outs.load(SeqCst);
+    let just = lock(&shell.entered).is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+    if just || enter(app, outs) == Err(Refused::SignedOut) && shell.outs.load(SeqCst) == outs { sign_in(app); }
 }
 /// 瀏覽器用連結回來了
 fn came_back<R: Runtime>(app: &AppHandle<R>, link: &Url) {
@@ -138,16 +147,25 @@ fn came_back<R: Runtime>(app: &AppHandle<R>, link: &Url) {
     let mut waiting = lock(&shell.login);
     let Some(code) = waiting.as_ref().filter(|l| l.1.elapsed() < WAIT).and_then(|l| l.0.code(link.as_str())) else { return };
     let Some((login, _)) = waiting.take() else { return };
+    let outs = shell.outs.load(SeqCst);
     drop(waiting);
     let done = shell.http.token(&code, login.verifier()).and_then(|t| {
-        now_is(&shell, t);
-        enter(app)
+        let token = t.token.clone();
+        if now_is(&shell, t, outs) { return enter(app, outs); }
+        // 等的時候按了登出：這一張沒有用過，請伺服器作廢
+        shell.http.revoke_of(&token)
     });
+    let _window = lock(&shell.entered);
+    if shell.outs.load(SeqCst) != outs { return; }
     let _ = w.set_focus();
     if done.is_err() { local_page(&w, "failed"); }
 }
-/// 換憑證與換人。兩件事在 desk 這把鎖裡一起做：要送什麼、用哪張憑證，都是拿著這把鎖決定的，所以不會用新的憑證送前一個人的字
-fn now_is(shell: &Shell, t: Token) {
+/// 換憑證與換人。兩件事在 desk 這把鎖裡一起做：要送什麼、用哪張憑證，都是拿著這把鎖決定的，所以不會用新的憑證送前一個人的字。
+/// 中間按過登出就什麼都不動，回 false
+fn now_is(shell: &Shell, t: Token, outs: u64) -> bool {
+    // 登出要先拿到這把鎖才算按下，所以不會換到一半
+    let _login = lock(&shell.login);
+    if shell.outs.load(SeqCst) != outs { return false; }
     // 鑰匙圈寫不進去也能用，只是下次打開要再登入；舊的那張不能留著，那可能是另一個人
     let mut vault = lock(&shell.vault);
     if vault.set(&json!({ "token": t.token, "me": t.who.me, "tenant": t.who.tenant }).to_string()).is_err() { vault.clear(); }
@@ -156,6 +174,7 @@ fn now_is(shell: &Shell, t: Token) {
     let mut desk = lock(&shell.desk);
     shell.http.set_token(Some(t.token));
     desk.signed_in(t.who);
+    true
 }
 /// 收音中取消登入：回到原來那一頁接著看
 fn still_listening<R: Runtime>(w: &WebviewWindow<R>, shell: &Shell) -> bool {
@@ -165,10 +184,18 @@ fn still_listening<R: Runtime>(w: &WebviewWindow<R>, shell: &Shell) -> bool {
 /// 停止收音、送完、作廢憑證，再清掉這台電腦上的。還有句子沒送出就先問，anyway 是問過了
 fn sign_out<R: Runtime>(app: &AppHandle<R>, anyway: bool) {
     let (shell, Some(w)) = (app.state::<Shell>(), window(app)) else { return };
-    if let Some(here) = site_page(&w, &shell) { *lock(&shell.back) = Some(here); }
-    *lock(&shell.login) = None;
-    local_page(&w, "leaving");
+    // 正在進行的登入從這裡開始不算，不管最後有沒有真的登出
+    {
+        let mut login = lock(&shell.login);
+        shell.outs.fetch_add(1, SeqCst);
+        *login = None;
+    }
     lock(&shell.desk).stop();
+    {
+        let _window = lock(&shell.entered);
+        if let Some(here) = site_page(&w, &shell) { *lock(&shell.back) = Some(here); }
+        local_page(&w, "leaving");
+    }
     let busy = || { let d = lock(&shell.desk); d.listening() || !anyway && d.unsent() + d.ending() > 0 && d.state().sending == Sending::Ok };
     until(LAST, || !busy());
     let (on, mine, more) = {
@@ -247,17 +274,36 @@ fn live_fix(shell: Shared, client_id: String, speaker: Speaker) { lock(&shell.de
 fn live_lang(shell: Shared, lang: String) -> Result<(), String> { lock(&shell.desk).set_lang(language(&lang)?); Ok(()) }
 #[tauri::command(async)]
 fn desk_sign_in<R: Runtime>(app: AppHandle<R>) { sign_in(&app) }
-#[tauri::command]
-fn desk_discard(shell: Shared) { lock(&shell.desk).discard() }
+/// 刪掉別人留下的。網頁說的不算，由 App 自己問；問的時候不拿著 desk，收音照常
+#[tauri::command(async)]
+fn desk_discard(shell: Shared) {
+    if shell.confirming.swap(true, SeqCst) { return; }
+    // 不管怎麼離開都要放開，不然以後就問不了
+    struct Done<'a>(&'a AtomicBool);
+    impl Drop for Done<'_> { fn drop(&mut self) { self.0.store(false, SeqCst) } }
+    let _done = Done(&shell.confirming);
+    let seen = lock(&shell.desk).others();
+    let (lines, ends) = (seen.lines(), seen.ends());
+    let mut left = vec![];
+    if lines > 0 { left.push(format!("{lines} 句")); }
+    if ends > 0 { left.push(format!("結束面試 {ends} 場")); }
+    if left.is_empty() { return; }
+    let more = if ends > 0 { format!("那 {ends} 場會一直顯示「進行中」，要再進那一場按「結束面試」。") } else { String::new() };
+    if !(shell.confirm)(&format!("另一個帳號或公司還沒送出的 {}會從這台電腦刪掉，救不回來。{more}", left.join("、"))) { return; }
+    // 答的是剛才問的那些：換了人、多了少了，或換成別的，就不刪，下次再問
+    let mut desk = lock(&shell.desk);
+    if desk.others() == seen { desk.discard(); }
+}
 #[tauri::command]
 fn desk_settings() { system::microphone_settings() }
 /// 進網站。正在等登入時就是取消那一次
 #[tauri::command(async)]
 fn desk_open<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     let shell = app.state::<Shell>();
+    let outs = shell.outs.load(SeqCst);
     let cancelled = lock(&shell.login).take().is_some();
     if cancelled && window(&app).is_some_and(|w| still_listening(&w, &shell)) { return Ok(()); }
-    enter(&app).map_err(|e| match e { Refused::SignedOut => "signed_out".into(), Refused::Offline => "offline".into(), Refused::Code(c) => c })
+    enter(&app, outs).map_err(|e| match e { Refused::SignedOut => "signed_out".into(), Refused::Offline => "offline".into(), Refused::Code(c) => c })
 }
 #[tauri::command(async)]
 fn desk_sign_out<R: Runtime>(app: AppHandle<R>, anyway: Option<bool>) { sign_out(&app, anyway == Some(true)) }
@@ -265,7 +311,7 @@ fn desk_sign_out<R: Runtime>(app: AppHandle<R>, anyway: Option<bool>) { sign_out
 // ───── 組起來
 
 pub fn make<R: Runtime>(builder: Builder<R>, home: &Url, parts: Parts) -> tauri::Result<App<R>> {
-    let shell = Shell { home: home.clone(), desk: Mutex::new(parts.desk), http: parts.http, vault: Mutex::new(parts.vault), login: Mutex::default(), back: Mutex::default(), entered: Mutex::default() };
+    let shell = Shell { home: home.clone(), desk: Mutex::new(parts.desk), http: parts.http, vault: Mutex::new(parts.vault), login: Mutex::default(), outs: AtomicU64::new(0), back: Mutex::default(), entered: Mutex::default(), confirm: parts.confirm, confirming: AtomicBool::new(false) };
     let app = builder.manage(shell).invoke_handler(tauri::generate_handler![
         live_state, live_check, live_ask, live_start, live_stop, live_end, live_speaking, live_fix, live_lang, desk_sign_in, desk_settings, desk_open, desk_sign_out, desk_discard
     ]).build(tauri::generate_context!())?;
@@ -339,7 +385,13 @@ pub fn run() {
             "stop" => lock(&app.state::<Shell>().desk).stop(),
             _ => {}
         });
-    make(builder, &home, Parts { desk, http, vault: Box::new(vault) }).expect("OpenSaid could not start").run(|app, e| match e {
+    // 視窗在 make 裡才開；還沒有視窗就問不了，當成取消
+    let opened = Arc::new(OnceLock::<AppHandle>::new());
+    let handle = opened.clone();
+    let confirm = Box::new(move |words: &str| handle.get().and_then(window).is_some_and(|w| system::confirm(&w, words)));
+    let app = make(builder, &home, Parts { desk, http, vault: Box::new(vault), confirm }).expect("OpenSaid could not start");
+    let _ = opened.set(app.handle().clone());
+    app.run(|app, e| match e {
         RunEvent::Opened { urls } => for url in urls { let app = app.clone(); std::thread::spawn(move || came_back(&app, &url)); },
         // 關掉 App 前把最後幾句收好
         RunEvent::Exit => {
@@ -390,14 +442,32 @@ mod changing {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let (app, _) = kit::busy(&format!("http://{}", l.local_addr().unwrap()), false);
         let (shell, handle) = (app.state::<Shell>(), app.handle().clone());
-        let entering = std::thread::spawn(move || enter(&handle));
+        let entering = std::thread::spawn(move || enter(&handle, 0));
         let mut s = l.accept().unwrap().0;
         let mut sent = [0; 4096];
         let n = s.read(&mut sent).unwrap();
         assert!(String::from_utf8_lossy(&sent[..n]).contains("Bearer old-token"));
-        now_is(&shell, Token { token: "new-token".into(), expires_at: String::new(), who: kit::them() });
+        assert!(now_is(&shell, Token { token: "new-token".into(), expires_at: String::new(), who: kit::them() }, 0));
         s.write_all(b"HTTP/1.1 200 OK\r\nSet-Cookie: iv_session=a.b; Path=/\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
         assert_eq!(entering.join().unwrap(), Ok(()));
         assert!(lock(&shell.entered).is_none(), "放了前一個人的 cookie");
+    }
+
+    #[test]
+    fn what_was_asked_of_one_person_is_not_the_answer_of_the_next() {
+        // 別人留下的一模一樣，只有登入的人換了
+        let (app, b) = kit::busy_with("http://127.0.0.1:9", true, Some(kit::OLD_FILE));
+        let shell = app.state::<Shell>();
+        lock(&shell.desk).stop();
+        assert!(until(Duration::from_secs(5), || { let d = lock(&shell.desk); d.unsent() == 0 && !d.listening() }));
+        *b.yes.lock().unwrap() = true;
+        let handle = app.handle().clone();
+        *b.meanwhile.lock().unwrap() = Some(Box::new(move || lock(&handle.state::<Shell>().desk).signed_in(kit::them())));
+        desk_discard(app.state());
+        let left = || { let s = lock(&shell.desk).state(); (s.others, s.others_ending) };
+        assert_eq!((b.asked.lock().unwrap().len(), left()), (1, (1, 1)));
+        // 再按一次是重新問，不是沿用上次的答案
+        desk_discard(app.state());
+        assert_eq!((b.asked.lock().unwrap().len(), left()), (2, (0, 0)));
     }
 }

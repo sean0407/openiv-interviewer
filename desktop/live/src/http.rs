@@ -49,8 +49,9 @@ impl Http {
     }
 
     /// 作廢這台電腦的憑證；早就無效了也算好。會等
-    pub fn revoke(&self) -> Result<(), Refused> {
-        match self.mine().and_then(|t| self.call("DELETE", "session", None, Some(t))) { Ok(_) | Err(Refused::SignedOut) => Ok(()), Err(e) => Err(e) }
+    pub fn revoke(&self) -> Result<(), Refused> { self.mine().map_or(Ok(()), |t| self.revoke_of(&t)) }
+    pub fn revoke_of(&self, token: &str) -> Result<(), Refused> {
+        match self.call("DELETE", "session", None, Some(token.into())) { Ok(_) | Err(Refused::SignedOut) => Ok(()), Err(e) => Err(e) }
     }
 
     pub fn mine(&self) -> Result<String, Refused> { lock(&self.token).clone().ok_or(Refused::SignedOut) }
@@ -60,8 +61,8 @@ impl Http {
         let at = |i: &str, rest: &str| if is_id(i) { Ok(format!("interviews/{i}{rest}")) } else { Err(Refused::Code("not_found".into())) };
         let read = |v: Option<Reply>| v.ok_or(Refused::Offline);
         match ask {
-            Ask::Look { interview } => {
-                let v = self.call("GET", &at(&interview, "")?, None, token)?.1;
+            Ask::Look { interview, listening } => {
+                let v = self.call("GET", &at(&interview, if listening { "?listening=1" } else { "" })?, None, token)?.1;
                 read(serde_json::from_value(v).ok().map(Reply::Look))
             }
             Ask::Start { interview } => {
