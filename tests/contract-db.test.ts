@@ -6,11 +6,11 @@
 //   standards   job_id, version, status('draft'|'final'，預設 draft)
 //   skills      standard_id, name, description, questions text[], levels text[]（5 個）, position
 //   candidates  job_id, name, email, status('active'|'closed'|'disabled'，預設 active)
-//   resumes     candidate_id, body, follow_ups text[]
-//   notices     version, body, backup_days, published_at（null＝草稿）
+//   resumes     candidate_id, body, follow_ups jsonb（[{ask, quote}]，預設 []）
+//   notices     version, body, backup_days, contact_email（必填）, published_at（null＝草稿）
 //   invites     candidate_id, notice_id, token_hash(sha256 的 hex), created_at, expires_at（預設 30 天後）, revoked_at
 //   consents    candidate_id, item('transcript'|'ai_score'|'keep'), granted, notice_id, at
-//   requests    candidate_id, kind('correct'|'review'), body, handled_by, result
+//   requests    candidate_id, kind('correct'|'review'|'delete'), body（只有 delete 可空）, handled_by, result
 //   interviews  candidate_id, standard_id, mode('room'|'call'|'manual'), status(預設 planned), started_at, ended_at
 //   assignments candidate_id, account_id
 //   lines       interview_id, client_id, speaker, text, start_ms, end_ms, edited_by
@@ -31,7 +31,8 @@
 // 網站身分的逐欄權限以 tests/isolation.test.ts 的清單為準。實作需要的內部表（例如曾任負責人的紀錄）可以多建，
 // 但網站身分對它完全沒有權限，其他要求（tenant_id、RLS、稽核）照舊。
 // 應徵者連結（不登入，只能呼叫這些函式；傳「原始 token」，資料庫自己做 sha256）：
-//   iv.invite_view(token) → candidate_name, candidate_email, notice_version, notice_body, backup_days（無效回 0 列）
+//   iv.invite_view(token) → candidate_name, candidate_email, notice_version, notice_body, backup_days,
+//     company_name, job_title, contact_email, expires_at（無效回 0 列）
 //   iv.invite_consent(token, item, granted)、iv.invite_consents(token) → item, granted（目前狀態）
 //   iv.invite_request(token, kind, body)、iv.invite_requests(token) → kind, body, result
 import assert from "node:assert/strict";
@@ -133,10 +134,10 @@ async function world(tag: string) {
   const person = async (job_id: string, label: string) =>
     (await add("candidates", { ...t, job_id, name: `${tag}應徵者${label}`, email: `${tag}-${label}@example.com` })).id as string;
   const c1 = await person(job, "一"), c4 = await person(job, "四"), c2 = await person(job2, "二");
-  await add("resumes", { ...t, candidate_id: c1, body: "五年門市經驗", follow_ups: ["帶人規模"] });
-  const notice = (await add("notices", { ...t, version: 1, body: "告知內容", backup_days: 7 })).id as string;
+  await add("resumes", { ...t, candidate_id: c1, body: "五年門市經驗", follow_ups: JSON.stringify([{ ask: "帶人規模", quote: null }]) });
+  const notice = (await add("notices", { ...t, version: 1, body: "告知內容", backup_days: 7, contact_email: `hr-${tag}@example.com` })).id as string;
   await sys("update iv.notices set published_at = now() where id = $1", [notice]);
-  const draftNotice = (await add("notices", { ...t, version: 2, body: "草稿", backup_days: 7 })).id as string;
+  const draftNotice = (await add("notices", { ...t, version: 2, body: "草稿", backup_days: 7, contact_email: `hr-${tag}@example.com` })).id as string;
   const token = `${tag}-token-c1-${randomUUID()}`;
   const invite = (await add("invites", { ...t, candidate_id: c1, notice_id: notice, token_hash: sha(token) })).id as string;
   for (const item of ["transcript", "ai_score"]) await add("consents", { ...t, candidate_id: c1, item, granted: true, notice_id: notice });
@@ -241,13 +242,14 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
     write: [
       { name: "新增", sql: () => ins("candidates", mine({ job_id: A.job, name: "新人", email: "new@example.com" })), allow: LEAD },
       { name: "改", sql: up("candidates", "name = '改名'", () => A.c1), allow: LEAD },
+      { name: "改應徵者的 Email", sql: up("candidates", "email = 'moved@example.com'", () => A.c1), allow: LEAD },
       { name: "刪", sql: del("candidates", () => A.c1), allow: LEAD }
     ]
   },
   resumes: {
     read: [{ sql: of("resumes", "candidate_id", () => A.c1), allow: SEE }],
     write: [
-      { name: "新增", sql: () => ins("resumes", mine({ candidate_id: A.c4, body: "履歷", follow_ups: [] })), allow: LEAD },
+      { name: "新增", sql: () => ins("resumes", mine({ candidate_id: A.c4, body: "履歷", follow_ups: "[]" })), allow: LEAD },
       { name: "改", sql: on1("resumes", "update iv.resumes set body = '改過' where candidate_id = $1", () => [A.c1]), allow: LEAD },
       { name: "刪", sql: on1("resumes", "delete from iv.resumes where candidate_id = $1", () => [A.c1]), allow: [] }
     ]
@@ -255,7 +257,9 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
   notices: {
     read: [{ sql: by("notices", () => A.notice), allow: ["admin", "lead", "lead2"] }],
     write: [
-      { name: "新增版本", sql: () => ins("notices", mine({ version: 3, body: "新版", backup_days: 7 })), allow: ["admin"] },
+      { name: "新增版本", sql: () => ins("notices", mine({ version: 3, body: "新版", backup_days: 7, contact_email: "hr@example.com" })), allow: ["admin"] },
+      { name: "改草稿的聯絡 Email", sql: up("notices", "contact_email = 'new-hr@example.com'", () => A.draftNotice), allow: ["admin"] },
+      { name: "改已發布的聯絡 Email", sql: up("notices", "contact_email = 'new-hr@example.com'", () => A.notice), allow: [] },
       { name: "發布", sql: up("notices", "published_at = now()", () => A.draftNotice), allow: ["admin"] },
       { name: "刪草稿", sql: del("notices", () => A.draftNotice), allow: [] }
     ]
@@ -598,7 +602,7 @@ async function shop(credits: number) {
   const skills: string[] = [];
   for (let i = 1; i <= 4; i++) skills.push((await add("skills", { ...t, ...skillRow(standard), position: i })).id);
   await sys("update iv.standards set status = 'final' where id = $1", [standard]);
-  const notice = (await add("notices", { ...t, version: 1, body: "告知", backup_days: 7 })).id as string;
+  const notice = (await add("notices", { ...t, version: 1, body: "告知", backup_days: 7, contact_email: "hr@shop.example.com" })).id as string;
   await sys("update iv.notices set published_at = now() where id = $1", [notice]);
   if (credits) await sys("insert into iv.quota_ledger (tenant_id, kind, amount) values ($1, 'trial', $2)", [tenant, credits]);
   const consent = (candidate_id: string, item: string, granted: boolean) => add("consents", { ...t, candidate_id, item, granted, notice_id: notice });
@@ -1237,7 +1241,9 @@ describe("iv.withdraw_for：招募負責人代為登記撤回", () => {
 test("同一位應徵者最多 20 筆未處理的要求（換連結也一樣），處理掉才能再提", async () => {
   const s = await shop(0);
   const x = await s.planned(), y = await s.planned();
-  const ask = (token: string) => open("select iv.invite_request($1, 'correct', '請更正')", [token]);
+  // 內容每次不同：相同的要求只算一筆
+  let sent = 0;
+  const ask = (token: string) => open("select iv.invite_request($1, 'correct', $2)", [token, `請更正 ${++sent}`]);
   const token = await linkFor(s, x.c);
   for (let i = 0; i < 20; i++) await ask(token);
   await assert.rejects(ask(token), { code: "P0001" });
@@ -1347,7 +1353,7 @@ describe("資料表：candidates、resumes、notices、invites", () => {
   test("狀態只有三種；履歷上限 40,000 字", async () => {
     for (const [s, ok] of [["closed", true], ["disabled", true], ["hired", false]] as const)
       assert.equal(await raw("candidates", "update iv.candidates set status = $2 where id = $1", [A.c1, s]), ok, s);
-    const resume = (n: number) => raw(...ins("resumes", { tenant_id: A.tenant, candidate_id: A.c4, body: "字".repeat(n), follow_ups: [] }));
+    const resume = (n: number) => raw(...ins("resumes", { tenant_id: A.tenant, candidate_id: A.c4, body: "字".repeat(n), follow_ups: "[]" }));
     assert.equal(await resume(40000), true);
     assert.equal(await resume(40001), false);
   });
@@ -1646,7 +1652,7 @@ describe("每一個帶 tenant_id 的外鍵都不能連到別家公司", () => {
     ["standards", "job_id", (w) => t(w, { job_id: w.job, version: 60 }), (w) => w.job],
     ["skills", "standard_id", (w) => t(w, { ...skillRow(w.draft.id), position: 7 }), (w) => w.draft.id],
     ["candidates", "job_id", (w) => t(w, { job_id: w.job, name: "n", email: "n@example.com" }), (w) => w.job],
-    ["resumes", "candidate_id", (w) => t(w, { candidate_id: w.c4, body: "x", follow_ups: [] }), (w) => w.c4],
+    ["resumes", "candidate_id", (w) => t(w, { candidate_id: w.c4, body: "x", follow_ups: "[]" }), (w) => w.c4],
     ["invites", "candidate_id", invite, (w) => w.c4],
     ["invites", "notice_id", invite, (w) => w.notice],
     ["consents", "candidate_id", consent, (w) => w.c1],
@@ -1679,12 +1685,232 @@ describe("每一個帶 tenant_id 的外鍵都不能連到別家公司", () => {
   });
 });
 
+/** 寫得進回 true；被任何限制擋下回 false。成功也會還原。 */
+const takes = (...stmt: Parameters<typeof raw>) => raw(...stmt).catch(() => false);
+/** 剛好被資料庫的規則擋下，不是打錯欄位之類的錯 */
+const ruled = (e: any) => ["P0001", "23514", "23502", "23505"].includes(e.code);
+
+describe("resumes.follow_ups：jsonb 的 [{ask, quote}]", () => {
+  const item = { ask: "帶過幾個人？", quote: "帶領門市團隊" };
+  const long = (n: number) => "字".repeat(n);
+  const GOOD: [string, unknown][] = [
+    ["空陣列", []], ["一筆", [item]], ["quote 是 null", [{ ask: "問", quote: null }]], ["剛好 500 字", [{ ask: long(500), quote: long(500) }]], ["剛好 30 筆", Array(30).fill(item)]
+  ];
+  const BAD: [string, unknown][] = [
+    ["物件", {}], ["單一筆沒包陣列", item], ["字串", "帶人規模"], ["數字", 1], ["JSON null", null], ["元素是字串", ["帶人規模"]], ["元素是 null", [null]], ["元素是陣列", [[]]],
+    ["31 筆", Array(31).fill(item)], ["空的 ask", [{ ask: "", quote: null }]], ["沒有 ask", [{ quote: null }]], ["ask 是 null", [{ ask: null, quote: null }]],
+    ["ask 是數字", [{ ask: 1, quote: null }]], ["ask 是陣列", [{ ask: ["問"], quote: null }]], ["ask 501 字", [{ ask: long(501), quote: null }]],
+    ["quote 501 字", [{ ask: "問", quote: long(501) }]], ["quote 是數字", [{ ask: "問", quote: 1 }]], ["quote 是布林", [{ ask: "問", quote: false }]],
+    ["quote 是物件", [{ ask: "問", quote: {} }]], ["quote 是陣列", [{ ask: "問", quote: [] }]],
+    ["ask 只有半形空白", [{ ask: "   ", quote: null }]], ["ask 只有換行與 tab", [{ ask: "\n\t\r\n", quote: null }]], ["ask 只有全形空白", [{ ask: "\u3000\u3000", quote: null }]],
+    ["沒有 quote 這個 key", [{ ask: "問" }]], ["第二筆沒有 quote", [item, { ask: "問" }]], ["多一個欄位", [{ ...item, note: "x" }]], ["第二筆不合格", [item, { ask: "", quote: null }]]
+  ];
+  const insert = (v: unknown) => ins("resumes", { tenant_id: A.tenant, candidate_id: A.c4, body: "x", follow_ups: JSON.stringify(v) });
+  const update = (v: unknown) => writes(A.who("lead"), "resumes", "update iv.resumes set follow_ups = $2 where candidate_id = $1", [A.c1, JSON.stringify(v)]).catch(() => false);
+
+  test("合格的形狀：新增與網站身分修改都寫得進", async () => {
+    for (const [name, v] of GOOD) {
+      assert.equal(await takes(...insert(v)), true, `新增：${name}`);
+      assert.equal(await update(v), true, `修改：${name}`);
+    }
+  });
+
+  test("不合格的形狀：新增與修改都寫不進", async () => {
+    // 對照：欄位真的收得下合格的，下面的被拒才算數
+    assert.equal(await takes(...insert([item])), true);
+    for (const [name, v] of BAD) {
+      assert.equal(await takes(...insert(v)), false, `新增：${name}`);
+      assert.equal(await update(v), false, `修改：${name}`);
+    }
+    assert.equal(await takes(...ins("resumes", { tenant_id: A.tenant, candidate_id: A.c4, body: "x", follow_ups: null })), false, "SQL null");
+  });
+
+  test("沒給就是空陣列", async () => {
+    const s = await shop(0);
+    const x = await s.planned();
+    await add("resumes", { tenant_id: s.tenant, candidate_id: x.c, body: "x" });
+    assert.equal((await sys("select follow_ups::text as f from iv.resumes where candidate_id = $1", [x.c]))[0]!.f, "[]");
+  });
+});
+
+describe("notices.contact_email：必填，發布後不可改", () => {
+  const notice = (extra: Record<string, unknown>) => ins("notices", { tenant_id: A.tenant, version: 50, body: "告知", backup_days: 7, ...extra });
+  const BLANK: [string, Record<string, unknown>][] = [["沒給", {}], ["null", { contact_email: null }], ["空字串", { contact_email: "" }], ["只有空白", { contact_email: " \u3000 " }], ["不是 Email", { contact_email: "請洽人資" }]];
+
+  test("沒填或不是 Email 不能建立，草稿也不能改成空的", async () => {
+    assert.equal(await takes(...notice({ contact_email: "hr@example.com" })), true, "對照");
+    for (const [name, extra] of BLANK) {
+      assert.equal(await takes(...notice(extra)), false, name);
+      if (name !== "沒給")
+        assert.equal(await takes("notices", "update iv.notices set contact_email = $2 where id = $1", [A.draftNotice, extra.contact_email]), false, `改草稿：${name}`);
+    }
+  });
+
+  test("發布後連資料庫擁有者都改不了；草稿改得了，改完能發布", async () => {
+    assert.equal(await takes("notices", "update iv.notices set contact_email = 'x@example.com' where id = $1", [A.notice]), false);
+    assert.equal(await takes("notices", "update iv.notices set contact_email = 'x@example.com', published_at = now() where id = $1", [A.draftNotice]), true);
+  });
+});
+
+/** 應徵者用連結提出要求，回傳那一筆的 id */
+const request = async (token: string, kind: string, body: string | null) => (await open("select iv.invite_request($1, $2, $3) as id", [token, kind, body]))[0]!.id as string;
+const rows = (c: string) => sys("select id, kind, body from iv.requests where candidate_id = $1 order by created_at, id", [c]);
+const handle = (s: Shop, id: string) => as(s.lead, (q) => q("update iv.requests set handled_by = $2, result = '已處理' where id = $1", [id, s.lead.me]), on);
+async function applicant(s?: Shop) {
+  s ??= await shop(2);
+  const x = await s.planned();
+  return { s, x, token: await linkFor(s, x.c) };
+}
+
+describe("iv.invite_request：刪除要求與重複的要求", () => {
+  test("種類只有 correct、review、delete，回傳那一筆的 id", async () => {
+    const { x, token } = await applicant();
+    const ids = [];
+    for (const kind of ["correct", "review", "delete"]) ids.push(await request(token, kind, "內容"));
+    assert.deepEqual((await rows(x.c)).map((r) => r.id).sort(), [...ids].sort());
+    for (const kind of ["correction", "complain", ""]) await assert.rejects(request(token, kind, "內容"), ruled, kind);
+    assert.equal((await rows(x.c)).length, 3);
+  });
+
+  test("delete 可以不寫內容；correct、review 一定要寫", async () => {
+    const s = await shop(0);
+    for (const body of ["", "  ", null]) {
+      const { x, token } = await applicant(s);
+      const id = await request(token, "delete", body);
+      assert.deepEqual((await rows(x.c)).map((r) => r.id), [id], JSON.stringify(body));
+    }
+    const { x, token } = await applicant(s);
+    for (const kind of ["correct", "review"]) for (const body of ["", "  ", "\n\t", null]) await assert.rejects(request(token, kind, body), ruled, `${kind} ${JSON.stringify(body)}`);
+    assert.equal((await rows(x.c)).length, 0);
+  });
+
+  test("種類與去掉前後空白的內容和未處理的某一筆相同：回同一筆，不多一筆（換連結也一樣）", async () => {
+    const { s, x, token } = await applicant();
+    const first = await request(token, "correct", "年資寫錯了");
+    const other = await linkFor(s, x.c);
+    for (const [t, body] of [[token, "年資寫錯了"], [token, "  年資寫錯了  "], [token, "\n\t年資寫錯了\r\n"], [token, "\u3000年資寫錯了\u3000"], [other, "年資寫錯了"]] as const)
+      assert.equal(await request(t, "correct", body), first, JSON.stringify(body));
+    assert.equal((await rows(x.c)).length, 1);
+    const more = [await request(token, "review", "年資寫錯了"), await request(token, "correct", "年資寫錯了。"), await request(token, "correct", "年資 寫錯了")];
+    assert.equal(new Set([first, ...more]).size, 4, "種類或內容不同就是新的一筆");
+    const another = await applicant(s);
+    assert.notEqual(await request(another.token, "correct", "年資寫錯了"), first, "別的應徵者的不算重複");
+  });
+
+  test("處理過之後可以再送，是新的一筆；之後重送回新的那一筆", async () => {
+    const { s, x, token } = await applicant();
+    const first = await request(token, "review", "請覆核");
+    await handle(s, first);
+    const second = await request(token, "review", "請覆核");
+    assert.notEqual(second, first);
+    assert.equal(await request(token, "review", "請覆核"), second);
+    assert.equal((await rows(x.c)).length, 2);
+  });
+
+  test("未處理的 delete 最多一筆；處理後可以再提", async () => {
+    const { s, x, token } = await applicant();
+    const first = await request(token, "delete", "");
+    assert.equal(await request(token, "delete", ""), first);
+    // 內容不同也回原本那一筆：不多一筆，也不改原本的內容
+    for (const body of ["請全部刪掉", null]) assert.equal(await request(token, "delete", body), first, JSON.stringify(body));
+    assert.deepEqual((await rows(x.c)).map((r) => [r.id, r.body ?? ""]), [[first, ""]]);
+    await handle(s, first);
+    assert.notEqual(await request(token, "delete", ""), first);
+    assert.equal((await rows(x.c)).length, 2);
+  });
+
+  test("滿 20 筆時重送既有的仍回同一筆；新的內容才被拒", async () => {
+    const { x, token } = await applicant();
+    const ids = [];
+    for (let i = 0; i < 20; i++) ids.push(await request(token, "correct", `第 ${i} 點`));
+    assert.equal(await request(token, "correct", "第 3 點"), ids[3]);
+    assert.equal(await request(token, "correct", " 第 19 點 "), ids[19]);
+    await assert.rejects(request(token, "correct", "第 20 點"), { code: "P0001", message: "too_many_requests" });
+    assert.equal((await rows(x.c)).length, 20);
+  });
+
+  test("滿 20 筆時仍提得出 delete，之後其他種類照樣被擋", async () => {
+    const { x, token } = await applicant();
+    const ids = [];
+    for (let i = 0; i < 20; i++) ids.push(await request(token, "correct", `第 ${i} 點`));
+    const del = await request(token, "delete", "請刪除我的資料");
+    assert.ok(!ids.includes(del));
+    assert.equal((await rows(x.c)).length, 21);
+    for (const kind of ["correct", "review"]) await assert.rejects(request(token, kind, "再一件"), { code: "P0001", message: "too_many_requests" }, kind);
+    assert.equal(await request(token, "correct", "第 3 點"), ids[3]);
+    assert.equal(await request(token, "delete", "換個說法"), del);
+    assert.equal((await rows(x.c)).length, 21);
+  });
+
+  test("提出刪除、負責人標示處理完，都不會自動刪任何東西", async () => {
+    const { s, x, token } = await applicant();
+    await s.start(x.id, "room");
+    await s.say(x.id);
+    await s.scoreAll(x.id, s.iv);
+    await add("resumes", { tenant_id: s.tenant, candidate_id: x.c, body: "履歷" });
+    const kept = async () => [
+      await count("resumes", "candidate_id", x.c), await count("consents", "candidate_id", x.c), await count("invites", "candidate_id", x.c),
+      await count("assignments", "candidate_id", x.c), await count("interviews", "candidate_id", x.c), await count("lines", "interview_id", x.id),
+      await count("scores", "interview_id", x.id), (await sys("select status from iv.candidates where id = $1", [x.c]))[0]?.status
+    ];
+    const was = await kept();
+    const id = await request(token, "delete", null);
+    assert.deepEqual(await kept(), was);
+    await handle(s, id);
+    assert.deepEqual(await kept(), was);
+    assert.equal((await open("select * from iv.invite_view($1)", [token])).length, 1, "連結照常");
+  });
+});
+
+describe("iv.invite_view：讓應徵者知道是誰在蒐集資料", () => {
+  const view = async (token: string) => (await open("select * from iv.invite_view($1)", [token]))[0]!;
+
+  test("公司名稱、職缺名稱、聯絡 Email、到期時間，都是自己這條連結的", async () => {
+    for (const [w, c, title, tag] of [[A, "c1", "門市主管", "a"], [A, "c2", "會計", "a"], [B, "c1", "門市主管", "b"]] as const) {
+      const token = randomUUID() + randomUUID();
+      await add("invites", { tenant_id: w.tenant, candidate_id: w[c], notice_id: w.notice, token_hash: sha(token) });
+      const v = await view(token);
+      const [want] = await sys("select t.name, i.expires_at from iv.invites i join iv.tenants t on t.id = i.tenant_id where i.token_hash = $1", [sha(token)]);
+      assert.deepEqual([v.company_name, v.job_title, v.contact_email], [want!.name, title, `hr-${tag}@example.com`], `${tag} ${c}`);
+      assert.equal(new Date(v.expires_at).getTime(), new Date(want!.expires_at).getTime());
+    }
+  });
+
+  test("聯絡 Email 是連結所用那一版告知的，不是最新版的", async () => {
+    const { s, x, token } = await applicant();
+    const next = (await add("notices", { tenant_id: s.tenant, version: 2, body: "新告知", backup_days: 7, contact_email: "new-hr@shop.example.com" })).id;
+    await sys("update iv.notices set published_at = now() where id = $1", [next]);
+    assert.equal((await view(token)).contact_email, "hr@shop.example.com");
+    const later = randomUUID() + randomUUID();
+    await add("invites", { tenant_id: s.tenant, candidate_id: x.c, notice_id: next, token_hash: sha(later) });
+    assert.equal((await view(later)).contact_email, "new-hr@shop.example.com");
+  });
+});
+
+describe("稽核不含聯絡 Email、追問與要求的內容", () => {
+  test("網站身分寫入與修改這些欄位後，稽核裡找不到任何一段", async () => {
+    const { s, x, token } = await applicant();
+    const secret = ["contact-9q@example.com", "moved-7z@example.com", "追問秘密甲", "原句秘密乙", "刪除理由秘密丙", "更正秘密丁"];
+    await add("notices", { tenant_id: s.tenant, version: 2, body: "草稿", backup_days: 7, contact_email: "first@example.com" }, s.admin);
+    await as(s.admin, (q) => q("update iv.notices set contact_email = $2 where tenant_id = $1 and version = 2", [s.tenant, secret[0]]), on);
+    await as(s.lead, (q) => q("update iv.candidates set email = $2 where id = $1", [x.c, secret[1]]), on);
+    await add("resumes", { tenant_id: s.tenant, candidate_id: x.c, body: "x" }, s.lead);
+    await as(s.lead, (q) => q("update iv.resumes set follow_ups = $2 where candidate_id = $1", [x.c, JSON.stringify([{ ask: secret[2], quote: secret[3] }])]), on);
+    await handle(s, await request(token, "delete", secret[4]!));
+    await request(token, "correct", secret[5]!);
+    const log = await sys("select actor, action, target, detail from iv.audit where tenant_id = $1", [s.tenant]);
+    for (const action of ["notices.update", "candidates.update", "resumes.update", "requests.insert", "requests.update"]) assert.ok(log.some((r) => r.action === action), action);
+    const text = JSON.stringify(log);
+    for (const v of secret) assert.ok(!text.includes(v), v);
+  });
+});
+
 describe("刪除應徵者", () => {
   test("履歷、逐字稿、分數、同意一起刪掉；全部資料表找不到姓名、Email、內容；稽核與帳還在", async () => {
     const t = { tenant_id: A.tenant };
     const secrets = { name: "刪測甲乙丙", email: "erase-7f3q@example.com", resume: "履歷秘密段ZK77", line: "逐字稿秘密句QX91", note: "追問秘密PP12" };
     const c = (await add("candidates", { ...t, job_id: A.job, name: secrets.name, email: secrets.email })).id as string;
-    await add("resumes", { ...t, candidate_id: c, body: secrets.resume, follow_ups: [secrets.note] });
+    await add("resumes", { ...t, candidate_id: c, body: secrets.resume, follow_ups: JSON.stringify([{ ask: secrets.note, quote: secrets.resume }]) });
     const token = randomUUID() + randomUUID();
     await add("invites", { ...t, candidate_id: c, notice_id: A.notice, token_hash: sha(token) });
     for (const item of ["transcript", "ai_score", "keep"]) await add("consents", { ...t, candidate_id: c, item, granted: true, notice_id: A.notice });
