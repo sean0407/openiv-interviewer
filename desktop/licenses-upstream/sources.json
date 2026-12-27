@@ -1,0 +1,215 @@
+{
+ "alloc-stdlib 0.3.0": {
+  "file": "alloc-stdlib-LICENSE",
+  "url": "https://github.com/dropbox/rust-alloc-no-stdlib/blob/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE",
+  "commit": "0a81fd6928ea3b33c8cd484aa4575d50ffb98012",
+  "fetched": "2026-12-28",
+  "full": true
+ },
+ "block2 0.6.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/b4167b582b2f75f9a1be75495c41b765344fd03c/LICENSE.md",
+  "commit": "b4167b582b2f75f9a1be75495c41b765344fd03c",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "dispatch2 0.3.1": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/8852b424193ca41602281b3d7540d7c8ed51e49a/LICENSE.md",
+  "commit": "8852b424193ca41602281b3d7540d7c8ed51e49a",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2 0.6.5": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md",
+  "commit": "d7d2fa23ceaa5e6096c923b081040e5d81b3b9df",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-app-kit 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-av-foundation 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-avf-audio 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-core-audio 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-core-audio-types 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-core-foundation 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-core-graphics 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-core-image 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-core-media 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-core-video 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-encode 4.1.0": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/8d214f5477365ffcbcbb7de058c86ed9a518efb7/LICENSE.md",
+  "commit": "8d214f5477365ffcbcbb7de058c86ed9a518efb7",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-exception-helper 0.1.1": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/8d214f5477365ffcbcbb7de058c86ed9a518efb7/LICENSE.md",
+  "commit": "8d214f5477365ffcbcbb7de058c86ed9a518efb7",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-foundation 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-image-io 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-media-toolbox 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-metal 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-quartz-core 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-screen-capture-kit 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-uniform-type-identifiers 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "objc2-web-kit 0.3.2": {
+  "file": "objc2-LICENSE.md",
+  "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+  "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+  "fetched": "2026-12-28",
+  "full": false,
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+ },
+ "webview2-com 0.39.1": {
+  "file": "webview2-rs-LICENSE",
+  "url": "https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE",
+  "commit": "edc2caf886175ccaebe86078c9cfe1ae2a187328",
+  "fetched": "2026-12-28",
+  "full": true
+ },
+ "webview2-com-sys 0.39.1": {
+  "file": "webview2-rs-LICENSE",
+  "url": "https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE",
+  "commit": "edc2caf886175ccaebe86078c9cfe1ae2a187328",
+  "fetched": "2026-12-28",
+  "full": true
+ },
+ "Microsoft WebView2 Loader": {
+  "file": "webview2-loader-LICENSE",
+  "url": "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47/License",
+  "version": "1.0.3800.47",
+  "for": "webview2-com-sys 0.39.1",
+  "fetched": "2026-12-28",
+  "full": true
+ }
+}
