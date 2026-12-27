@@ -63,6 +63,8 @@ pub struct State {
     pub expired: usize,
     /// 這台電腦存不了未送出的字
     pub unkept: bool,
+    /// 這台被登出了，不是過期；重新登入才清掉，和 problem 說什麼無關
+    pub revoked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

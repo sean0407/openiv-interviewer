@@ -149,6 +149,62 @@ fn still_open_does_not_hide_something_worse() {
 }
 
 #[test]
+fn still_open_with_an_expired_credential_says_both() {
+    // 查到還能記錄，接著送的時候才過期；或再查時就過期，登入後才查到
+    for expired_first in [false, true] {
+        let mut w = talking(12);
+        w.server().once.push_back(Refused::Code("candidate_closed".into()));
+        if expired_first { w.server().once.push_back(Refused::SignedOut); }
+        w.until(10.0, "停止", |w| !w.mic().on);
+        if expired_first {
+            w.run(20.0);
+            assert_eq!((w.problem(), w.page.sending), (Some("candidate_closed"), Sending::SignedOut));
+            w.desk.signed_in(me());
+            w.run(20.0);
+            assert_eq!((w.problem(), w.page.sending), (Some("still_open"), Sending::Ok));
+        } else {
+            w.until(3.0, "問到還能記錄", |w| w.problem() == Some("still_open"));
+            w.server().signed_out = true;
+            let id = w.id("第 1 句");
+            w.desk.fix(&id, Speaker::Candidate);
+            w.run(20.0);
+            assert_eq!((w.problem(), w.page.sending), (Some("still_open"), Sending::SignedOut));
+        }
+        assert_eq!((w.page.revoked, w.mic().on, w.page.dropped), (false, false, 0));
+    }
+}
+
+#[test]
+fn being_signed_out_is_known_until_signing_in_whatever_the_problem_says() {
+    // 被登出後按結束：problem 清掉了，還是要說得出是被登出，不是過期
+    let mut w = talking(3);
+    w.server().revoked = true;
+    w.until(6.0, "停止", |w| !w.mic().on);
+    w.run(1.0);
+    assert_eq!((w.problem(), w.page.revoked), (Some("revoked"), true));
+    w.desk.end();
+    w.run(20.0);
+    assert_eq!((w.problem(), w.page.revoked, w.page.sending), (None, true, Sending::SignedOut));
+    w.server().revoked = false;
+    w.desk.signed_in(me());
+    w.run(5.0);
+    assert_eq!((w.page.revoked, w.page.sending), (false, Sending::Ok));
+
+    // 這一場先結案，送別場的字才知道被登出
+    let mut w = with_another();
+    w.server().room(OTHER).close();
+    w.until(10.0, "結案", |w| w.problem() == Some("no_consent"));
+    assert!(!w.page.revoked);
+    { let mut s = w.server(); s.broken.clear(); s.revoked = true; }
+    w.until(120.0, "知道被登出", |w| w.page.sending == Sending::SignedOut);
+    assert_eq!((w.problem(), w.page.revoked), (Some("no_consent"), true));
+    w.server().revoked = false;
+    w.desk.signed_in(me());
+    w.run(5.0);
+    assert!(!w.page.revoked);
+}
+
+#[test]
 fn starting_with_the_new_credential_is_not_stopped_by_the_old_one() {
     for revoked in [true, false] {
         let mut w = World::new();

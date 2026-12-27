@@ -791,6 +791,7 @@ impl Desk {
             expiring: self.left().chain(self.others.iter().flat_map(|l| &l.items)).filter(soon).count(),
             expired: self.expired,
             unkept: self.unwritten || !self.keep.ready(),
+            revoked: self.revoked,
         }
     }
     fn changes(&mut self) -> Option<State> {
