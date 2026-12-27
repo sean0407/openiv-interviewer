@@ -30,6 +30,7 @@ export function say(code: string, dropped = 0): Said {
 
 export const SPEAKER = { candidate: "應徵者", interviewer: "面試官", unknown: "不確定" } as const;
 export const STATUS = { planned: "還沒開始", live: "進行中", ended: "已結束" } as const;
+export const PHASE = { starting: "正在準備收音…", listening: "正在收音", stopping: "正在收尾…" } as const;
 /** 顏色沿用職缺狀態的樣式。 */
 export const TONE = { planned: "draft", live: "open", ended: "closed" } as const;
 /** 從開始算起的時間，例如 3:07。 */

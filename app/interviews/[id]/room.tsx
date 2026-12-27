@@ -9,8 +9,8 @@ import type { Page } from "../../../core/live.ts";
 import { finish, fixSpeaker, manual } from "../actions.ts";
 import css from "../interviews.module.css";
 import { together, type Lang, type Said } from "../state.ts";
-import { clock, say, SPEAKER, STATUS, TONE } from "../words.ts";
-import { invoke, useInApp, useLive, useMicrophones, type Check } from "./bridge.ts";
+import { clock, PHASE, say, SPEAKER, STATUS, TONE } from "../words.ts";
+import { invoke, useInApp, useLive, useMicrophones, useRoom, type Check } from "./bridge.ts";
 
 const NOW: [Speaker, string, string][] = [["candidate", "應徵者", "1"], ["interviewer", "我", "2"], ["unknown", "不確定", "0"]];
 const LANGS: [Lang, string][] = [["zh-TW", "中文"], ["en-US", "英文"]];
@@ -81,6 +81,7 @@ function End({ id, live }: { id: string; live?: () => void }) {
 /** children：名字底下的說明。 */
 export function Room({ interview: i, name, stored, children }: { interview: Pick<Page, "id" | "status" | "mode" | "mine" | "active" | "transcript">; name: string; stored: Line[]; children: ReactNode }) {
   const { id } = i, inApp = useInApp(), router = useRouter(), tenant = useContext(Tenant);
+  useRoom(id);
   const live = useLive(inApp === true), { check, recheck } = useMicrophones(inApp === true && i.mine);
   const [mic, setMic] = useState(""), [picked, setPicked] = useState<Lang | null>(null), [failed, setFailed] = useState<string | null>(null);
   const own = live?.interview === id, phase = live?.phase ?? "idle", running = phase === "starting" || phase === "listening" || phase === "stopping";
@@ -171,6 +172,18 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
   );
 
   function controls() {
+    // 只要 App 正在收這一場就要停得了，不管公司那邊是什麼狀態
+    if (busy) return <>
+      <p className={css.now}><strong className={phase === "listening" ? css.on : undefined}>{PHASE[phase as keyof typeof PHASE]}</strong>{live.downloading && <span>第一次要下載語音資料，請稍等。</span>}{waiting && <span>{waiting}</span>}</p>
+      <div role="group" aria-label="現在誰在說話" className={css.who}>
+        {NOW.map(([who, name, key]) => <button key={who} type="button" aria-pressed={live.speaking === who} onClick={() => send("live_speaking", { speaker: who })}>{name}<kbd aria-hidden="true">{key}</kbd></button>)}
+      </div>
+      <div className={css.buttons}>
+        <button type="button" className="main" disabled={phase === "stopping"} onClick={() => send("live_stop")}>停止收音</button>
+        <select aria-label="語言" value={live.lang} onChange={(e) => send("live_lang", { lang: e.target.value })}>{LANGS.map(([v, name]) => <option key={v} value={v}>{name}</option>)}</select>
+        {end}
+      </div>
+    </>;
     if (!i.mine) return <p>你沒有被指派這一場，只能看。要收音或改說話者，負責人要先在應徵者頁指派給你。</p>;
     if (over) return <p>這場面試已經結束。{waiting}</p>;
     if (i.mode === "manual" && status === "live") return <><p>這一場用手動記錄，不收音、不扣場數。</p><div className={css.buttons}>{end}</div></>;
@@ -180,17 +193,6 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
       <p>{status === "live" ? "這一場正在用 OpenSaid App 收音。要停止或繼續，請到那台電腦的 App 操作；還沒存的句子要在那裡送完，才不會漏掉。"
         : "收音要用電腦上的 OpenSaid App：打開 App、登入，再選這一場。沒有 App 也可以改用手動記錄，不扣場數，但這一場之後就不能再收音。"}</p>
       <div className={css.buttons}>{status === "planned" && <Manual id={id} />}{end}</div>
-    </>;
-    if (busy) return <>
-      <p className={css.now}><strong className={phase === "listening" ? css.on : undefined}>{phase === "starting" ? "正在準備收音…" : phase === "stopping" ? "正在收尾…" : "正在收音"}</strong>{live.downloading && <span>第一次要下載語音資料，請稍等。</span>}{waiting && <span>{waiting}</span>}</p>
-      <div role="group" aria-label="現在誰在說話" className={css.who}>
-        {NOW.map(([who, name, key]) => <button key={who} type="button" aria-pressed={live.speaking === who} onClick={() => send("live_speaking", { speaker: who })}>{name}<kbd aria-hidden="true">{key}</kbd></button>)}
-      </div>
-      <div className={css.buttons}>
-        <button type="button" className="main" disabled={phase === "stopping"} onClick={() => send("live_stop")}>停止收音</button>
-        <select aria-label="語言" value={live.lang} onChange={(e) => send("live_lang", { lang: e.target.value })}>{LANGS.map(([v, name]) => <option key={v} value={v}>{name}</option>)}</select>
-        {end}
-      </div>
     </>;
     const lang = picked ?? live?.lang ?? "zh-TW", ready = agreed && !running && check?.access === "granted";
     return <>

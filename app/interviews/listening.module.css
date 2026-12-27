@@ -1,0 +1,9 @@
+/* 占自己的位置，不蓋住第一個內容；往下捲時留在最上面。下面兩條讓整頁置中的頁不會多出一截、用鍵盤跳到的欄位不會躲在後面 */
+.bar { position: sticky; top: 0; z-index: 3; padding: calc(var(--s2) + env(safe-area-inset-top)) var(--s4) var(--s2); background: var(--card); border-bottom: 1px solid var(--edge); }
+.bar > * { max-width: 928px; margin: auto; }
+.bar > div { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
+.bar p { font-weight: 600; }
+.bar button { flex: none; }
+.bar ~ :global(main.login) { min-height: calc(100svh - var(--control) - 2 * var(--s2) - env(safe-area-inset-top) - 1px); }
+:global(html):has(.bar) { scroll-padding-top: 72px; }
+.on::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--bad); }

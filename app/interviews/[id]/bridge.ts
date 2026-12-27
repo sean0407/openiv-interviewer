@@ -1,6 +1,6 @@
 "use client";
 // 和桌面 App 的外殼說話。指令見 CONTRACT.md「網頁叫得動的指令」；沒有 __TAURI__ 就是一般瀏覽器。
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { apply, type Live } from "../state.ts";
 
 type Tauri = {
@@ -13,6 +13,13 @@ export const invoke = <T,>(name: string, args: Record<string, unknown> = {}) => 
 
 /** null：還不知道（伺服器先畫的那一次）。 */
 export const useInApp = () => useSyncExternalStore<boolean | null>(() => () => {}, () => !!tauri(), () => null);
+
+// 現在開著哪一場的面試頁
+let room: string | null = null;
+const told = new Set<() => void>(), enter = (id: string | null) => { room = id; for (const f of told) f(); };
+/** 面試頁叫：App 正在收這一場時，控制面板裡有「停止收音」，最上面那一條（listening.tsx）不用再放。 */
+export const useRoom = (id: string) => useLayoutEffect(() => { enter(id); return () => enter(null); }, [id]);
+export const useOpenRoom = () => useSyncExternalStore((f) => { told.add(f); return () => { told.delete(f); }; }, () => room, () => null);
 
 /** App 的狀態。先聽通知再要完整的；漏了一則就重新要。 */
 export function useLive(on: boolean): Live | null {
