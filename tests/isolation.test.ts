@@ -69,7 +69,8 @@ async function hiringRows() {
   await put("insert into iv.ai_scores (tenant_id, interview_id, skill_id, standard_id, score, reason, line_ids, model) values ($1, $2, $3, $4, 3, '依原話', $5, 'fake')", [t, interview, skills[0], standard, [line]]);
   await put("insert into iv.decisions (tenant_id, candidate_id, decided_by, decision, reason) values ($1, $2, $3, 'again', '想再確認經驗')", [t, candidate, A.lead], a("lead"));
   await put("insert into iv.closings (tenant_id, job_id, candidate_id) values ($1, $2, $3)", [t, jobA, candidate]);
-  await put("insert into iv.devices (tenant_id, account_id, token_hash) values ($1, $2, $3)", [t, A.iv, "b".repeat(64)]);
+  const device = await put("insert into iv.devices (tenant_id, account_id, token_hash) values ($1, $2, $3) returning id", [t, A.iv, "b".repeat(64)]);
+  await put("insert into iv.recorders (tenant_id, interview_id, device_id) values ($1, $2, $3)", [t, interview, device]);
   await put("insert into iv.ai_usage (tenant_id, day, purpose, micro_usd) values ($1, current_date, 'resume', 1)", [t]);
 }
 
@@ -125,7 +126,7 @@ test("the app holds exactly these rights and nothing else", async () => {
   const callable = await on.tx((q) => q(`select p.proname, p.provolatile from pg_proc p
     where p.pronamespace = 'iv'::regnamespace and p.prorettype <> 'trigger'::regtype and has_function_privilege('iv_app', p.oid, 'execute') order by p.proname`));
   assert.deepEqual(callable.filter((f) => f.provolatile === "v").map((f) => f.proname),
-    ["add_ai_usage", "add_member", "invite_consent", "invite_request", "set_speaker", "sign_in", "signup_check", "signup_open", "signup_purge", "signup_start", "start_interview", "withdraw_for"]);
+    ["add_ai_usage", "add_member", "hold_interview", "invite_consent", "invite_request", "set_speaker", "sign_in", "signup_check", "signup_open", "signup_purge", "signup_start", "start_interview", "withdraw_for"]);
   for (const name of ["company_overview", "device", "invite_consents","invite_requests", "invite_view", "my_tenants"]) assert.ok(callable.some((f) => f.proname === name), name);
   const role = (await on.tx((q) => q("select rolsuper, rolbypassrls, rolcreaterole, rolcreatedb from pg_roles where rolname = 'iv_app'")))[0]!;
   assert.deepEqual(Object.values(role), [false, false, false, false]);

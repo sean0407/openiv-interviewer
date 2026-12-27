@@ -1,17 +1,22 @@
--- 提案，還沒有生效：同一場同時只能一台電腦收音（CONTRACT.md「桌面 App：面對面面試」的「伺服器」）。
--- 為什麼要改資料庫：iv.lines、iv.interviews 與稽核都不記是哪一張裝置憑證寫的，網站身分也沒有別的地方可以寫，所以不改做不到。
--- 核准後由總控搬到 db/（下一個號碼），並在 core/errors.ts 加上 other_device。檢查在 tests/live-one-device.test.ts，它會自己把這個檔案跑進測試資料庫。
+-- 同一場同時只能一台電腦收音（CONTRACT.md「桌面 App：面對面面試」的「伺服器」）。回復在 db/rollback/0010_recorder.sql。
+-- iv.lines、iv.interviews 與稽核都不記是哪一張裝置憑證寫的，所以要有自己的一張表。0006 到 0009 是付款、AI 引用、決定、結案。
 set local role iv_owner;
 
--- 只有下面的函式碰得到這張表；網站身分讀不到也寫不了
+alter table iv.devices add constraint devices_tenant_id_id_key unique (tenant_id, id);
+-- 只有下面的函式碰得到這張表；網站身分讀不到也寫不了。id 就是面試的 id，稽核靠它寫出是哪一場
 create table iv.recorders (
   interview_id uuid primary key,
+  id uuid not null generated always as (interview_id) stored,
   tenant_id uuid not null,
-  device_id uuid not null references iv.devices (id) on delete cascade,
+  device_id uuid not null,
   seen_at timestamptz not null default clock_timestamp(),
+  foreign key (tenant_id, device_id) references iv.devices (tenant_id, id) on delete cascade,
   foreign key (tenant_id, interview_id) references iv.interviews (tenant_id, id) on delete cascade
 );
-create index on iv.recorders (device_id);
+create index on iv.recorders (tenant_id, device_id);
+-- 開始收音、換一台、刪掉都記；每幾秒延長一次的不記，不然操作紀錄會被洗版
+create trigger log_change after insert or delete on iv.recorders for each row execute function iv.log_change();
+create trigger log_moved after update on iv.recorders for each row when (old.device_id is distinct from new.device_id) execute function iv.log_change();
 alter table iv.recorders enable row level security;
 
 -- p_start：開始收音，佔住這一場。不是的話只看：佔住的那台延長，別台被擋，沒有人佔就什麼都不做。
@@ -41,9 +46,3 @@ end $$;
 revoke all on function iv.hold_interview(uuid, text, boolean) from public;
 grant execute on function iv.hold_interview(uuid, text, boolean) to iv_app;
 reset role;
-
--- 回復（要先把 app/api/desk 改回不叫 iv.hold_interview 的版本；只會失去「現在誰在收音」，逐字稿不受影響）
--- set local role iv_owner;
--- drop function iv.hold_interview(uuid, text, boolean);
--- drop table iv.recorders;
--- reset role;

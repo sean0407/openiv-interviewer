@@ -172,6 +172,8 @@ async function world(tag: string) {
   for (const [n, k] of [["iv1", 0], ["iv1", 1], ["iv1", 2], ["iv1", 3], ["half", 0]] as const)
     await add("scores", { ...t, interview_id: i4, account_id: me[n], skill_id: std.skills[k], score: 3, reason: "有實例", submitted_at: new Date() });
   const device = (await add("devices", { ...t, account_id: me.lead, token_hash: sha(`${tag}-device-lead`) })).id as string;
+  // 哪一台在收音：內部表，網站身分碰不到
+  await add("recorders", { ...t, interview_id: i4, device_id: device });
 
   // gone、gonelead 在指派之後才停用
   await sys("update iv.memberships set active = false where tenant_id = $1 and account_id = any($2)", [tenant, [me.gone, me.gonelead]]);
@@ -1683,7 +1685,9 @@ describe("每一個帶 tenant_id 的外鍵都不能連到別家公司", () => {
     ["closings", "candidate_id", (w) => t(w, { job_id: w.job, candidate_id: w.c4 }), (w) => w.c4],
     ["closings", "job_id", (w) => t(w, { job_id: w.job, candidate_id: w.c4 }), (w) => w.job],
     ["devices", "account_id", (w) => t(w, { account_id: w.me.idle, token_hash: sha(w.tag + "refdev") }), (w) => w.me.idle],
-    ["quota_ledger", "interview_id", (w) => t(w, { kind: "use", amount: -1, interview_id: w.i3 }), (w) => w.i3]
+    ["quota_ledger", "interview_id", (w) => t(w, { kind: "use", amount: -1, interview_id: w.i3 }), (w) => w.i3],
+    ["recorders", "interview_id", (w) => t(w, { interview_id: w.i2, device_id: w.device }), (w) => w.i3],
+    ["recorders", "device_id", (w) => t(w, { interview_id: w.i2, device_id: w.device }), (w) => w.device]
   ];
   for (const [table, column, row, theirs] of REFS) test(`${table}.${column}`, async () => {
     // 乙公司的負責人身分（決定要有本人）；直接用擁有者寫，只看資料庫的規則本身
