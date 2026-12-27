@@ -193,7 +193,7 @@ describe("資料庫自己擋", () => {
 
   test("既有的決定照先後接起來，之後還能再改；升級不多寫稽核", LIMIT, async () => {
     const folder = join(import.meta.dirname, "../db"), files = readdirSync(folder).filter((f) => /^\d+_.*\.sql$/.test(f)).sort(), at = files.findIndex((f) => f.startsWith("0008_"));
-    assert.ok(at > 0, "還沒有 db/0008_*.sql（提案在 tests/decisions-proposal.sql）");
+    assert.ok(at > 0, "還沒有 db/0008_*.sql");
     const { PGlite } = await import("@electric-sql/pglite");
     const lite = await PGlite.create();
     try {

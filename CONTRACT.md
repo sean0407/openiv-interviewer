@@ -138,7 +138,7 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 - 開通的人是管理員，也有招募權限（不然只有一個人的公司開不了職缺）。
 - Email 已經是別家公司的成員也可以開：同一個帳號多一家公司，登入後到 `/choose` 選；原本的公司不受影響，也不會知道。
 
-## 比較與決定（`db/0008_decisions.sql`，提案在 `tests/decisions-proposal.sql`）
+## 比較與決定（`db/0008_decisions.sql`）
 AI 不替人決定：不排名、不算總分或平均、不預選、不寫「建議錄取」這類字，說明文字也不寫。
 
 **權限**

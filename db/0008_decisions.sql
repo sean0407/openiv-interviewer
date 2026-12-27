@@ -1,4 +1,4 @@
--- 提案：決定的紀錄串起來（之後是 db/0008_decisions.sql，由總控決定要不要照用）。這個檔不會被任何程式套用。
+-- 比較與決定：把決定的紀錄串起來。約定見 CONTRACT.md「比較與決定」。
 -- iv.decisions 在 0002 就有：只加不改、一定有人與理由、只有負責人本人。這裡補三件事：
 --  * 每一筆記住改之前是哪一筆（previous_id），只能接在最後一筆後面：同時送出只有一個成功，紀錄不會分岔。
 --  * 只收網站身分（iv_app）的寫入：排程、匯入、腳本用擁有者連線時，填了負責人的帳號也不行。
@@ -8,6 +8,7 @@ set local role iv_owner;
 -- 我有沒有開始過、但還沒交分的面試。只回答自己的事，所以可以開放給網站
 create function iv.owes_scores(p_candidate uuid) returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select exists (select 1 from iv.interviews i where i.candidate_id = p_candidate and i.tenant_id = iv.tenant() and i.started_at is not null and iv.blind(i.id)) $$;
+revoke all on function iv.owes_scores(uuid) from public;
 grant execute on function iv.owes_scores(uuid) to iv_app;
 
 alter table iv.decisions add column previous_id uuid, add unique (tenant_id, candidate_id, id);
@@ -42,13 +43,3 @@ end $$;
 drop policy see on iv.decisions;
 create policy see on iv.decisions for select to iv_app using (tenant_id = iv.tenant() and iv.leads_candidate(candidate_id) and not iv.owes_scores(candidate_id));
 reset role;
-
--- 回復（db/rollback/0008_decisions.sql，要另外成檔）：先換回舊版網站。決定都還在，只少了「接在哪一筆後面」。
---   set local role iv_owner;
---   drop policy see on iv.decisions;
---   create policy see on iv.decisions for select to iv_app using (tenant_id = iv.tenant() and iv.leads_candidate(candidate_id));
---   把 iv.check_decision() 換回 0002 的內容
---   alter table iv.decisions drop column previous_id;
---   alter table iv.decisions drop constraint decisions_tenant_id_candidate_id_id_key;
---   drop function iv.owes_scores(uuid);
---   reset role;
