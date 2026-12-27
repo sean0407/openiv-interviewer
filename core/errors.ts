@@ -80,7 +80,11 @@ export const MESSAGES: Record<string, string> = {
   own_scores_first: "請先交出你自己的評分，才能看決定或做決定。",
   bad_decision: "還沒選決定，這次沒有儲存。請先選一個。",
   bad_reason: "請寫下理由：空白和標點不算，至少 5 個字，最多 4,000 字。這次沒有儲存。",
-  too_many_compared: "一次最多比較 10 位應徵者。請取消勾選幾位再試。"
+  too_many_compared: "一次最多比較 10 位應徵者。請取消勾選幾位再試。",
+  close_first: "這位應徵者還沒結案，不能刪除。請先結案，再刪除資料。",
+  bad_confirm: "輸入的姓名和這位應徵者不一樣，沒有刪除。請照畫面上的姓名再輸入一次。",
+  candidate_disabled: "這位應徵者已停用，公司不能再下載留存檔。你還是可以下載給應徵者本人的副本，或刪除資料。",
+  too_many_closed: "一次最多結案 200 位應徵者。請分幾次處理。"
 };
 
 export class UserError extends Error {

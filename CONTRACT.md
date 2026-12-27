@@ -27,7 +27,7 @@
 | `scores` | 一位面試官對一次面試的一項能力：1–5 或 `null`（證據不足）、理由。交出（`submitted_at`）後不可改 |
 | `ai_scores` | 每項能力：1–5 或 `null`、理由、引用的 `lines`（至少一筆，否則分數必須是 `null`）、模型、標準版本。沒有 `ai_score` 同意不能寫 |
 | `decisions` | `hire`、`again`、`no`；一定有人與理由（至少 5 個字）。只加不改。沒有任何排程或系統身分能寫。見「比較與決定」 |
-| `closings` | 結案提醒、留用同意、匯出與刪除的時間。結案滿 30 天沒處理就停用應徵者 |
+| `closings` | 結案提醒、留用同意、匯出與刪除的時間。結案滿 30 天沒處理就停用應徵者。見「結案、匯出、刪除」 |
 | `quota_ledger` | 場次帳，只加不改：試用、購買、退回、使用。`interview_id` 唯一，確保只扣一次。網站身分不能自己加任何一種 |
 | `devices` | 桌面 App 的裝置憑證：帳號、公司、憑證雜湊、到期（30 天）、作廢。成員停用或公司停用時立即無效 |
 | `ai_usage` | 公司、日期、用途、百萬分之一美元。不含內容 |
@@ -56,9 +56,9 @@
 - AI 理由裡替人決定的句子整句刪掉：建議、應該、值得、適合或不予錄用、聘用、僱用、任用、錄取、淘汰，讓人進複試或下一關，或推薦的對象是人。只認得常見說法，可能會漏。工作內容不刪（推薦產品、淘汰滯銷品、縮短錄取流程）。沒有有效引用、或刪完沒有理由的項目不給分。所有項目都沒有有效引用就是 `AiOff('failed')`，什麼都不存，可以再試。
 - 評分頁顯示引用前要再核對那句話現在仍是 `candidate` 說的，不是就不顯示那個分數並標示「引用已變動」。
 - `ai_usage` 的明細網站身分讀不到。`iv.company_overview()` 給管理員與至少負責一個職缺的人（不必同時是兩者；只有 `can_hire` 不算，讀告知版本也一樣）：剩餘場數、進行中還沒扣的場數、這個月 AI 用量（只算到昨天，以免看出剛剛有人觸發 AI）與上限、職缺數、應徵者數、面試數；不含任何姓名。欄位是 `interviews_left`（帳上餘額）、`interviews_pending`、`ai_used_micro_usd`、`ai_limit_micro_usd`、`jobs`、`candidates`、`interviews`。負責人以外的面試官不能呼叫。
-- 購買場次、結案停用等系統寫入不走 `iv_app`，到那幾項工作時由總控加新的資料庫檔與身分。
+- 購買場次、結案停用等系統寫入不走 `iv_app`，到那幾項工作時由總控加新的資料庫檔與身分（停用是 `iv_job`）。
 - `iv` 底下所有函式（含 `0001` 的）`search_path` 一律是 `pg_catalog, pg_temp`，`pg_temp` 一定在最後；收回所有人在這個資料庫建暫存物件的權限。每個 SQL 檔在單一交易裡套用。
-- 面試 id 用過就不能再用（帳本裡有就拒絕），刪除應徵者後也一樣；查有沒有扣過要連公司一起比對。
+- 面試 id 用過就不能再用（帳本或刪除的稽核裡有就拒絕），刪除應徵者後也一樣；查有沒有扣過要連公司一起比對。
 - 權限要在上鎖之後再查一次：開場、結束、交分、改說話者都是，途中被取消指派就拒絕。
 - 停用或結案的應徵者不能開場、寫逐字稿、寫分數。新增分數時鎖住應徵者再查狀態；已有的草稿剛好和結案同時交出，可以接受。公司停權後，應徵者連結只能看告知、撤回同意、提出要求，不能新增同意。連結的有效、到期與公司狀態，要在上鎖之後再查一次。
 - 開始與結束時間都用 `clock_timestamp()`，結束不能早於開始。
@@ -174,6 +174,78 @@ AI 不替人決定：不排名、不算總分或平均、不預選、不寫「�
 - 「還沒交分」「證據不足」「引用已變動」用字寫出來，不能是 0 或空白。
 - 決定的下拉一開始是空的；按「送出決定」要再確認一次；寫到一半離開要先問；失敗時打的字還在。理由旁提醒不要寫年齡、婚育、健康等私人事項。
 
+## 結案、匯出、刪除（資料庫提案在 `tests/closing/db-proposal.sql`，之後是 `db/0009_closing.sql`）
+正式資料只有負責人按下才刪；系統只會停用、提醒，不會刪。
+
+**誰能做**
+- 看、結案、匯出、刪除都只有這個職缺的負責人，其他人一律 `not_found`（頁面 404）。管理員只看得到各職缺的數量，沒有姓名。
+- 網站身分不能直接改 `candidates.status`、刪應徵者、寫 `closings`，只能走下面的函式。權限在上鎖之後再查一次。
+
+**狀態**只能往前走，不能改回進行中（再找同一個人就新增一位應徵者）：
+| 從 | 到 | 誰、什麼時候 |
+|---|---|---|
+| `active` | `closed` | 負責人結案，可以一次多位（最多 200） |
+| `closed` | `disabled` | 每天的排程：過了最後一天，本人的留用同意又不算數 |
+| `closed`、`disabled` | 刪除 | 負責人打對姓名。`active` 要先結案（`close_first`） |
+
+- 結案和 `closings` 在同一個交易寫。重送、已經結案的略過，不重算 30 天；一批裡有一位不行，整批不動。
+- 結案時，進行中與排好的面試一起結束，佔住的場次放回來；沒開始過的 `started_at` 仍是空的。呼叫時要帶畫面上看到的進行中面試，鎖住後多了別場就丟 `changed`。結案前列出誰還沒交分，結案後就不能再交。
+- 停用後面試官看不到這個人的任何內容；負責人還看得到，能刪除、能下載給本人的副本，不能下載公司留存檔。之後同意變了也不會自己恢復。
+- 留用同意（`keep`）要在結案前給；結案後本人只能撤回（沿用既有規則）。`closings.keep_at` 是目前算數的那一筆的時間，撤回就清空，只由資料庫寫。撤回當下不停用，等下一次排程。
+
+**30 天**：用資料庫時鐘、台灣日期。結案當天不算，加 30 天是「最後一天」，那天整天還可以處理，隔天才到期。3 月 1 日結案，最後一天是 3 月 31 日，4 月 1 日停用。（應徵者連結的 720 小時是另一回事，不變。）
+
+**每天的排程**
+- `GET /closing/sweep`，帶 `Authorization: Bearer <CRON_SECRET>`；沒設密鑰或不對都是 401。每天台灣時間 0:30（UTC 16:30）叫一次。做完回 200 與 `{ disabled, reminded, done }`，沒做完或出錯回 500，再叫一次就會接著做。
+- 用專用身分 `iv_job`：只能執行 `iv.closing_run(limit)`，讀不到任何一張表。`core/db.ts` 加 `jobDb()`，連線放 `JOB_DATABASE_URL`，正式環境沒設就報錯，不能退回用網站或擁有者的連線。
+- 停用到期的；最後 7 天還沒處理的記一次 `reminded_at`。一次最多 200 位，照 `more` 續做。重跑、同時跑兩個、跑到一半斷掉都安全。公司停權時照樣跑。
+- 提醒只在畫面上，不寄信。
+
+**匯出**：按下才產生，只在記憶體，不寫磁碟、不進紀錄、不能快取。`POST /closing/<id>/export`（表單欄位 `tenant`、`kind`），只收自己網站送來的；檔名沒有姓名。
+| | 給應徵者的副本 `copy` | 公司留存檔 `company` |
+|---|---|---|
+| 格式 | 純文字 `.txt` | 試算表 `.csv`，欄位固定 |
+| 有 | 公司、職缺、姓名、Email、履歷、同意與要求的紀錄、逐字稿 | 左邊全部，加上交過的分數與理由、AI 分數與引用、決定 |
+| 沒有 | 分數、理由、決定、同事姓名；檔案裡寫明沒有放，並附聯絡 Email | |
+| 兩種都沒有 | 別的應徵者、還沒交的分數（也不說有沒有）、追問、連結、內部編號、金鑰 | 同左 |
+- 負責人自己還欠分時不能下載公司留存檔（`own_scores_first`）。
+- 試算表：每格加雙引號；拿掉開頭空白與看不見的字後是 `= + - @`（含全形），或開頭是 tab、換行的，前面加 `'`。一格最多 30,000 字，超過分成幾列。
+- `iv.note_export` 記下誰、何時、哪一種；被拒絕的不留紀錄。
+
+**刪除**：履歷、逐字稿、分數、決定、同意、要求、連結、面試一起刪。留下 `closings`（公司、職缺、時間）、帳本、沒有個資的稽核（只有編號、動作、時間）。
+- 刪掉的面試，編號一律不能再用（`interview_used`），手動與沒扣場的也一樣。
+- 刪除要求（`requests`）不會自動刪，由負責人處理。
+- 畫面要寫明備份還會留幾天（最新發布的告知頁 `backup_days`），不能說備份也立刻刪除；沒發布過就說請問管理員。
+- 從備份還原資料庫後，還原點之後刪掉的人會回來：要用較新的稽核（`candidates.delete`）重新刪一次，做完才能開放網站。
+
+**同時發生**（上鎖順序：應徵者 → 面試 → `closings`；一批照 id 排）
+| 同時 | 結果 |
+|---|---|
+| 結案、交分 | 先交的留著；先結案的，交分得到 `candidate_closed`。不會只交一半 |
+| 結案、開始面試 | 先開始的，結案得到 `changed`，重看再按；先結案的，開始得到 `candidate_closed` 或 `interview_ended` |
+| 匯出、刪除 | 先匯出的拿到完整一份，刪除等它；先刪除的，匯出得到 `not_found` |
+| 兩人同時刪、連點 | 一個成功，另一個 `not_found` |
+| 改名、刪除 | 用舊名字確認的得到 `bad_confirm` |
+| 排程、撤回或刪除 | 後到的等先到的，鎖住後重查 |
+
+**介面**（`core/closing.ts`；細節在 `tests/closing-kit.ts` 開頭）：`overview(q)`、`person(q, id)`、`closeCandidates(q, ids, live)`、`deleteCandidate(q, id, name)`、`exportFile(q, id, kind)`、`sweep(on)`。`app/closing/actions.ts` 只有 `close`（欄位 `candidate` 可重複、`live` 可重複）與 `remove`（`candidate`、`name`）。這條線不引用 AI、不碰檔案系統。
+
+| 新代碼 | 意思 |
+|---|---|
+| `close_first` | 還沒結案，不能刪除 |
+| `bad_confirm` | 輸入的姓名不對 |
+| `candidate_disabled` | 已停用，不能下載公司留存檔 |
+| `too_many_closed` | 一次超過 200 位 |
+
+**畫面**（`tests/pages/closing.ts` 還沒寫，要補）
+- 首頁：負責人有要處理的人時，出現連到 `/closing` 的提醒「N 位應徵者等你處理」；有職缺沒有負責人時，管理員也看得到。應徵者名單有連結「結案與刪除」，應徵者頁有連到 `/closing/<id>` 的連結。先不加主選單。
+- `/closing`：分成「要求刪除」「已停用」「等待處理」（寫最後一天）「還沒結案」（職缺已結案、人還在進行中，可勾選多位，不預先勾）「本人同意留用」；沒有人的區不出現。管理員看「各職缺的數量」。
+- `/closing/<id>`：結案前寫出會結束幾場面試、誰還沒交分、30 天後停用。結案、刪除都要再確認一次，取消就什麼都不動。
+- 刪除區寫出會刪掉什麼、不能復原、備份天數；要輸入姓名才能按；離其他按鈕至少 24px，不能是頁面第一個按鈕；還沒結案時沒有這個按鈕。刪完回到 `/closing` 說已刪除，網址與畫面都沒有姓名。
+- 320、375、1366 寬都要看，塞 40 人以上與很長的姓名、職缺。
+
+**I3 合併後要補**：結案或刪除後，桌面 App 停止收音，並清掉那台電腦還沒送出的句子；`/api/desk` 回 `candidate_closed`、404 的處理；`core/live.ts` 與 `desktop/` 納入 `tests/closing-paths.test.ts` 的掃描；桌面磁碟與安裝檔有沒有錄音與金鑰；停用後桌面清單不再出現那一場。
+
 ## 範圍
 `db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`scripts/`、`components/`、`next.config.mjs`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
-`ivw:jobs`→`app/jobs/`、`core/standards.ts`；`ivw:candidates`→`app/candidates/`、`app/c/`、`core/candidates.ts`；`ivw:live`→`app/api/desk/`、`app/interviews/`、`core/live.ts`；`ivw:desktop`→`desktop/`；`ivw:score`→`app/scores/`、`core/scores.ts`；`ivw:decide`→`app/compare/`、`core/decisions.ts`；`ivw:quota`→`core/quota.ts`；`ivw:pay`→`app/pay/`、`core/pay.ts`；`ivw:signup`→`app/signup/`、`core/signup.ts`；`ivw:ops`→`app/ops/`、`core/ops.ts`。各自的測試是 `tests/<名稱>*.test.ts` 與 `tests/pages/<名稱>*.ts`，伺服器動作放在各自資料夾的 `actions.ts`。
+`ivw:jobs`→`app/jobs/`、`core/standards.ts`；`ivw:candidates`→`app/candidates/`、`app/c/`、`core/candidates.ts`；`ivw:live`→`app/api/desk/`、`app/interviews/`、`core/live.ts`；`ivw:desktop`→`desktop/`；`ivw:score`→`app/scores/`、`core/scores.ts`；`ivw:decide`→`app/compare/`、`core/decisions.ts`；`ivw:quota`→`core/quota.ts`；`ivw:pay`→`app/pay/`、`core/pay.ts`；`ivw:signup`→`app/signup/`、`core/signup.ts`；`ivw:closing`→`app/closing/`、`core/closing.ts`，以及首頁、應徵者名單與應徵者頁連到它的連結；`ivw:ops`→`app/ops/`、`core/ops.ts`。各自的測試是 `tests/<名稱>*.test.ts` 與 `tests/pages/<名稱>*.ts`，伺服器動作放在各自資料夾的 `actions.ts`。
