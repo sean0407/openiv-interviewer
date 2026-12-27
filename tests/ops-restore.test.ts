@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { closeCandidates, deleteCandidate } from "../core/closing.ts";
 import { as, type Db } from "../core/db.ts";
 import { saveLines, startInterview } from "../core/quota.ts";
 import { act, asOps, firm, openOps, order, paid, stop, type World } from "./ops-kit.ts";
@@ -116,7 +117,10 @@ test("備份之後刪掉的人、撤回的同意、作廢的連結與裝置、�
   await w.sys("insert into iv.devices (tenant_id, account_id, token_hash) values ($1, $2, iv.hash('t1'))", [f.tenant, f.iv.me]);
   await w.sys("insert into iv.assignments (tenant_id, candidate_id, account_id) values ($1, $2, $3)", [f.tenant, other, f.onJob.me]);
   const m: Manifest = await backup(w.owner, dir);
-  await as(f.lead, (q) => q("delete from iv.candidates where id = $1", [f.candidate]), w.app);
+  // 和網站一樣：先結案（進行中的那一場一起結束），再打姓名刪除
+  assert.equal(await as(f.lead, (q) => closeCandidates(q, [f.candidate], [f.interview]), w.app), 1);
+  await as(f.lead, (q) => deleteCandidate(q, f.candidate, "林測試"), w.app);
+  assert.equal((await w.sys("select 1 from iv.candidates where id = $1", [f.candidate])).length, 0);
   await as(f.lead, async (q) => { await q("select iv.withdraw_for($1, 'transcript')", [other]); await q("select iv.withdraw_for($1, 'transcript')", [again]); }, w.app);
   // 撤回之後又重新同意的，以最後一次為準
   await w.sys("insert into iv.consents (tenant_id, candidate_id, item, granted, notice_id) select tenant_id, candidate_id, item, true, notice_id from iv.consents where candidate_id = $1 limit 1", [again]);

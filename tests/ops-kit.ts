@@ -59,6 +59,19 @@ export const failing = (db: Db, what: RegExp, after = false): Db => ({
     return r;
   }
 });
+/** 交易不限時等鎖：測試的連線平常 4 秒就放棄，這裡要看的是一直等的那一種。 */
+export const patient = (on: Db): Db => ({ end: async () => {}, tx: (run) => on.tx(async (q) => { await q("set local lock_timeout = 0"); await q("set local statement_timeout = 0"); return run(q); }) });
+/** 占住這家公司那一列，直到 free()。stuck() 等到真的有人卡在鎖上。 */
+export async function hold(w: World, tenant: string) {
+  let free!: () => void, ready!: () => void;
+  const gate = new Promise<void>((r) => { free = r; }), locked = new Promise<void>((r) => { ready = r; });
+  const held = patient(w.owner).tx(async (q) => { await q("select 1 from iv.tenants where id = $1 for update", [tenant]); ready(); await gate; });
+  await Promise.race([locked, held]);
+  return {
+    free: async () => { free(); await held; },
+    stuck: async () => { for (let i = 0; !(await w.sys("select 1 from pg_locks where not granted")).length; i++) { assert.ok(i < 300, "沒有人卡在鎖上"); await new Promise((r) => setTimeout(r, 10)); } }
+  };
+}
 /** 全部的紀錄，舊的在前。 */
 export const log = (w: World, run?: string) => w.sys(`select run, who, action, target, reason, code, at from iv.ops_log ${run ? "where run = $1" : ""} order by id`, run ? [run] : []);
 /** 先留紀錄。 */

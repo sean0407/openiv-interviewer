@@ -5,8 +5,9 @@ import { after, afterEach, before, describe, test } from "node:test";
 import { inspect } from "node:util";
 import { AiOff, aiWith } from "../core/ai.ts";
 import type { Db } from "../core/db.ts";
-import { codeOf, UserError } from "../core/errors.ts";
+import { codeOf, messageOf, UserError } from "../core/errors.ts";
 import * as s from "../core/signup.ts";
+import { jobDb } from "./closing-kit.ts";
 import { act, clean, failing, firm, HOUR, openOps, paid, part, stop, type World } from "./ops-kit.ts";
 import { ENV, payModule } from "./pay-kit.ts";
 import { mailTo, taxId } from "./signup-kit.ts";
@@ -147,6 +148,41 @@ describe("送不出去也不影響網站", () => {
     assert.ok(Date.now() - from < 3000);
     assert.equal(b.mails.length, 1);
   });
+  check("同時一大堆錯誤：通知最多占用一條資料庫連線，次數與訂單編號一個不少，也不會說成資料庫壞掉", async (b) => {
+    const f = await firm(w), one = await paid(w, f), two = await paid(w, f);
+    let busy = 0, peak = 0;
+    const on: Db = { end: async () => {}, tx: async (run) => { peak = Math.max(peak, ++busy); try { await new Promise((r) => setTimeout(r, 5)); return await w.app.tx(run); } finally { busy--; } } };
+    let at = Date.parse("2027-03-03T04:05:00Z");
+    b.m.use({ to: TO, sender: b.sender, on, now: () => at, wait: 5000 });
+    await Promise.all(Array.from({ length: 30 }, (_, i) => b.m.tell("pay_error", i % 2 ? one.no : two.no)));
+    await b.m.idle();
+    assert.equal(peak, 1, "通知把連線占滿了");
+    assert.equal(b.mails.length, 1, "洗版了");
+    at += HOUR;
+    await b.m.flush();
+    const text = b.mails.map((m) => m.text).join("\n");
+    assert.equal([...text.matchAll(/次數\D*(\d+)/g)].reduce((n, x) => n + Number(x[1]), 0), 30, text);
+    for (const x of [one.no, two.no]) assert.ok(text.includes(x));
+    assert.ok(!text.includes("db_down"), "資料庫沒有壞");
+    assert.equal(peak, 1);
+  });
+  check("資料庫卡住時：逾時也不再開第二條，後面的記在記憶體照樣寄；好了之後又記進資料庫", async (b) => {
+    let free!: () => void, opened = 0, closed = 0;
+    const gate = new Promise<void>((r) => { free = r; });
+    b.m.use({ to: TO, sender: b.sender, on: { end: async () => {}, tx: async (run) => { opened++; await gate; try { return await w.app.tx(run); } finally { closed++; } } }, now: Date.now, wait: 100 });
+    try {
+      await b.m.tell("ai_failed");
+      const from = Date.now();
+      await Promise.all(Array.from({ length: 20 }, () => b.m.tell("db_error")));
+      await b.m.flush();
+      assert.ok(Date.now() - from < 3000);
+      assert.equal(opened, 1, `卡住時開了 ${opened} 條連線`);
+      assert.ok(b.mails.some((m) => m.text.includes("ai_failed")) && b.mails.some((m) => m.text.includes("db_down")));
+    } finally { free(); while (closed < opened) await new Promise((r) => setTimeout(r, 10)); }
+    await b.m.tell("mail_failed");
+    await b.m.idle();
+    assert.ok((await b.rows()).some((r) => r.code === "mail_failed"), "資料庫好了還在用記憶體");
+  });
   check("沒有收件人或還沒有寄送服務：照樣記次數，不寄；之後設好就寄得出來", async (b) => {
     for (const more of [{ to: null }, { sender: null }]) { b.m.use({ to: TO, sender: b.sender, on: w.app, now: Date.now, ...more }); await b.m.tell("db_error"); await b.m.flush(); }
     assert.deepEqual([b.mails.length, await b.counts()], [0, { db_error: 2 }]);
@@ -253,5 +289,47 @@ describe("接在哪些地方", () => {
       assert.equal(b.mails.length, 2);
       assert.doesNotMatch(await r.text(), /alert|db_error/);
     } finally { delete process.env.CRON_SECRET; delete process.env.IV_DATA; await (await db()).end(); }
+  });
+  // 170 秒是 tests/pay-ops.test.ts 查過的上限；這裡量通知全部卡住時，這個網址另外要多久
+  check("收款排程：綠界最慢、通知又全部卡住，加起來離平台強制停止還有 10 秒以上", async (b) => {
+    const route = await part<{ GET: (r: Request) => Promise<Response>; maxDuration: number }>("app/pay/sweep/route.ts", "GET"), kept = globalThis as unknown as { ivDb?: Promise<Db> };
+    b.sender.mode = "hang";
+    b.m.use({ to: TO, sender: b.sender, on: { end: async () => {}, tx: () => new Promise(() => {}) }, now: Date.now });
+    process.env.CRON_SECRET = "fake-cron-secret-0000";
+    kept.ivDb = Promise.resolve(w.app);
+    try {
+      void b.m.tell("db_error");
+      const from = Date.now(), r = await route.GET(new Request("http://localhost/pay/sweep", { headers: { authorization: "Bearer fake-cron-secret-0000" } })), took = Date.now() - from;
+      assert.ok([200, 500].includes(r.status));
+      assert.ok(170_000 + took + 10_000 <= route.maxDuration * 1000, `排程 170 秒加通知 ${Math.round(took / 1000)} 秒，maxDuration 只有 ${route.maxDuration} 秒`);
+    } finally { delete process.env.CRON_SECRET; delete kept.ivDb; }
+  });
+  check("每天的結案排程最後也寄：回覆不變；沒有密碼的不能觸發；結案沒做成也寄；寄不出去時回覆照舊", async (b) => {
+    const { GET } = await part<{ GET: (r: Request) => Promise<Response> }>("app/closing/sweep/route.ts", "GET"), kept = globalThis as unknown as { ivJob?: Promise<Db> };
+    const call = async (key = "fake-job-secret-0000") => { const r = await GET(new Request("http://localhost/closing/sweep", { headers: { authorization: `Bearer ${key}` } })); return [r.status, await r.text()]; };
+    /** 一小時內的第二次只記著，等下一次排程。 */
+    const wait = async () => { await b.m.tell("db_error"); await b.m.tell("db_error"); b.later(HOUR); return b.mails.length; };
+    process.env.JOB_CRON_SECRET = "fake-job-secret-0000";
+    await w.sys("grant iv_job to current_user with inherit false, set true");
+    kept.ivJob = Promise.resolve(jobDb(w.owner));
+    try {
+      const plain = await call();
+      assert.deepEqual([plain[0], b.mails.length], [200, 0]);
+      const n = await wait();
+      assert.equal((await call("wrong"))[0], 401);
+      assert.equal(b.mails.length, n, "沒有密碼的不能觸發");
+      assert.deepEqual(await call(), plain, "回覆變了");
+      assert.equal(b.mails.length, n + 1);
+      // 這個代碼不會自己再通知一次，所以寄出去的一定是排程最後那一步
+      kept.ivJob = Promise.resolve({ tx: async () => { throw Object.assign(new Error("虛構秘密"), { code: "42501" }); }, end: async () => {} });
+      const m = await wait();
+      assert.deepEqual(await call(), [500, JSON.stringify({ error: messageOf("unavailable") })]);
+      assert.equal(b.mails.length, m + 1, "結案沒做成時沒有寄");
+      kept.ivJob = Promise.resolve(jobDb(w.owner));
+      b.sender.mode = "hang";
+      await wait();
+      assert.deepEqual(await call(), plain, "寄不出去改到了回覆");
+      assert.ok((await b.rows()).some((r) => r.code === "db_error" && r.count > 0), "沒寄成的次數要留著");
+    } finally { delete process.env.JOB_CRON_SECRET; delete kept.ivJob; }
   });
 });

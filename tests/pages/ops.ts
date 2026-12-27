@@ -1,28 +1,45 @@
 // 停止 AI、停止新公司登記時的畫面（真瀏覽器）。由 npm run test:pages 與 node tests/ops-verify.ts 執行。寫功能的人不能改這個檔。
-// 畫面的約定：停止 AI 時，職缺頁與應徵者頁寫出「AI」「暫停」，沒有 AI 按鈕，手動的都照常；/signup 停止時寫「暫停註冊」，沒有表單，登入照常。
-// 停止不必重新部署：開關直接改資料庫，下一次載入就要變。已經開著的頁面按下去也要說清楚，填的內容留著。
+// 畫面的約定：停止 AI 時，職缺頁、應徵者頁與評分頁（交分後）寫出「AI」「暫停」，沒有 AI 按鈕，手動的都照常；/signup 停止時寫「暫停註冊」，沒有表單，登入照常。
+// 停止不必重新部署：開關直接改資料庫，下一次載入就要變。已經開著的頁面按下去也要說清楚，填的內容留著。每個入口都要按過，清單在 tests/ops-ai-kit.ts。
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import type { Locator, Page } from "playwright";
+import type { Db } from "../../core/db.ts";
+import { openCompany } from "../../core/tenants.ts";
 import type { Pages } from "../../scripts/pages-kit.ts";
 import { fixtures } from "../candidates-kit.ts";
-import { button, field, group, newJob, press, reply, said, save } from "../jobs-pages-kit.ts";
+import { openJob } from "./candidates.ts";
+import { button, field, group, newJob, press, reply, save } from "../jobs-pages-kit.ts";
+import { ENTRIES } from "../ops-ai-kit.ts";
+import { strict } from "../pages-strict.ts";
+import { reply as scored, scoreKit } from "../scores-kit.ts";
 import { taxId } from "../signup-kit.ts";
 
-export default async function ops(t: Pages) {
+type Who = { me: string; tenant: string };
+async function ops(t: Pages) {
   const turn = (name: "ai" | "signup", stopped: boolean) => t.db("update iv.ops_switches set stopped = $2 where name = $1", [name, stopped]);
   const paused = /AI[^。]*暫停/, tag = randomUUID().slice(0, 8), f = fixtures(t.db);
   assert.ok((await t.db("select to_regclass('iv.ops_switches') as x"))[0]!.x, "還沒有 db/0011_ops.sql");
+  const pressed: string[] = [];
+  /** 停止前就打開的頁面，停止後才按：伺服器說暫停，畫面也說；不會怪用量。 */
+  const old = async (url: string, page: Page, b: Locator) => {
+    await b.waitFor();
+    await turn("ai", true);
+    const [r] = await Promise.all([page.waitForResponse((x) => new URL(x.url()).pathname === url), press(page, b)]), got = (await r.json()) as { ok?: string; error?: string; data?: unknown };
+    assert.deepEqual([r.status(), got.ok, got.data], [200, undefined, undefined], url);
+    assert.match(got.error!, paused, url);
+    assert.match(got.error!, /手動/, url);
+    assert.doesNotMatch(got.error!, /上限|下個月/, url);
+    await page.getByRole("alert").filter({ hasText: got.error! }).first().waitFor();
+    pressed.push(url);
+  };
   try {
     // ---- 職缺頁：先開著一頁，再停止 ----
     const page = await t.as("lead@a.test");
     page.on("dialog", (d) => void d.accept());
     const url = await newJob(t, page, `停止 AI 時手動寫 ${tag}`), ai = button(page, "用 AI 產生");
     t.answer("standard", reply());
-    await ai.waitFor();
-    await turn("ai", true);
-    await press(page, ai);
-    await page.getByRole("alert").filter({ hasText: paused }).first().waitFor();
-    assert.doesNotMatch(await said(page, "alert").innerText(), /上限|下個月/);
+    await old("/jobs/ask", page, ai);
     assert.equal(await group(page, 1).count(), 0, "停止了還填進草稿");
     await page.reload();
     await page.getByText(paused).first().waitFor();
@@ -39,6 +56,17 @@ export default async function ops(t: Pages) {
     await f.link(tenant_id, id, notice);
     await f.consent(tenant_id, id, notice, "ai_score");
     await f.resume(tenant_id, id, "虛構履歷：帶領 8 人團隊。");
+    // 先開著一頁、看過遮蔽的內容，再停止
+    await turn("ai", false);
+    t.answer("resume", { follow_ups: [{ ask: "AI 寫的追問", quote: "帶領 8 人團隊" }] });
+    await page.goto(`${t.base}/candidates/${id}`);
+    const asked = page.getByLabel(/^追問/).first();
+    await asked.fill("停止前就在寫的追問");
+    await button(page, "請 AI").click();
+    await old("/candidates/suggest", page, button(page, "確認"));
+    assert.equal(await asked.inputValue(), "停止前就在寫的追問", "填的內容不見了");
+    assert.ok(!(await page.locator("main").innerText()).includes("AI 草稿"));
+    assert.ok(!JSON.stringify(await t.db("select follow_ups from iv.resumes where candidate_id = $1", [id])).includes("AI 寫的追問"));
     await page.goto(`${t.base}/candidates/${id}`);
     await page.getByText(paused).first().waitFor();
     const ask = page.getByRole("button", { name: /^請 AI/ });
@@ -51,6 +79,45 @@ export default async function ops(t: Pages) {
     await page.goto(url);
     await ai.waitFor();
     assert.equal(await page.getByText(paused).count(), 0);
+
+    // ---- 評分頁：負責人先開著一頁再停止；面試官手動評分、存草稿、交分都照常 ----
+    const site: Db = { tx: (run) => run(t.db), end: async () => {} }, k = scoreKit(() => site), mail = (who: string) => `${who}@s${tag}.test`;
+    const { tenant, ids } = await openCompany(site, `停止評分公司 ${tag}`, [{ email: mail("admin"), name: "管理員", admin: true }, { email: mail("lead"), name: "負責人", hire: true }, { email: mail("other"), name: "別的負責人", hire: true }, { email: mail("peer"), name: "另一位面試官" }, { email: mail("iv"), name: "面試官" }]);
+    const [admin, lead, other, onJob, iv] = ids.map((me) => ({ me, tenant })) as [Who, Who, Who, Who, Who];
+    const r = await k.interview(await k.company({ tenant, admin, lead, other, onJob, iv, job: await openJob(t, tenant, lead.me, "門市主管（停止 AI）"), job2: await openJob(t, tenant, other.me, "會計") })), sheet = `${t.base}/scores/${r.id}`;
+    const boss = await t.as(mail("lead")), rater = await t.as(mail("iv")), machine = (at: Page) => at.getByRole("region", { name: /^AI 參考分數/ });
+    const until = async (what: string, ok: () => Promise<boolean>) => { for (let i = 0; !(await ok()); i++) { assert.ok(i < 100, what); await rater.waitForTimeout(100); } };
+    for (const p of [boss, rater]) p.on("dialog", (d) => void d.accept());
+    t.answer("score", scored());
+    await boss.goto(sheet);
+    const please = button(boss, "請 AI");
+    await old("/scores/ask", boss, please);
+    assert.equal((await k.machine(r)).length, 0, "停止了還存 AI 分數");
+    await until("按了被擋之後，按鈕要停用或拿掉，不用重新整理", async () => (await please.count()) === 0 || please.isDisabled());
+    await machine(boss).getByText(paused).first().waitFor(); // 停用之後原因還看得到
+    await boss.reload();
+    await machine(boss).getByText(paused).first().waitFor();
+    assert.equal(await please.count(), 0, "停止時還有 AI 按鈕");
+    await t.look(boss, "ops-ai-scores");
+    await rater.goto(sheet);
+    assert.equal(await machine(rater).count(), 0, "還沒交分的不能看到 AI 那一區");
+    const pick = (n: number) => group(rater, n).getByLabel(/^分數/);
+    await pick(1).selectOption("4");
+    await group(rater, 1).getByLabel(/^理由/).fill("停止時手動寫的理由");
+    await button(rater, "存草稿").click();
+    await until("停止時草稿沒有存到", async () => JSON.stringify(await k.plain(r, iv)).includes("停止時手動寫的理由"));
+    for (const n of [2, 3, 4]) await pick(n).selectOption("3");
+    await press(rater, button(rater, "交分"));
+    await until("停止時交不出去", async () => { const x = await k.mine(r, iv); return x.length === 4 && x.every((y) => y.submitted_at); });
+    await machine(rater).getByText(paused).first().waitFor();
+    assert.equal(await button(rater, "請 AI").count(), 0);
+    await turn("ai", false);
+    await boss.reload();
+    await please.click();
+    await machine(boss).getByText("理由1").first().waitFor();
+    assert.equal((await k.machine(r)).length, 4, "恢復後要能用");
+    assert.equal(await boss.getByText(paused).count(), 0);
+    assert.deepEqual(pressed.sort(), Object.keys(ENTRIES).sort(), "有入口沒有從舊頁面按過");
 
     // ---- 註冊頁：先開著填好，再停止 ----
     const visitor = await (await t.browser.newContext({ viewport: { width: 375, height: 700 } })).newPage(), company = `虛構停止門市 ${tag}`;
@@ -79,3 +146,5 @@ export default async function ops(t: Pages) {
     await turn("signup", false);
   }
 }
+
+export default strict(ops);

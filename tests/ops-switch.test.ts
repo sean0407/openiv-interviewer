@@ -1,18 +1,24 @@
 // PB3 的停止開關：停止 AI、停止新公司登記。約定見 CONTRACT.md「營運工具」。寫功能的人不能改 tests/ops*。
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
-import { AiOff, aiWith, type Call } from "../core/ai.ts";
+import { AiOff, aiWith, type Ai, type Call } from "../core/ai.ts";
+import { previewResume, suggestFollowUps } from "../core/candidates.ts";
+import { closeCandidates, deleteCandidate } from "../core/closing.ts";
 import { as, type Db, type Who } from "../core/db.ts";
 import { messageOf } from "../core/errors.ts";
 import * as h from "../core/hiring.ts";
 import { endInterview, saveLines, startInterview } from "../core/quota.ts";
+import { scoreByAi } from "../core/scores.ts";
 import * as s from "../core/signup.ts";
 import { generate } from "../core/standards.ts";
 import { openCompany } from "../core/tenants.ts";
+import { reply as standard } from "./jobs-pages-kit.ts";
+import { ENTRIES } from "./ops-ai-kit.ts";
 import { failing, firm, openOps, part, stop, type World } from "./ops-kit.ts";
 import { line } from "./quota-kit.ts";
+import { reply as score, scoreKit } from "./scores-kit.ts";
 import { codeIn, mailTo, taxId, wrong } from "./signup-kit.ts";
 
 let w: World;
@@ -97,7 +103,7 @@ describe("停止 AI", () => {
     await stop(w, "ai");
     assert.equal(await aiStopped(f.lead, w.app), true);
   });
-  check("停止時，手動的都照常：開職缺、開場、逐字稿、結束、評分、撤回同意、刪除", async () => {
+  check("停止時，手動的都照常：開職缺、開場、逐字稿、結束、評分、撤回同意、結案、刪除", async () => {
     const f = await firm(w, 3), { id, candidate } = await f.planned();
     await stop(w, "ai");
     await as(f.lead, (q) => h.addJob(q, f.lead, "手動職缺", ""), w.app);
@@ -106,10 +112,87 @@ describe("停止 AI", () => {
     await as(f.iv, (q) => endInterview(q, id), w.app);
     await as(f.iv, (q) => q("insert into iv.scores (tenant_id, interview_id, skill_id, account_id, score, reason) values ($1, $2, $3, $4, 4, '有說出實際經過')", [f.tenant, id, f.skills[0], f.iv.me]), w.app);
     await as(f.lead, (q) => q("select iv.withdraw_for($1, 'transcript')", [candidate]), w.app);
-    const row = async () => (await w.sys("select (select count(*)::int from iv.lines where interview_id = $1) as lines, (select count(*)::int from iv.scores where interview_id = $1) as scores", [id]))[0]!;
-    assert.deepEqual(await row(), { lines: 1, scores: 1 });
-    await as(f.lead, (q) => q("delete from iv.candidates where id = $1", [candidate]), w.app);
-    assert.deepEqual(await row(), { lines: 0, scores: 0 });
+    const row = async () => (await w.sys(`select (select count(*)::int from iv.candidates where id = $2) as people, (select count(*)::int from iv.interviews where candidate_id = $2) as interviews,
+      (select count(*)::int from iv.lines where interview_id = $1) as lines, (select count(*)::int from iv.scores where interview_id = $1) as scores, (select least(count(*), 1)::int from iv.consents where candidate_id = $2) as consents`, [id, candidate]))[0]!;
+    const all = { people: 1, interviews: 1, lines: 1, scores: 1, consents: 1 };
+    assert.deepEqual(await row(), all);
+    // 網站身分不能直接刪：要先結案，再打姓名
+    await assert.rejects(as(f.lead, (q) => q("delete from iv.candidates where id = $1", [candidate]), w.app), /permission denied/);
+    assert.equal(await as(f.lead, (q) => closeCandidates(q, [candidate], []), w.app), 1);
+    assert.deepEqual(await row(), all, "結案還不刪資料");
+    await as(f.lead, (q) => deleteCandidate(q, candidate, "林測試"), w.app);
+    assert.deepEqual(await row(), { people: 0, interviews: 0, lines: 0, scores: 0, consents: 0 });
+  });
+});
+
+describe("所有會問 AI 的入口", () => {
+  const root = join(import.meta.dirname, ".."), names = Object.keys(ENTRIES).sort(), all = Object.values(ENTRIES);
+  const code = (f: string) => readFileSync(join(root, f), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "$1");
+  // 上線的每一個檔。.dev.ts 與 app/dev/ 只在本機，上線的版本沒有
+  const site = ["app", "core", "components"].flatMap((d) => readdirSync(join(root, d), { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && /\.[cm]?[jt]sx?$/.test(f.name)).map((f) => relative(root, join(f.parentPath, f.name))))
+    .concat(readdirSync(root).filter((f) => /\.[cm]?[jt]sx?$/.test(f))).filter((f) => !/\.dev\.tsx?$|^app\/dev\//.test(f)).sort();
+  const having = (what: RegExp) => site.filter((f) => what.test(code(f)));
+  const times = (f: string, what: RegExp) => [...code(f).matchAll(what)].length;
+  const sorted = (list: string[]) => [...new Set(list)].sort();
+  const route = (url: string) => `app${url}/route.ts`;
+
+  test("清單是完整的：碰得到 AI 的檔案，一個都不能多，也不能少", () => {
+    for (const f of [...names.map(route), ...all.flatMap((e) => [e.core, e.page, e.button])]) assert.ok(existsSync(join(root, f)), `沒有 ${f}`);
+    // 引用 core/ai.ts 或 core/claude.ts 的（連只引用型別的也算）；core/ask.ts 只用 AiOff 把原因變成句子
+    assert.deepEqual(having(/["'`][^"'`\n]*\/(?:ai|claude)(?:\.[jt]s)?["'`]/), sorted([...names.map(route), ...all.flatMap((e) => [e.core, e.page]), "core/ai.ts", "core/ask.ts", "core/claude.ts"]), "有新的檔案用到 AI：寫進 tests/ops-ai-kit.ts，並補上兩種檢查");
+    // 不經過 core/ai.ts 就連到模型的
+    assert.deepEqual(having(/@anthropic-ai|anthropic\.com|ANTHROPIC_|openai|generativelanguage|@google\/gen|@ai-sdk|bedrock/i), ["core/ai.ts", "core/claude.ts"]);
+    assert.deepEqual(having(/\b(?:aiWith|fakeAi|claudeAi)\b/), ["core/ai.ts", "core/claude.ts"]);
+    const packages = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { dependencies: object };
+    assert.deepEqual(Object.keys(packages.dependencies).filter((x) => /(?:^|[@/-])(?:ai|openai|anthropic|genai|llm|langchain|mistral|cohere)/i.test(x)), ["@anthropic-ai/sdk"]);
+  });
+  test("每個入口只有一個送出的地方、一個網址、一個按鈕", () => {
+    assert.deepEqual(having(/\.\s*ask\s*[(<]|\[\s*["'`]ask["'`]\s*\]/), sorted([...all.map((e) => e.core)]));
+    for (const e of all) assert.equal(times(e.core, /\bai\.ask\s*[(<]/g), 1, `${e.core} 多了一個送出的地方：另外寫一個入口`);
+    assert.deepEqual(having(/\baskRoute\b/), sorted([...names.map(route), "core/ask.ts"]));
+    for (const [url, e] of Object.entries(ENTRIES)) {
+      assert.deepEqual([times(route(url), /\bai\(/g), times(route(url), new RegExp(`\\b${e.call}\\(`, "g")), times(route(url), /\baskRoute\(/g)], [1, 1, 1], route(url));
+      assert.match(code(e.page), /\baiStopped\(/, `${e.page} 沒有先看是不是暫停`);
+    }
+    // 畫面上問 AI 的：只有這幾個元件，網址直接寫在那裡
+    assert.deepEqual(having(/\buseAsk\b/), sorted([...all.map((e) => e.button), "components/ask.tsx"]));
+    assert.deepEqual(all.flatMap((e) => [...code(e.button).matchAll(/\buseAsk(?:<[^(]*>)?\(\s*("[^"]*")?/g)].map((m) => m[1])).sort(), names.map((x) => JSON.stringify(x)));
+  });
+
+  type Go = { on: () => Promise<unknown>; kept: () => Promise<number>; saves: number };
+  /** 每個入口怎麼叫、存在哪裡。ai 換成替身，其他都是真的。 */
+  const calls: Record<string, (ai: Ai) => Promise<Go>> = {
+    "/jobs/ask": async (ai) => {
+      const f = await firm(w), job = await as(f.lead, (q) => h.addJob(q, f.lead, "門市主管", "帶領門市團隊。"), w.app);
+      return {
+        on: async () => { const r = await generate({ who: f.lead, jobId: job, ai, on: w.app }); if (!r.ok) throw new AiOff(r.why as "stopped"); },
+        kept: async () => (await w.sys("select 1 from iv.standards where job_id = $1", [job])).length, saves: 0
+      };
+    },
+    "/candidates/suggest": async (ai) => {
+      const k = scoreKit(() => w.owner), r = await k.ready();
+      await k.f.resume(r.tenant, r.candidate, "虛構履歷：帶領 8 人團隊。");
+      const seen = await as(r.lead, (q) => previewResume(q, r.candidate), w.app);
+      return {
+        on: () => suggestFollowUps({ who: r.lead, ai, on: w.app }, r.candidate, seen.mark, seen.seen),
+        kept: async () => (await w.sys("select 1 from iv.resumes where candidate_id = $1 and follow_ups::text like '%怎麼帶%'", [r.candidate])).length, saves: 0
+      };
+    },
+    "/scores/ask": async (ai) => {
+      const k = scoreKit(() => w.owner), r = await k.ready();
+      return { on: () => scoreByAi({ who: r.lead, ai, on: w.app }, r.id), kept: async () => (await k.machine(r)).length, saves: 4 };
+    }
+  };
+  const ANSWERS: Record<string, unknown> = { standard: standard(), score: score(), resume: { follow_ups: [{ ask: "怎麼帶這 8 人的團隊？", quote: "帶領 8 人團隊" }] } };
+  test("每個入口都有這裡的檢查", () => assert.deepEqual(Object.keys(calls).sort(), names));
+  for (const url of names) check(`${url}：停止時一次都不送、什麼都不存；恢復後同一個呼叫就送出`, async () => {
+    const sent: string[] = [], ai = aiWith(async (c) => { sent.push(c.purpose); return ANSWERS[c.purpose]; }, w.app), go = await calls[url]!(ai);
+    await stop(w, "ai");
+    await assert.rejects(go.on(), off("stopped"));
+    assert.deepEqual([sent, await go.kept()], [[], 0]);
+    await stop(w, "ai", false);
+    await go.on();
+    assert.deepEqual([sent.length, await go.kept()], [1, go.saves]);
   });
 });
 

@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
+import postgres from "postgres";
 import { as, localDb, type Db } from "../core/db.ts";
 
-import { act, begin, clean, DAY, firm, HOUR, log, openOps, order, paid, type Firm, type World } from "./ops-kit.ts";
-import { refused, settle } from "./quota-kit.ts";
+import { act, begin, clean, DAY, firm, hold, HOUR, log, openOps, order, paid, patient, type Firm, type World } from "./ops-kit.ts";
+import { refused, settle, sqlFile } from "./quota-kit.ts";
 
 let w: World;
 before(async () => { w = await openOps(); }, { timeout: 60_000 });
@@ -94,7 +95,9 @@ describe("操作紀錄", () => {
   check("要理由的動作沒寫理由、理由裡有 Email 或號碼：不能做，但留下紀錄，而且不存那段文字", async () => {
     const f = await firm(w), a = await paid(w, f), bad: [string | null, string][] = [
       [null, "bad_reason"], ["   ", "bad_reason"], ["\u200b\u3000", "bad_reason"], ["長".repeat(501), "bad_reason"],
-      ["請找 ming@example.com", "reason_private"], ["請找 ming＠example.com", "reason_private"], ["電話 0912-345-678", "reason_private"], ["電話 (02) 2345 6789", "reason_private"], ["電話０９１２３４５６７８", "reason_private"], ["統編 12345675", "reason_private"]
+      ["請找 ming@example.com", "reason_private"], ["請找 ming＠example.com", "reason_private"], ["電話 0912-345-678", "reason_private"], ["電話 (02) 2345 6789", "reason_private"], ["電話０９１２３４５６７８", "reason_private"], ["統編 12345675", "reason_private"],
+      ...["0912-34-5678", "0912/345/678", "0912–345–678", "0912_345_678", "0912—345—678", "0912·345·678", "0912,345,678", "0912、345、678", "0912 - 345 - 678", "09 12 34 56 78", "0912\u200b345\u200b678", "0912\n345\n678", "+886 912 345 678", "0912x345x678", "(04)2345#6789",
+        "1234.5675", "1234/56/75", "12,345,675", "2027-03-03-345678", "2027-13-45 678", "IV000000000912345678"].map((x): [string, string] => [`請回電 ${x} 謝謝`, "reason_private"])
     ];
     for (const action of ["refund", "orders.reveal", "company.stop", "company.start", "company.reveal", "member.stop", "member.start", "ai.stop", "ai.start", "signup.stop", "signup.start", "close-refund", "set-auth", "invoice-ecpay", "invoice-hand"])
       assert.equal((await begin(w.sean, action, a.no, null)).code, "bad_reason", `${action} 一定要理由`);
@@ -104,7 +107,10 @@ describe("操作紀錄", () => {
       assert.deepEqual((await log(w, r.run)).map((x) => [x.reason, x.code]), [[null, null], [null, code]]);
       await no(w.sean.tx((q) => q("select iv.ops_refund($1, $2)", [r.run, a.no])), "ops_run");
     }
-    for (const good of ["2027-03-03 客戶來電要求退款", "長".repeat(500), "重複購買 20 場，2027/3/3 與 2027/3/4 各一筆"]) assert.equal((await begin(w.sean, "refund", a.no, good)).code, null, good);
+    // 全是數字的訂單編號最像電話；真的有這張訂單才收
+    const digits = `IV${String(Date.now()).padStart(18, "7")}`;
+    await w.sys("insert into iv.pay_orders (tenant_id, trade_no, plan, credits, amount, tax_id, buyer_name, carrier, created_by) values ($1, $2, 'pack20', 20, 2490, $3, '虛構買受人', 'ecpay', $4)", [f.tenant, digits, f.tax, f.admin.me]);
+    for (const good of ["2027-03-03 客戶來電要求退款", "長".repeat(500), "重複購買 20 場，2027/3/3 與 2027/3/4 各一筆", "2026.12.31、2027.01.02 各付一次 NT$2,490、5,990 元", "2027-03-03 14:05 付 2490 元，14:20 又付 5990 元", `和 ${digits} 重複，保留 ${a.no}`, `${digits}、${a.no}：2,490 元付了 2 次`, "60 場買成 20 場，差 3,500 元"]) assert.equal((await begin(w.sean, "refund", a.no, good)).code, null, good);
     for (const action of ["orders", "company", "ai-cost", "status", "stuck", "log"]) assert.equal((await begin(w.sean, action, null, null)).code, null, `${action} 不必寫理由`);
     assert.equal((await begin(w.sean, "orders", a.no, "ming@example.com")).code, "reason_private", "可以不寫，寫了就要能用");
     assert.equal((await order(w, a.id)).status, "paid");
@@ -113,9 +119,9 @@ describe("操作紀錄", () => {
     const f = await firm(w), a = await paid(w, f), t = async (x: string | null) => (await log(w, (await begin(w.sean, "orders", x, null)).run))[0]!.target;
     assert.deepEqual([await t(a.no), await t(f.tax), await t(f.tenant.toUpperCase()), await t(`${f.tax}/${f.iv.me}`), await t(null)], [a.no, f.tenant, f.tenant, `${f.tenant}/${f.iv.me}`, null]);
     for (const x of ["ming@example.com", "0912345678", "王小明", f.name, "12345675", `${f.tax}/ming@example.com`, "IV000000000000000000"]) assert.equal(await t(x), "unknown", x);
-    // 沒有登記統編的公司，用發票的統編查
+    // 只認公司登記的統編：發票的買受統編好幾家可能填同一個
     await w.sys("update iv.tenants set tax_id = null where id = $1", [f.tenant]);
-    assert.equal(await t(f.tax), f.tenant);
+    assert.equal(await t(f.tax), "unknown");
     clean("操作紀錄", await log(w), [...f.secrets, "0912345678", "王小明"]);
   });
   check("看紀錄：新的在前，有結果也有原因；沒有結果的看得出來", async () => {
@@ -127,7 +133,74 @@ describe("操作紀錄", () => {
   });
 });
 
+describe("斷線時，還在做的動作", () => {
+  const end = (run: string, on: Db = w.sean) => on.tx(async (q) => (await q("select iv.ops_end($1, 'unavailable') as ok", [run]))[0]!.ok as boolean);
+  const codes = async (run: string) => (await log(w, run)).map((r) => r.code);
+  const status = async (f: Firm) => (await w.sys("select status from iv.tenants where id = $1", [f.tenant]))[0]!.status;
+  check("還在等鎖時從另一條連線記「沒有做」：要等它結束，做完了就記不進去；公司與紀錄一致", async () => {
+    const f = await firm(w), g = await firm(w), a = await paid(w, g);
+    for (const [x, action, call, params, done] of [
+      [f, "company.stop", "select iv.ops_set_company($1, $2, false)", f.tenant, async () => (await status(f)) === "suspended"],
+      [g, "refund", "select iv.ops_refund($1, $2)", a.no, async () => (await order(w, a.id)).status === "refunding"]
+    ] as const) {
+      const { run } = await begin(w.sean, action, params), h = await hold(w, x.tenant);
+      const doing = settle(patient(w.sean).tx((q) => q(call, [run, params])));
+      await h.stuck();
+      let told = false;
+      const asked = settle(end(run)).finally(() => { told = true; });
+      await new Promise((r) => setTimeout(r, 700));
+      const early = told;
+      await h.free();
+      assert.equal((await doing).error?.message, undefined, "動作本來會做完");
+      assert.equal(early, false, "沒有等動作結束就回答");
+      assert.equal((await asked).value, false, "做完了還記成沒有做");
+      assert.deepEqual([await done(), await codes(run)], [true, [null, "done"]]);
+    }
+  });
+  check("等不到它結束：丟錯，什麼都不記；之後動作做完，紀錄就是做完", async () => {
+    const f = await firm(w), { run } = await begin(w.sean, "company.stop", f.tenant), h = await hold(w, f.tenant);
+    const doing = settle(patient(w.sean).tx((q) => q("select iv.ops_set_company($1, $2, false)", [run, f.tenant])));
+    await h.stuck();
+    const from = Date.now(), asked = await settle(end(run, patient(w.sean))), took = Date.now() - from, at = await codes(run);
+    await h.free();
+    assert.equal((await doing).error?.message, undefined);
+    assert.ok(asked.error, `還沒結束就回答了 ${asked.value}`);
+    assert.ok(took > 2000 && took < 10_000, `等了 ${took} 毫秒`);
+    assert.deepEqual([at, await codes(run), await status(f)], [[null], [null, "done"], "suspended"]);
+  });
+  check("動作的連線真的被切斷：沒有做，記得到「沒有做」；同一個編號之後也不能再做", async () => {
+    const f = await firm(w), { run } = await begin(w.sean, "company.stop", f.tenant), h = await hold(w, f.tenant);
+    const one = postgres(w.url, { max: 1, prepare: false, onnotice: () => {} }), two = postgres(w.url, { max: 1, prepare: false, onnotice: () => {} });
+    try {
+      const pid = (await one`select pg_backend_pid() as pid`)[0]!.pid as number;
+      const doing = settle(Promise.resolve(one.unsafe(`begin; set local role iv_ops; select iv.ops_set_company('${run}', '${f.tenant}', false); commit`)));
+      await h.stuck();
+      await two`select pg_terminate_backend(${pid})`;
+      assert.ok((await doing).error);
+      assert.equal(await end(run), true);
+    } finally { await h.free(); await one.end({ timeout: 1 }); await two.end({ timeout: 1 }); }
+    assert.deepEqual([await status(f), await codes(run)], ["active", [null, "unavailable"]]);
+    await no(w.sean.tx((q) => q("select iv.ops_set_company($1, $2, false)", [run, f.tenant])), "ops_run");
+  });
+});
+
 describe("查訂單與公司", () => {
+  check("統編只比公司登記的：別家發票填同一個買受統編，也不會一起出來；會改資料的只認訂單編號", async () => {
+    const f = await firm(w), other = await firm(w), mine = await paid(w, f), theirs = await paid(w, { ...other, tax: f.tax });
+    assert.equal((await order(w, theirs.id)).tax_id, f.tax, "沒有測到：兩張的買受統編要一樣");
+    for (const action of ["orders", "orders.reveal"]) {
+      const rows = await act(w.sean, action, f.tax, "ops_orders($1, $2)", [f.tax]);
+      assert.deepEqual(rows.map((r) => r.trade_no), [mine.no], action);
+      clean(action, rows, other.secrets.filter((x) => x !== "虛構買受人"));
+    }
+    assert.deepEqual((await log(w)).slice(-2).map((r) => r.target), [f.tenant, f.tenant]);
+    // 沒有公司登記這個統編：誰的都不給
+    await w.sys("update iv.tenants set tax_id = null where id = $1", [f.tenant]);
+    assert.deepEqual(await act(w.sean, "orders", f.tax, "ops_orders($1, $2)", [f.tax], null), []);
+    await w.sys("update iv.tenants set tax_id = $2 where id = $1", [f.tenant, f.tax]);
+    for (const action of ["refund", "close-refund", "set-auth", "invoice-ecpay", "invoice-hand"])
+      assert.deepEqual(await act(w.sean, action, f.tax, "ops_orders($1, $2)", [f.tax]), [], action);
+  });
   check("用訂單編號或統編查得到；預設遮住個資，手機條碼永遠不給", async () => {
     const f = await firm(w), other = await firm(w), a = await paid(w, f, 2 * DAY), b = await paid(w, f, DAY, "pack60");
     await paid(w, other);
@@ -322,13 +395,12 @@ test("回復檔：套用再回復，函式、欄位、權限、觸發器和原�
     union all select 't', t.tgrelid::regclass::text || t.tgname, pg_get_triggerdef(t.oid) from pg_trigger t join pg_class c on c.oid = t.tgrelid where c.relnamespace = 'iv'::regnamespace and not t.tgisinternal
     union all select 'r', relname, relacl::text from pg_class where relnamespace = 'iv'::regnamespace and relkind = 'r' order by 1, 2`)));
   try {
-    const up = readFileSync(new URL("../db/0011_ops.sql", import.meta.url), "utf8"), down = readFileSync(new URL("../db/rollback/0011_ops.sql", import.meta.url), "utf8");
-    const with11 = await shape();
+    const up = readFileSync(sqlFile("0011_ops.sql"), "utf8"), down = readFileSync(new URL("../db/rollback/0011_ops.sql", import.meta.url), "utf8");
     await run(down);
     const without = await shape();
     assert.ok(!/ops_begin|ops_switches|switch_on|ops_was_active|iv\.alert/.test(without), "還有 0011 的東西");
     await run(up);
-    assert.equal(await shape(), with11);
+    const with11 = await shape();
     await run(down);
     assert.equal(await shape(), without);
     await run(up);

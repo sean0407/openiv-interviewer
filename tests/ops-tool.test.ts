@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { after, before, describe, test } from "node:test";
 import type { Db } from "../core/db.ts";
 import { MESSAGES } from "../core/errors.ts";
-import { act, clean, DAY, failing, firm, HOUR, log, openOps, order, paid, part, type World } from "./ops-kit.ts";
+import { act, clean, DAY, failing, firm, hold, HOUR, log, openOps, order, paid, part, patient, type Firm, type World } from "./ops-kit.ts";
 
 let w: World;
 before(async () => { w = await openOps(); }, { timeout: 60_000 });
@@ -99,6 +99,8 @@ describe("會改資料的", () => {
       assert.ok(r.text.includes(MESSAGES[code]!), r.text);
       assert.deepEqual(r.log, pair("refund", a.no, null, code));
       clean("印出來的", r.text, ["ming@example.com"]);
+      // 正常的日期與金額也可能被當成號碼，所以要說怎麼改寫
+      if (code === "reason_private") for (const x of [/2,490 元/, /\d{4}-\d{2}-\d{2}/]) assert.match(r.text, x, "沒有說怎麼改寫");
     }
     assert.equal((await order(w, a.id)).status, "paid");
   });
@@ -160,7 +162,69 @@ describe("會改資料的", () => {
   });
 });
 
+describe("先看的時候就說做不到", () => {
+  /** 載具存在綠界的訂單，不是手機條碼。 */
+  const stored = async (f: Firm) => {
+    const no = `IV${"E".repeat(8)}${String(Date.now()).slice(-10)}`;
+    const id = (await w.sys("insert into iv.pay_orders (tenant_id, trade_no, plan, credits, amount, tax_id, buyer_name, carrier, created_by) values ($1, $2, 'pack20', 20, 2490, $3, '虛構買受人', 'ecpay', $4) returning id", [f.tenant, no, f.tax, f.admin.me]))[0]!.id as string;
+    await w.sys("select iv.pay_paid($1, 2490, $2, '777001', now())", [no, `E${no}`.slice(0, 20)]);
+    return { id, no };
+  };
+  check("唯一的管理員、剛送出的退款與發票、單號用過或不能改、不是手機條碼：預覽和真的做，說的原因一樣，什麼都沒變", async () => {
+    const f = await firm(w), sent = await paid(w, f), blank = await paid(w, f, 0, "pack20", null), taken = await paid(w, f, 0, "pack20", "55501234"), own = await stored(f), busy = await paid(w, f), moved = await paid(w, f);
+    for (const x of [sent, blank]) await act(w.sean, "refund", x.no, "ops_refund($1, $2)", [x.no]);
+    await w.sys("update iv.pay_orders set tried_at = now() where id = $1", [sent.id]);
+    await w.sys("update iv.pay_invoices set tried_at = now() where order_id = $1", [busy.id]);
+    assert.equal((await run(["invoice-ecpay", moved.no, ...WHY, "--yes"])).exit, 0);
+    const state = async () => JSON.stringify(await w.sys(`select (select jsonb_agg(o order by o.id) from iv.pay_orders o where tenant_id = $1) as o, (select jsonb_agg(v order by v.order_id) from iv.pay_invoices v join iv.pay_orders o on o.id = v.order_id where o.tenant_id = $1) as v,
+      (select jsonb_agg(m order by m.account_id) from iv.memberships m where tenant_id = $1) as m, (select count(*) from iv.quota_ledger where tenant_id = $1) as l`, [f.tenant]));
+    const was = await state(), wrong: string[] = [];
+    for (const [args, code] of [
+      [["member-stop", f.tax, f.admin.me], "last_admin"], [["close-refund", sent.no, "refunded"], "refund_busy"], [["close-refund", sent.no, "not-refunded"], "refund_busy"],
+      [["set-auth", blank.no, "55501234"], "auth_taken"], [["set-auth", blank.no, "0055501234"], "auth_taken"], [["set-auth", taken.no, "999111"], "auth_state"], [["set-auth", blank.no, "000"], "pay_mismatch"],
+      [["invoice-ecpay", own.no], "invoice_state"], [["invoice-ecpay", moved.no], "invoice_state"], [["invoice-ecpay", busy.no], "invoice_busy"],
+      [["invoice-hand", busy.no, "issued", "AB12345678", new Date().toISOString()], "invoice_busy"]
+    ] as const) for (const more of [[], ["--yes"]]) {
+      const r = await run([...args, ...WHY, ...more]), got = r.log[1]?.[4];
+      if (r.exit !== 1 || got !== code || !r.text.includes(MESSAGES[code]!) || r.text.includes("加上 --yes")) wrong.push(`${args[0]} ${more.join("")} 應該是 ${code}，得到 ${got}（${r.exit}）`);
+      clean("印出來的", r.text, f.secrets);
+    }
+    assert.deepEqual(wrong, []);
+    assert.equal(await state(), was, "什麼都不該變");
+  });
+});
+
 describe("打錯與斷線", () => {
+  check("退款與處理卡住的只收訂單編號：給統編、公司代號或別的，就是打錯，不會預覽另一張", async () => {
+    const f = await firm(w), a = await paid(w, f), wrong: string[] = [];
+    let touched = 0;
+    const spy: Db = { end: async () => {}, tx: (r) => { touched++; return w.sean.tx(r); } };
+    for (const key of [f.tax, f.tenant, `${a.no}0`, a.no.toLowerCase(), `${a.no.slice(0, -1)}Z`])
+      for (const rest of [["refund", key], ["close-refund", key, "refunded"], ["set-auth", key, "123"], ["invoice-ecpay", key], ["invoice-hand", key, "void"], ["invoice-hand", key, "issued", "AB12345678", "2027-03-03T14:05"]])
+        for (const more of [[], ["--yes"]]) { const r = await run([...rest, ...WHY, ...more], spy); if (r.exit !== 2 || !r.text) wrong.push(`${rest[0]} ${key.slice(0, 8)}：${r.exit}`); }
+    assert.deepEqual([wrong, touched], [[], 0]);
+  });
+  check("斷線時動作還在資料庫裡等：不能說沒有做；說不確定、先查，之後查得到真的結果", async () => {
+    const f = await firm(w), h = await hold(w, f.tenant);
+    let doing: Promise<unknown> | undefined;
+    /** 動作送出去之後，這一端斷線；資料庫那一端還在做。 */
+    const cut: Db = { end: async () => {}, tx: async (r) => {
+      let hit!: () => void;
+      const sent = new Promise<void>((x) => { hit = x; });
+      const real = patient(w.sean).tx((q) => r(async (sql, params) => { if (/ops_set_company/.test(sql)) hit(); return q(sql, params); }));
+      real.catch(() => {});
+      return Promise.race([real, sent.then(async () => { doing = real; await h.stuck(); throw Object.assign(new Error("connection lost"), { code: "CONNECTION_CLOSED" }); })]) as never;
+    } };
+    const r = await run(["company-stop", f.tenant, ...WHY, "--yes"], cut);
+    await h.free();
+    await doing;
+    assert.equal(r.exit, 1);
+    assert.match(r.text, /不確定/);
+    assert.match(r.text, /先[^。]*(?:查|看)/);
+    assert.doesNotMatch(r.text, /沒有做[：。]/);
+    const [s] = await w.sys("select status from iv.tenants where id = $1", [f.tenant]), last = (await log(w)).filter((x) => x.target === f.tenant).map((x) => x.code);
+    assert.deepEqual([s!.status, last], ["suspended", [null, "done"]]);
+  });
   check("打錯的指令：結束碼 2、印出用法、不碰資料庫", async () => {
     const f = await firm(w), a = await paid(w, f);
     let touched = 0;
