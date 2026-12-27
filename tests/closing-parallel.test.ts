@@ -2,18 +2,17 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import * as c from "../core/closing.ts";
-import type { Db, Query, Who } from "../core/db.ts";
+import { as, jobDb, type Db, type Query, type Who } from "../core/db.ts";
 import { codeOf } from "../core/errors.ts";
 import { assign } from "../core/hiring.ts";
 import type { Staff } from "../core/scores.ts";
 import * as s from "../core/scores.ts";
-import { closingKit, propose } from "./closing-kit.ts";
+import { closingKit } from "./closing-kit.ts";
 import { openPostgres, settle, type Outcome } from "./quota-kit.ts";
 
 let pg: Awaited<ReturnType<typeof openPostgres>>;
 before(async () => {
   pg = await openPostgres();
-  await propose(pg.owner);
   // 只為了測試：網站的登入帳號也能切成 iv_job，真的用好幾條連線跑排程
   await pg.owner.tx((q) => q("grant iv_job to iv_login"));
   await pg.owner.tx((q) => q("grant iv_job to iv_boss with inherit false, set true"));
@@ -73,6 +72,23 @@ test("結案和開始面試：先開始的話結案要重看；先結案就開�
   assert.equal((await k.sys("select iv.pending($1)::int as n", [co.tenant]))[0]!.n, 0);
 });
 
+test("結案和排面試：結案還沒存好時排的要等，然後被拒；先排好的跟著結案一起結束；已結案的人身上不會多出一場", SLOW, async () => {
+  const co = await k.company(), plan = (r: Room): Go => [r.lead, (q) => q("insert into iv.interviews (tenant_id, candidate_id, standard_id, mode) values ($1, $2, $3, 'room')", [r.tenant, r.candidate, r.standard])];
+  const close = (r: Room): Go => [r.lead, (q) => q("select iv.close_candidates(array[$1::uuid], '{}')", [r.candidate])];
+  const left = (r: Room) => k.sys("select 1 from iv.interviews where candidate_id = $1 and status <> 'ended'", [r.candidate]);
+  const a = await k.interview(co, { talk: [] }), x = await pg.inTurn(close(a), plan(a));
+  won(x.first, "結案"); lost(x.second, ["candidate_closed"], "排面試");
+  const b = await k.interview(co, { talk: [] }), y = await pg.inTurn(plan(b), close(b));
+  won(y.first, "排面試"); won(y.second, "結案");
+  assert.deepEqual([await left(a), await left(b)], [[], []]);
+  for (let i = 0; i < ROUNDS; i++) {
+    const r = await k.interview(co, { talk: [] }), [e, z] = await pg.together([close(r), plan(r)]);
+    won(e!, "結案");
+    if (z!.error) lost(z!, ["candidate_closed"], "排面試");
+    assert.deepEqual(await left(r), []);
+  }
+});
+
 test("結案和晚到的句子：不是在結案前存好，就是被拒絕；帳本每場最多扣一次", SLOW, async () => {
   const co = await k.company();
   await k.f.add("quota_ledger", { tenant_id: co.tenant, kind: "trial", amount: 50 });
@@ -113,6 +129,42 @@ test("匯出時別人改決定或交分：讀到的是同一刻的內容", SLOW,
   const x = await pg.inTurn(save(r), [r.lead, (q) => k.insert(q, r, r.lead)]);
   won(x.first, "匯出"); won(x.second, "決定");
   assert.ok(!(x.first.value as c.File).body.includes("\"決定\""));
+});
+
+const line = (r: Room) => k.sys("select id, text from iv.lines where interview_id = $1 and speaker = 'candidate' order by start_ms limit 1", [r.id]);
+const WAITS: [string, { status?: "live" }, (r: Room) => Promise<Go>][] = [
+  ["逐字稿", { status: "live" }, async (r) => [r.iv, (q) => q("insert into iv.lines (tenant_id, interview_id, client_id, speaker, text, start_ms, end_ms) values ($1, $2, gen_random_uuid(), 'candidate', '一句', 0, 1)", [r.tenant, r.id])]],
+  ["新的分數", {}, async (r) => [r.iv, (q) => q("insert into iv.scores (tenant_id, interview_id, account_id, skill_id, score, reason) values ($1, $2, $3, $4, 3, '草稿')", [r.tenant, r.id, r.iv.me, r.skills[0]])]],
+  ["AI 分數", {}, async (r) => { const [l] = await line(r); return [r.lead, (q) => q("insert into iv.ai_scores (tenant_id, interview_id, skill_id, standard_id, score, reason, line_ids, quotes, model) values ($1, $2, $3, $4, 3, '依原話', array[$5::uuid], array[$6::text], 'fake')", [r.tenant, r.id, r.skills[0], r.standard, l!.id, l!.text])]; }]
+];
+for (const [what, how, write] of WAITS) test(`匯出還沒做完時，${what}要等它，不會插進同一份檔案中間`, SLOW, async () => {
+  const co = await k.company();
+  await k.f.add("quota_ledger", { tenant_id: co.tenant, kind: "trial", amount: 50 });
+  const r = await k.interview(co, how), x = await pg.inTurn([r.lead, (q) => q("select iv.note_export($1, 'company')", [r.candidate])], await write(r));
+  won(x.first, "匯出"); won(x.second, what);
+});
+
+test("匯出中途有人交草稿、回覆要求（這兩件不會等匯出）：檔案裡還是同一刻的內容", SLOW, async () => {
+  const co = await k.company(), r = await k.interview(co, { talk: [] }), all = [r.iv, r.peer];
+  for (const who of all) await k.put(r, who, [3, 3, 3, 3], false);
+  await k.f.add("requests", { tenant_id: r.tenant, candidate_id: r.candidate, kind: "review", body: "請再看一次" });
+  // 匯出每問一次資料庫之前，都有人存好一次：交一項分數，同一個交易也把回覆改成同一個版本
+  const drafts = await k.sys("select id from iv.scores where interview_id = $1 order by id", [r.id]);
+  let step = 0;
+  const change = async () => {
+    const d = drafts[step];
+    if (!d) return;
+    step += 1;
+    await pg.owner.tx(async (q) => {
+      await q("update iv.scores set reason = $2, submitted_at = now() where id = $1", [d.id, `第${step}版的分數`]);
+      await q("update iv.requests set result = $2, handled_by = $3 where candidate_id = $1", [r.candidate, `第${step}版的回覆`, r.lead.me]);
+    });
+  };
+  const got = await k.run(r.lead, (q) => c.exportFile(async (sql, params) => { await change(); return q(sql, params); }, r.candidate, "company"));
+  assert.ok(step >= 2, "匯出前後都要有人存東西，這個檢查才算數");
+  const scores = [...got.body.matchAll(/第(\d)版的分數/g)].length, reply = Number(got.body.match(/第(\d)版的回覆/)?.[1] ?? 0);
+  assert.ok(scores > 0);
+  assert.equal(scores, reply, "分數和回覆要是同一刻的");
 });
 
 test("兩人同時刪、連點：只有一個真的刪，另一個說找不到；記錄只有一筆", SLOW, async () => {
@@ -213,4 +265,63 @@ test("本人同意留用和結案同時：不管先後，同意有存就看得�
     assert.equal(!!(await k.closing(r))!.keep_at, !b!.error);
     assert.equal((await k.person(r.lead, r)).kept, !b!.error);
   }
+});
+
+/** 換掉環境變數與記住的連線，做完還原。連線只到本機測試用的 Postgres。 */
+async function env<T>(set: Record<string, string | undefined>, run: () => Promise<T>): Promise<T> {
+  const names = ["DATABASE_URL", "JOB_DATABASE_URL", "NODE_ENV"], old = Object.fromEntries(names.map((n) => [n, process.env[n]]));
+  const kept = globalThis as unknown as { ivDb?: Promise<Db>; ivJob?: Promise<Db> }, was = { ivDb: kept.ivDb, ivJob: kept.ivJob };
+  const put = (v: Record<string, string | undefined>) => { for (const n of names) if (v[n] === undefined) delete process.env[n]; else (process.env as Record<string, string>)[n] = v[n]!; };
+  put(set); kept.ivDb = undefined; kept.ivJob = undefined;
+  try {
+    return await run();
+  } finally {
+    await (await (kept.ivJob as Promise<Db> | undefined)?.catch(() => undefined))?.end();
+    put(old); Object.assign(kept, was);
+  }
+}
+
+test("jobDb：沒設 JOB_DATABASE_URL 時，有網站連線或正式環境都報錯，不會退回用別的連線；都沒設的本機才共用", SLOW, async () => {
+  const port = (await pg.owner.tx((q) => q("select current_setting('port') as p")))[0]!.p, site = `postgres://iv_login:test-only@127.0.0.1:${port}/iv`;
+  for (const [what, set] of [["有網站連線", { DATABASE_URL: site }], ["正式環境", { NODE_ENV: "production" }], ["正式環境又有網站連線", { NODE_ENV: "production", DATABASE_URL: site }], ["只有空白", { DATABASE_URL: site, JOB_DATABASE_URL: "  " }]] as const)
+    await env(set, async () => assert.throws(() => jobDb(), { message: "JOB_DATABASE_URL is missing" }, what));
+  await env({}, async () => {
+    (globalThis as unknown as { ivDb?: Promise<Db> }).ivDb = Promise.resolve(pg.app);
+    assert.equal((await (await jobDb()).tx((q) => q("select current_user as u")))[0]!.u, "iv_job");
+  });
+});
+
+test("jobDb：登入帳號只能是單純屬於 iv_job 的一般帳號，其他一律拒絕；拒絕過不會記住", SLOW, async () => {
+  const port = (await pg.owner.tx((q) => q("select current_setting('port') as p")))[0]!.p, url = (name: string) => `postgres://${name}:test-only@127.0.0.1:${port}/iv`;
+  const make = (name: string, how: string, ...grants: string[]) => pg.owner.tx(async (q) => {
+    await q(`create role ${name} login password 'test-only' ${how}`);
+    for (const g of grants) await q(g.replace("$", name));
+  });
+  await make("job_ok", "noinherit", "grant iv_job to $");
+  await make("job_none", "noinherit");
+  await make("job_site", "noinherit", "grant iv_app to $");
+  await make("job_both", "noinherit", "grant iv_app to $", "grant iv_job to $");
+  await make("job_inherit", "inherit", "grant iv_job to $");
+  await make("job_admin", "noinherit", "grant iv_job to $ with admin option");
+  await make("job_maker", "noinherit createrole", "grant iv_job to $");
+  await make("job_owner", "noinherit", "grant iv_job to $", "grant iv_owner to $");
+  const no = { message: "the database login must be a plain NOINHERIT member of iv_job only" }, log = console.error, said: string[] = [];
+  console.error = (...x: unknown[]) => { said.push(x.join(" ")); };
+  try {
+    for (const name of ["job_none", "job_site", "job_both", "job_inherit", "job_admin", "job_maker", "job_owner"]) await env({ JOB_DATABASE_URL: url(name) }, async () => {
+      await assert.rejects(jobDb(), no, name);
+      process.env.JOB_DATABASE_URL = url("job_ok");
+      assert.equal((await (await jobDb()).tx((q) => q("select current_user as u")))[0]!.u, "iv_job", `${name} 被拒絕後改對就能用`);
+    });
+  } finally {
+    console.error = log;
+  }
+  assert.ok(said.length >= 7 && !said.join().includes("test-only") && !said.join().includes("postgres://"), "紀錄不含連線字串與密碼");
+  await env({ JOB_DATABASE_URL: url("job_ok"), DATABASE_URL: url("iv_login"), NODE_ENV: "production" }, async () => {
+    const job = await jobDb(), sum = await c.sweep(job).catch((e) => e as Error);
+    if (sum instanceof Error) assert.equal(sum.message, "todo", "功能寫好後要跑得動");
+    assert.equal((await job.tx((q) => q("select * from iv.closing_run(200)"))).length, 1);
+    await assert.rejects(job.tx((q) => q("select 1 from iv.candidates")), { code: "42501" });
+    await assert.rejects(as({ me: null, tenant: null }, (q) => q("select 1"), job), { code: "42501" }, "切不成網站身分");
+  });
 });

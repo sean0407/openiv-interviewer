@@ -13,14 +13,14 @@ import { localDb, type Db } from "../core/db.ts";
 import { MESSAGES } from "../core/errors.ts";
 import { scoreByAi } from "../core/scores.ts";
 import { seal } from "../core/token.ts";
-import { closingKit, csv, propose } from "./closing-kit.ts";
+import { closingKit, csv } from "./closing-kit.ts";
 import { LIMIT } from "./scores-kit.ts";
 import { fakeClaude, reply } from "../scripts/fake-claude.ts";
 
 const root = join(import.meta.dirname, ".."), ACTIONS = "app/closing/actions.ts", CORE = "core/closing.ts", EXPORT = "app/closing/[id]/export/route.ts", SWEEP = "app/closing/sweep/route.ts";
 let on: Db;
 const fake = globalThis as unknown as { closeCookie?: string; ivDb?: Promise<Db>; ivJob?: Promise<Db> };
-before(async () => { on = await propose(await localDb()); fake.ivDb = Promise.resolve(on); });
+before(async () => { on = await localDb(); fake.ivDb = Promise.resolve(on); });
 after(() => on?.end());
 const k = closingKit(() => on);
 const code = (file: string) => readFileSync(join(root, file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "$1");

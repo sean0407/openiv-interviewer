@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import * as closing from "../core/closing.ts";
 import { localDb, type Db } from "../core/db.ts";
-import { closingKit, COLUMNS, csv, FORMULA, KINDS, propose } from "./closing-kit.ts";
+import { closingKit, COLUMNS, csv, FORMULA, KINDS } from "./closing-kit.ts";
 import { LIMIT, refused } from "./scores-kit.ts";
 
 let on: Db;
-before(async () => { on = await propose(await localDb()); });
+before(async () => { on = await localDb(); });
 after(() => on?.end());
 const k = closingKit(() => on);
 type Room = Awaited<ReturnType<typeof k.ready>>;

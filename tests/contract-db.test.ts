@@ -42,6 +42,7 @@ import { after, before, describe, test } from "node:test";
 import { as, localDb, type Db, type Query, type Row, type Who } from "../core/db.ts";
 import * as h from "../core/hiring.ts";
 import { openCompany } from "../core/tenants.ts";
+import { erase, SHUT } from "./close.ts";
 
 let on: Db;
 const OLD = ["accounts", "tenants", "memberships", "jobs", "job_members", "audit"];
@@ -244,7 +245,10 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
       { name: "新增", sql: () => ins("candidates", mine({ job_id: A.job, name: "新人", email: "new@example.com" })), allow: LEAD },
       { name: "改", sql: up("candidates", "name = '改名'", () => A.c1), allow: LEAD },
       { name: "改應徵者的 Email", sql: up("candidates", "email = 'moved@example.com'", () => A.c1), allow: LEAD },
-      { name: "刪", sql: del("candidates", () => A.c1), allow: LEAD }
+      // 結案與刪除只能走 0009 的函式，負責人也不能直接改狀態或刪
+      { name: "直接改狀態", sql: up("candidates", "status = 'closed'", () => A.c1), allow: [] },
+      { name: "直接刪", sql: del("candidates", () => A.c1), allow: [] },
+      { name: "經 close_candidates 結案", sql: on1("candidates", SHUT, () => [A.c1]), allow: LEAD }
     ]
   },
   resumes: {
@@ -360,9 +364,11 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
   closings: {
     read: [{ sql: of("closings", "candidate_id", () => A.c1), allow: LEAD }],
     write: [
-      { name: "結案", sql: () => ins("closings", mine({ job_id: A.job, candidate_id: A.c4 })), allow: LEAD },
+      { name: "直接寫結案", sql: () => ins("closings", mine({ job_id: A.job, candidate_id: A.c4 })), allow: [] },
+      { name: "經 close_candidates 結案", sql: on1("closings", SHUT, () => [A.c4]), allow: LEAD },
       { name: "自己清掉應徵者", sql: on1("closings", "update iv.closings set candidate_id = null where candidate_id = $1", () => [A.c1]), allow: [] },
-      { name: "記匯出", sql: on1("closings", "update iv.closings set exported_at = now() where candidate_id = $1", () => [A.c1]), allow: LEAD },
+      { name: "直接記匯出", sql: on1("closings", "update iv.closings set exported_at = now() where candidate_id = $1", () => [A.c1]), allow: [] },
+      { name: "經 note_export 記匯出", sql: on1("closings", "select iv.note_export($1, 'copy')", () => [A.c1]), allow: LEAD },
       { name: "刪", sql: on1("closings", "delete from iv.closings where candidate_id = $1", () => [A.c1]), allow: [] }
     ]
   },
@@ -1076,7 +1082,7 @@ describe("面試 id 用過就不能再用", () => {
     const x = await s.planned();
     await s.start(x.id, "room");
     await s.say(x.id);
-    await as(s.lead, (q) => q("delete from iv.candidates where id = $1", [x.c]), on);
+    await as(s.lead, erase(x.c), on);
     assert.equal(await count("interviews", "id", x.id), 0);
     for (const [name, shopNow] of [["本公司", s], ["別家公司", other]] as const) {
       const y = await shopNow.planned();
@@ -1938,7 +1944,7 @@ describe("刪除應徵者", () => {
     const emptied = async () => (await sys("select job_id, closed_at from iv.closings where tenant_id = $1 and candidate_id is null", [A.tenant]));
     assert.equal((await emptied()).length, 0);
 
-    await as(A.who("lead"), (q) => q("delete from iv.candidates where id = $1", [c]), on);
+    await as(A.who("lead"), erase(c), on);
 
     const kept = await emptied();
     assert.deepEqual(kept.map((r) => [r.job_id, !!r.closed_at]), [[A.job, true]], "結案紀錄留公司、職缺、時間，應徵者清空");

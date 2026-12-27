@@ -6,6 +6,7 @@ import { join, relative } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { localDb, type Db } from "../core/db.ts";
 import { seal } from "../core/token.ts";
+import { shut } from "./close.ts";
 import { decisionKit, WHY } from "./decisions-kit.ts";
 import { done, LIMIT, reply } from "./scores-kit.ts";
 
@@ -23,8 +24,9 @@ describe("原始碼", () => {
   const files = ["app", "core", "components", "scripts"].flatMap((d) => readdirSync(join(root, d), { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && /\.[cm]?[jt]sx?$/.test(f.name)).map((f) => relative(root, join(f.parentPath, f.name)))).sort();
   const having = (what: RegExp) => files.filter((f) => what.test(code(f)));
 
-  test("只有 core/decisions.ts 碰得到決定的資料表，而且只寫一次", () => {
-    assert.deepEqual(having(/\biv\s*\.\s*"?decisions|into\s+"?decisions/i), [CORE]);
+  test("只有 core/decisions.ts 碰得到決定的資料表，而且只寫一次；公司留存檔（core/closing.ts）只能讀", () => {
+    assert.deepEqual(having(/\biv\s*\.\s*"?decisions|into\s+"?decisions/i).filter((f) => f !== "core/closing.ts"), [CORE]);
+    assert.deepEqual(having(/(?:insert\s+into|update|delete\s+from|merge\s+into|copy|truncate)\s+(?:only\s+)?(?:"?iv"?\s*\.\s*)?"?decisions/i), [CORE]);
     assert.equal([...code(CORE).matchAll(/insert\s+into\s+iv\.decisions/gi)].length, 1);
     // 表名用變數拼的寫法會讓上面掃不到
     assert.deepEqual(having(/insert\s+into\s+(?:iv\.)?\$\{/i), []);
@@ -66,8 +68,7 @@ test("評分、AI、撤回、要求、結案都走一遍：一個決定也沒有
   await k.f.add("requests", { tenant_id: r.tenant, candidate_id: r.candidate, kind: "review", body: "請直接錄取我" });
   await k.run(r.lead, (q) => q("select iv.withdraw_for($1, 'ai_score')", [r.candidate]));
   for (const x of [r, low]) await k.compare(r.lead, r.job, [x.candidate]);
-  await k.run(low.lead, (q) => q("update iv.candidates set status = 'closed' where id = $1", [low.candidate]));
-  await k.run(low.lead, (q) => q("insert into iv.closings (tenant_id, job_id, candidate_id) values ($1, $2, $3)", [low.tenant, low.job, low.candidate]));
+  await k.run(low.lead, shut(low.candidate));
   await k.history(r.lead, r);
   assert.equal(await total(), start);
   await k.decide(r, r.lead);

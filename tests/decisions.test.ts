@@ -7,6 +7,7 @@ import { after, before, describe, test } from "node:test";
 import { localDb, type Db, type Query, type Row } from "../core/db.ts";
 import { codeOf, MESSAGES } from "../core/errors.ts";
 import type { Staff } from "../core/scores.ts";
+import { erase } from "./close.ts";
 import { CODES, decisionKit, WHY } from "./decisions-kit.ts";
 import { done, LIMIT, refused } from "./scores-kit.ts";
 
@@ -202,7 +203,7 @@ describe("資料庫自己擋", () => {
   test("刪除應徵者時，改過好幾次的決定也一起刪掉", LIMIT, async () => {
     const r = await k.ready();
     for (const decision of ["again", "no", "hire"]) await k.decide(r, r.lead, { decision });
-    await k.run(r.lead, (q) => q("delete from iv.candidates where id = $1", [r.candidate]));
+    await k.run(r.lead, erase(r.candidate));
     assert.deepEqual(await k.rows(r.candidate), []);
   });
 

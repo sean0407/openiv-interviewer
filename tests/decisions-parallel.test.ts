@@ -5,6 +5,7 @@ import type { Query } from "../core/db.ts";
 import * as d from "../core/decisions.ts";
 import { codeOf } from "../core/errors.ts";
 import type { Staff } from "../core/scores.ts";
+import { erase, shut } from "./close.ts";
 import { decisionKit, WHY } from "./decisions-kit.ts";
 import { openPostgres, type Outcome } from "./quota-kit.ts";
 
@@ -54,8 +55,8 @@ test("排隊時應徵者被結案、被刪除，或自己不再是負責人：�
   const c = await k.company(), second = await k.person(c, "第二位負責人", true);
   const hold = (r: Room, q: Query) => q("update iv.candidates set name = name where id = $1", [r.candidate]);
   const cases: [string, (r: Room, q: Query) => Promise<unknown>, string[]][] = [
-    ["結案", (r, q) => q("update iv.candidates set status = 'closed' where id = $1", [r.candidate]), ["candidate_closed"]],
-    ["刪除", (r, q) => q("delete from iv.candidates where id = $1", [r.candidate]), ["not_found", "forbidden"]],
+    ["結案", (r, q) => shut(r.candidate)(q), ["candidate_closed"]],
+    ["刪除", (r, q) => erase(r.candidate)(q), ["not_found", "forbidden"]],
     ["不再是負責人", async (r, q) => { await hold(r, q); await q("delete from iv.job_members where job_id = $1 and account_id = $2", [r.job, second.me]); }, ["not_found", "forbidden"]]
   ];
   for (const [what, first, codes] of cases) {

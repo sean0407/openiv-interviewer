@@ -17,7 +17,7 @@
 //                         每一格拿掉開頭的空白與看不見的字元後，是 = + - @ 或全形 ＝＋－＠，或開頭是 tab、換行的，前面加一個半形單引號。一格最多 30,000 字，超過就分成好幾列，接起來一字不少。
 //  sweep(on)              一直叫 iv.closing_run() 到 more 是 false，每次各自一個交易，最多 50 次；沒做完 done 是 false。
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as c from "../core/closing.ts";
 import type { Db, Query, Who } from "../core/db.ts";
@@ -27,19 +27,9 @@ export const COLUMNS = ["類別", "時間", "面試", "項目", "人", "分數",
 export const KINDS = ["基本資料", "履歷", "同意", "要求", "逐字稿", "評分", "AI 評分", "決定"];
 export const SITE = { closing: "/closing", run: "/closing/sweep" };
 
-const file = (name: string) => join(import.meta.dirname, "closing", name);
-export const PROPOSAL = file("db-proposal.sql"), ROLLBACK = file("db-proposal-rollback.sql");
+export const UP = join(import.meta.dirname, "../db/0009_closing.sql"), DOWN = join(import.meta.dirname, "../db/rollback/0009_closing.sql");
 /** 整個檔案當一句執行：網站的連線一次只收一句。 */
 export const script = (q: Query, path: string) => q(`do $whole_file$ begin execute $the_text$${readFileSync(path, "utf8")}$the_text$; end $whole_file$`);
-/** db/ 裡還沒有 0009 時，先套用提案，檢查才量得到。總控把提案搬進 db/ 之後，這裡什麼都不做。 */
-export async function propose(on: Db): Promise<Db> {
-  await on.tx(async (q) => {
-    if ((await q("select to_regprocedure('iv.closing_run(integer)') as f"))[0]!.f) return;
-    assert.ok(existsSync(PROPOSAL), "db/ 與 tests/closing/ 都沒有結案的資料庫檔");
-    await script(q, PROPOSAL);
-  });
-  return on;
-}
 /** 每天的排程用的身分：只有 iv_job，沒有人也沒有公司。 */
 export const jobDb = (on: Db): Db => ({ tx: (run) => on.tx(async (q) => { await q("set local role iv_job"); return run(q); }), end: async () => {} });
 

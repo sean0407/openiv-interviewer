@@ -1,15 +1,15 @@
 // 結案、刪除、滿 30 天停用（驗收 IV11）。約定在 CONTRACT.md「結案、匯出、刪除」與 tests/closing-kit.ts 開頭。寫功能的人不能改這個檔。
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
-import { as, localDb, type Db, type Who } from "../core/db.ts";
+import { as, localDb, type Db, type Query, type Who } from "../core/db.ts";
 import * as closing from "../core/closing.ts";
-import { closingKit, jobDb, PROPOSAL, propose, ROLLBACK, script } from "./closing-kit.ts";
+import { closingKit, DOWN, jobDb, script, UP } from "./closing-kit.ts";
 import { explained, LIMIT, outcome, refused } from "./scores-kit.ts";
 
 let on: Db;
-before(async () => { on = await propose(await localDb()); });
+before(async () => { on = await localDb(); });
 after(() => on?.end());
 const k = closingKit(() => on);
 type Room = Awaited<ReturnType<typeof k.ready>>;
@@ -147,6 +147,8 @@ describe("結案", () => {
     const r = await k.ready({ status: "live" }), other = await k.ready();
     for (const live of [[], [other.id], [randomUUID()]]) await refused(k.shut(r.lead, [r], live), ["changed"], JSON.stringify(live));
     await refused(k.raw.close(r.lead, [r.candidate], null), ["changed"]);
+    // 清單裡混進 null 時，SQL 的「不在清單裡」會變成不確定，不能就這樣放過
+    for (const live of [[null], [null, other.id], [other.id, null]]) await refused(k.raw.close(r.lead, [r.candidate], live as string[]), ["changed"], JSON.stringify(live));
     const ok = await k.interview(r);
     await refused(k.shut(r.lead, [ok, r], []), ["changed"]);
     assert.deepEqual([await k.status(r), await k.status(ok)], ["active", "active"], "整批不動");
@@ -168,6 +170,21 @@ describe("結案", () => {
     assert.ok((await k.closing(r))!.keep_at);
     await own(false, said);
     assert.equal((await k.closing(r))!.keep_at, null, "撤回就清掉");
+  });
+
+  test("結案、停用後不能再排面試：網站與資料庫擁有者都一樣；進行中的人還可以", LIMIT, async () => {
+    const c = await k.company(), r = await k.interview(c), open = await k.interview(c);
+    const plan = (x: Room) => (q: Query) => q("insert into iv.interviews (tenant_id, candidate_id, standard_id, mode) values ($1, $2, $3, 'room')", [x.tenant, x.candidate, x.standard]);
+    const n = async (x: Room) => (await k.sys("select 1 from iv.interviews where candidate_id = $1", [x.candidate])).length;
+    await k.shut(c.lead, [r]);
+    await refused(k.run(c.lead, plan(r)), ["candidate_closed"], "結案");
+    await refused(on.tx(plan(r)), ["candidate_closed"], "結案，直接寫");
+    await k.aged(r, 31); await k.daily();
+    assert.equal(await k.status(r), "disabled");
+    await refused(k.run(c.lead, plan(r)), ["candidate_closed"], "停用");
+    assert.equal(await n(r), 1);
+    await k.run(c.lead, plan(open));
+    assert.equal(await n(open), 2);
   });
 
   test("結案前列得出誰還沒交分：只列開始過的、每人一次；交了就不列；我自己欠分另外說", LIMIT, async () => {
@@ -237,9 +254,10 @@ describe("30 天", () => {
     const when = (await k.closing(soon))!.reminded_at;
     assert.equal((await k.daily()).reminded, 0);
     assert.deepEqual((await k.closing(soon))!.reminded_at, when);
-    await k.aged(soon, 31);
+    await k.aged(soon, 31); await k.aged(early, 31);
     await k.daily();
-    assert.ok((await k.closing(soon))!.reminded_at > when, "停用時再提醒一次");
+    assert.deepEqual([await k.status(soon), (await k.closing(soon))!.reminded_at], ["disabled", when], "停用時保留先前提醒的時間");
+    assert.ok((await k.closing(early))!.reminded_at, "沒提醒過就停用的，記停用那一刻");
   });
 
   test("留用同意：算數就不停用；不同意、撤回、舊告知都不算；停用後同意變了也不會自己恢復", LIMIT, async () => {
@@ -420,32 +438,42 @@ describe("要處理的清單", () => {
 });
 
 test("資料庫：套用、回復、再套用，規則和原來一樣；舊的結案從套用那天起算，不會馬上被停用", LIMIT, async () => {
-  const fresh = await localDb(), o = closingKit(() => fresh), at = (await o.sys("select to_regprocedure('iv.closing_run(integer)') as f"))[0]!.f;
-  const up = existsSync(PROPOSAL) ? PROPOSAL : "db/0009_closing.sql", down = existsSync(ROLLBACK) ? ROLLBACK : "db/rollback/0009_closing.sql";
+  const fresh = await localDb(), o = closingKit(() => fresh), up = UP, down = DOWN;
   try {
-    for (const f of [up, down]) assert.ok(existsSync(f), `找不到 ${f}`);
     const rules = async () => (await o.sys(`select 'f' as kind, proname::text as name, regexp_replace(pg_get_functiondef(oid), '\\s+', ' ', 'g') || coalesce((select string_agg(a::text, ',' order by a::text) from unnest(proacl) a), '') as what from pg_proc where pronamespace = 'iv'::regnamespace
       union all select 'p', tablename || '.' || policyname, concat_ws(' ', cmd, roles, permissive, qual, with_check) from pg_policies where schemaname = 'iv'
       union all select 't', tgrelid::regclass || '.' || tgname, tgenabled::text || pg_get_triggerdef(oid) from pg_trigger where tgrelid::regclass::text like 'iv.%' and not tgisinternal
       union all select 'i', indexname, indexdef from pg_indexes where schemaname = 'iv'
       union all select 'r', c.relname, (select string_agg(a::text, ',' order by a::text) from unnest(c.relacl) a) from pg_class c where relnamespace = 'iv'::regnamespace and relkind = 'r'
       union all select 'a', attrelid::regclass || '.' || attname, concat_ws(' ', atttypid::regtype, attnotnull, (select string_agg(a::text, ',' order by a::text) from unnest(attacl) a)) from pg_attribute where attrelid::regclass::text like 'iv.%' and attnum > 0 and not attisdropped order by 1, 2, 3`)).map((r) => `${r.kind} ${r.name} ${r.what}`);
-    if (at) await fresh.tx((q) => script(q, down));
+    await fresh.tx((q) => script(q, down));
     const plain = await rules();
-    const c = await o.company(), closed = await o.interview(c), off = await o.interview(c), both = await o.interview(c);
+    const c = await o.company(), closed = await o.interview(c), off = await o.interview(c), both = await o.interview(c), halted = await o.interview(c);
     await o.sys("update iv.candidates set status = 'closed' where id = any($1)", [[closed.candidate, both.candidate]]);
-    await o.sys("update iv.candidates set status = 'disabled' where id = $1", [off.candidate]);
-    await o.sys("insert into iv.closings (tenant_id, job_id, candidate_id, closed_at) values ($1, $2, $3, now() - interval '3 days')", [c.tenant, c.job, both.candidate]);
+    await o.sys("update iv.candidates set status = 'disabled' where id = any($1)", [[off.candidate, halted.candidate]]);
+    for (const x of [both, halted]) await o.sys("insert into iv.closings (tenant_id, job_id, candidate_id, closed_at) values ($1, $2, $3, now() - interval '3 days')", [c.tenant, c.job, x.candidate]);
     await fresh.tx((q) => script(q, up));
     const first = await rules();
     assert.ok((await o.closing(closed))!.closed_at.getTime() > Date.now() - 60_000);
-    assert.ok((await o.closing(off))!.disabled_at);
-    assert.ok((await o.closing(both))!.closed_at.getTime() < Date.now() - 2 * 86400_000, "本來有紀錄的不改");
+    const stamped = async (when: string) => {
+      for (const [name, x] of [["沒有紀錄的", off], ["本來有紀錄的", halted]] as const) assert.ok((await o.closing(x))!.disabled_at, `${when}：停用者${name}要有停用時間`);
+      for (const x of [closed, both]) assert.equal((await o.closing(x))!.disabled_at, null, `${when}：只有結案的沒有停用時間`);
+      for (const x of [both, halted]) assert.ok((await o.closing(x))!.closed_at.getTime() < Date.now() - 2 * 86400_000, "本來有紀錄的結案時間不改");
+    };
+    await stamped("第一次套用");
     assert.equal((await o.daily()).disabled, 0);
     await fresh.tx((q) => script(q, down));
     assert.deepEqual(await rules(), plain, "回復後和原來一樣");
+    // 身分是整個資料庫伺服器共用的，不能順手拿掉；留著，但什麼都不能做
+    assert.equal((await o.sys("select 1 from pg_roles where rolname = 'iv_job'")).length, 1, "回復後 iv_job 還在");
+    assert.equal((await o.sys("select has_schema_privilege('iv_job', 'iv', 'usage') as x"))[0]!.x, false, "沒有 schema 使用權");
+    assert.deepEqual(await o.sys("select p.oid::regprocedure::text as f from pg_proc p where p.pronamespace = 'iv'::regnamespace and has_function_privilege('iv_job', p.oid, 'execute')"), [], "一個函式都不能執行");
+    assert.deepEqual(await o.sys("select c.relname from pg_class c where c.relnamespace = 'iv'::regnamespace and c.relkind in ('r', 'p', 'v', 'm') and has_table_privilege('iv_job', c.oid, 'select, insert, update, delete')"), []);
+    assert.equal((await o.run(off.iv, (q) => q("select 1 from iv.candidates where id = $1", [off.candidate]))).length, 1, "回復後面試官又看得到停用的人（約定寫明的後果）");
     await fresh.tx((q) => script(q, up));
     assert.deepEqual(await rules(), first);
+    await stamped("回復後再套用");
+    assert.equal((await o.run(off.iv, (q) => q("select 1 from iv.candidates where id = $1", [off.candidate]))).length, 0, "再套用後又看不到");
     assert.ok(!/\bdelete from iv\.(?!candidates\b)/i.test(readFileSync(up, "utf8")), "只有刪除應徵者這一種刪除");
   } finally {
     await fresh.end();
