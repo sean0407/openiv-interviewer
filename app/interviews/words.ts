@@ -1,0 +1,35 @@
+// 收音時每一種狀況的說法：發生什麼、接下來怎麼做。不直接用 core/errors.ts：那邊寫的是「這次沒有儲存」，這裡的句子都還在 App 裡。
+type Said = { what: string; next: string };
+
+const SAY: Record<string, Said> = {
+  no_permission: { what: "OpenSaid 沒有使用麥克風的權限，所以沒有收音。", next: "請打開系統設定，在「隱私權與安全性」的「麥克風」允許 OpenSaid，再回來按「開始收音」。" },
+  no_device: { what: "找不到麥克風，或麥克風被拔掉了，收音已經停止。", next: "請接上麥克風，或改選另一支麥克風，再按「開始收音」。" },
+  no_model: { what: "這台電腦的語音辨識還沒準備好，沒有開始收音。", next: "請確認網路正常後再按一次「開始收音」，第一次要下載語音資料。" },
+  hearing_failed: { what: "語音辨識中途停住了，收音已經停止。", next: "前面的字都還在。請再按「開始收音」接著記錄。" },
+  missed: { what: "停止收音時，最後一小段話可能沒有記到。", next: "請看一下最後幾句，漏掉的重點先自己記下來。" },
+  slept: { what: "電腦剛才睡著了，收音已經停止，那段時間的話沒有記到。", next: "要繼續的話，請再按「開始收音」。" },
+  lang_failed: { what: "語言沒有換成功，現在還是用原本的語言辨識。", next: "收音沒有中斷。請再選一次要用的語言。" },
+  no_consent: { what: "應徵者沒有同意逐字稿，或剛剛撤回了，收音已經停止。", next: "請先停止記錄對話。應徵者重新同意之後，才能再收音。" },
+  offline: { what: "連不上公司的網站，所以還沒開始收音。", next: "請確認網路後再按「開始收音」。" },
+  signed_out: { what: "登入已經過期，新的句子先留在這台電腦上，還沒存到公司。", next: "請按「重新登入」，登入後會自動接著存。" },
+  no_interviews_left: { what: "公司剩餘的面試場數不夠，這一場沒有開始收音。", next: "請公司管理員購買場次，或改用手動記錄，不扣場數。" },
+  interview_ended: { what: "這場面試已經結束，不能再收音。", next: "要再面試一次，請負責人安排新的一場。" },
+  not_live: { what: "這場面試現在不在收音的狀態，新的句子存不進公司。", next: "請重新整理，確認這一場還沒結束，也沒有改成手動記錄。" },
+  candidate_closed: { what: "這位應徵者已經結案或停用，不能再收音。", next: "如果還要面試，請先聯絡這個職缺的負責人。" },
+  already_started: { what: "這場面試已經用別的方式開始了，不能改成收音。", next: "請重新整理，看現在是用哪一種方式進行。" },
+  not_found: { what: "找不到這場面試，或你已經沒有被指派。", next: "請聯絡這個職缺的負責人，確認有指派給你。" }
+};
+const OTHER: Said = { what: "發生沒有預期的狀況，收音可能已經停止。", next: "已經有的字都還在。請再試一次，還是不行就改用手動記錄。" };
+
+/** dropped：撤回同意時，還沒存就刪掉的句數。 */
+export function say(code: string, dropped = 0): Said {
+  const said = Object.hasOwn(SAY, code) ? SAY[code]! : OTHER;
+  return code === "no_consent" && dropped > 0 ? { ...said, what: `${said.what}還沒存的 ${dropped} 句已經刪掉。` } : said;
+}
+
+export const SPEAKER = { candidate: "應徵者", interviewer: "面試官", unknown: "不確定" } as const;
+export const STATUS = { planned: "還沒開始", live: "進行中", ended: "已結束" } as const;
+/** 顏色沿用職缺狀態的樣式。 */
+export const TONE = { planned: "draft", live: "open", ended: "closed" } as const;
+/** 從開始算起的時間，例如 3:07。 */
+export const clock = (ms: number) => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
