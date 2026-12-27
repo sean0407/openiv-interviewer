@@ -6,6 +6,7 @@ import { Form } from "../../../components/form.tsx";
 import type { Result } from "../../../core/act.ts";
 import type { Item, Skill } from "../../../core/scores.ts";
 import { hand, store } from "../actions.ts";
+import { useUnsaved } from "../../jobs/[id]/unsaved.ts";
 import css from "../scores.module.css";
 import { title } from "../words.ts";
 
@@ -26,6 +27,8 @@ export function Write({ id, skills, scores, mark: firstMark }: { id: string; ski
   const [marked, setMarked] = useState<"" | "draft" | "hand">("");
   const edit = (i: number, change: Partial<Row>) => setRows((now) => now.map((r, n) => (n === i ? { ...r, ...change } : r)));
   const changed = rows.some((r, i) => r.score !== saved[i]!.score || r.reason !== saved[i]!.reason);
+
+  useUnsaved(changed);
 
   /** 送出前先看，說得出是哪一項；沒選分數的不能替使用者當成「證據不足」。 */
   const wrong = (all: boolean): string | null => {

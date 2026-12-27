@@ -36,9 +36,8 @@ function Others({ x }: { x: Sheet }) {
       <h2 id="others" className={css.tight}>其他面試官</h2>
       {list.length === 0 ? <p>還沒有其他面試官的分數。</p> : list.map((o, i) => (
         <div key={o.account_id} className={css.person}>
-          <div className={css.top}><h3>{o.name ?? `面試官 ${i + 1}`}</h3><span className={`chip ${o.submitted_at ? "open" : "draft"}`}>{o.submitted_at ? "已交分" : "草稿"}</span></div>
-          <p>{o.submitted_at ? `${when(o.submitted_at)} 交分` : "還沒交分，內容可能會再改。"}</p>
-          <Scores skills={x.skills} scores={o.scores} />
+          <div className={css.top}><h3>{o.name ?? `面試官 ${i + 1}`}</h3><span className={`chip ${o.submitted_at ? "open" : "draft"}`}>{o.submitted_at ? "已交分" : "還沒交分"}</span></div>
+          {o.submitted_at ? <><p>{when(o.submitted_at)} 交分</p><Scores skills={x.skills} scores={o.scores} /></> : <p>等這位面試官交分，才看得到分數和理由。</p>}
         </div>
       ))}
     </section>
@@ -50,6 +49,7 @@ function Machine({ x, why }: { x: Sheet; why: string | null }) {
     <section className="card stack" aria-labelledby="machine">
       <h2 id="machine" className={css.tight}>AI 參考分數</h2>
       <p>只供參考，可能有錯。怎麼評分、最後要不要錄用，都由人決定。</p>
+      {x.rest!.withheld > 0 && <p>有 {x.rest!.withheld} 句提到私人事項，沒有送給 AI。</p>}
       {list.length === 0 ? (why ? <p>{why}</p> : <AskAi key={x.id} id={x.id} />) : (
         <ul className={css.lines}>
           {x.skills.map((s, i) => {
@@ -79,8 +79,7 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
   const at = x.mine.progress;
   const why = stop === "ai_no_consent" ? "應徵者沒有同意 AI 輔助，或已經撤回，所以不能用 AI 評分。"
     : stop ? messageOf(stop)
-    : ai() === null ? "目前沒有開啟 AI 功能。"
-    : !x.lines.some((l) => l.speaker === "candidate") ? "逐字稿裡沒有應徵者說的話，不能用 AI 評分。" : null;
+    : ai() === null ? "目前沒有開啟 AI 功能。" : null;
   return (
     <Shell>
       <div>
@@ -107,8 +106,9 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
               <p>{when(x.mine.submitted_at!)} 交分，不能再改。</p>
               <Scores skills={x.skills} scores={x.mine.scores} />
             </section>
-          ) : at === "none" ? <p className="note ok">你沒有被指派這場面試，所以不用評分，只能看。</p>
-            : !x.started_at ? <p className="card">{x.status === "ended" ? "這場面試沒有開始就取消了，不用評分。" : "面試開始後才能評分。"}</p>
+          ) : x.status === "ended" && !x.started_at ? <p className="card">這場面試沒有開始就取消了，不用評分。</p>
+            : at === "none" ? <p className="note ok">你沒有被指派這場面試，所以不用評分，只能看。</p>
+            : !x.started_at ? <p className="card">面試開始後才能評分。</p>
             : <Write key={x.id} id={x.id} skills={x.skills} scores={x.mine.scores} mark={x.mine.mark} />}
           {x.rest && <><Others x={x} /><Machine x={x} why={why} /></>}
         </div>

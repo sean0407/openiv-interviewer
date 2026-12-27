@@ -8,7 +8,8 @@ import { jsonSchemaOutputFormat } from "@anthropic-ai/sdk/helpers/json-schema";
 import { aiWith, type Ai, type Send } from "./ai.ts";
 import type { Db } from "./db.ts";
 
-const MODEL = "claude-sonnet-5-6";
+/** core/scores.ts 存 AI 分數時記的也是這個。 */
+export const MODEL = "claude-sonnet-5-6";
 /** 這個模型一定會先思考，思考也算在上限裡，所以比回覆需要的長很多。 */
 export const MAX_TOKENS = 16_000;
 const TIMEOUT = 180_000;

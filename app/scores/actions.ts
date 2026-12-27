@@ -17,6 +17,6 @@ const told = <R extends Result>(r: R): R => (r.error === messageOf("changed") ? 
 
 /** data 是存好之後的新記號，畫面要拿它才能接著存。 */
 export const store = async (f: FormData): Promise<Result<string>> =>
-  told(await act("草稿已儲存，只有你和職缺負責人看得到。", f, async (q, who) => ({ ok: true, data: await s.saveDraft(q, who, f.get("interview"), f.get("mark"), parse(f.get("items"))) })));
+  told(await act("草稿已儲存，交分前只有你看得到內容。", f, async (q, who) => ({ ok: true, data: await s.saveDraft(q, who, f.get("interview"), f.get("mark"), parse(f.get("items"))) })));
 export const hand = async (f: FormData): Promise<Result> =>
   told(await act("已交分。", f, (q, who) => s.submit(q, who, f.get("interview"), f.get("mark"), parse(f.get("items")))));
