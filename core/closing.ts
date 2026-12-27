@@ -22,8 +22,8 @@ export type File = { name: string; type: string; body: string };
 export type Swept = { disabled: number; reminded: number; done: boolean };
 
 // ---- 看 ----
-/** 同意看現在算不算數；最後一天由資料庫算。最後的條件由呼叫的人接上。 */
-const SEEN = `select c.id, c.name, c.job_id, j.title as job_title, c.status, k.closed_at, iv.closing_last_day(k.closed_at)::text as last_day, iv.consented(c.id, 'keep') as kept,
+/** 同意看現在算不算數；最後一天由資料庫算。過了就算停用，不等排程補記（iv.stopped）。最後的條件由呼叫的人接上。 */
+const SEEN = `select c.id, c.name, c.job_id, j.title as job_title, case when iv.stopped(c.id) then 'disabled' else c.status end as status, k.closed_at, iv.closing_last_day(k.closed_at)::text as last_day, iv.consented(c.id, 'keep') as kept,
   exists (select 1 from iv.requests r where r.candidate_id = c.id and r.kind = 'delete' and r.handled_by is null) as asked, k.disabled_at, k.exported_at,
   coalesce((select json_agg(json_build_object('id', i.id, 'started_at', i.started_at) order by i.started_at, i.id) from iv.interviews i where i.candidate_id = c.id and i.status = 'live'), '[]') as live,
   (select count(*)::int from iv.interviews i where i.candidate_id = c.id and i.status = 'planned') as planned,
