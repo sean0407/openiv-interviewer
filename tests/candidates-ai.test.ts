@@ -60,10 +60,12 @@ function bot(reply: (call: Call) => unknown) {
 }
 const says = (...items: Reply[]) => bot(() => ({ follow_ups: items }));
 /** 照畫面的順序：先看遮蔽後的文字，再確認送出。 */
-const suggest = async (s: Ready, b: ReturnType<typeof bot>, who: c.Staff = s.lead) => {
+const ask = async (s: Ready, b: ReturnType<typeof bot>, who: c.Staff = s.lead) => {
   const { mark } = await run(s.lead, (q) => c.previewResume(q, s.id));
   return c.suggestFollowUps({ who, ai: b.ai, on: app }, s.id, mark);
 };
+/** 只要追問本身的時候。 */
+const suggest = async (...x: Parameters<typeof ask>) => (await ask(...x)).follow_ups;
 const save = async (s: Ready, items: c.FollowUp[], fromAi: boolean, mark?: string) => {
   const at = mark ?? (await resume(s)).mark;
   return run(s.lead, (q) => c.saveFollowUps(q, s.lead, s.id, at, items, fromAi));
@@ -161,19 +163,35 @@ describe("AI 的回覆", () => {
     for (const x of got) assert.ok(x.quote && squash(BODY).includes(squash(x.quote)), `對不上：${x.quote}`);
   });
 
-  test("涉及年齡、婚育、性別、宗教的追問不出現；只是碰巧像的不誤刪", LIMIT, async () => {
-    const s = await ready();
+  test("問到應徵者私事的不出現，說得出拿掉幾條；同樣的詞用在工作上的留下", LIMIT, async () => {
+    const work = ["女性客群行銷", "兒童館動線規劃", "育兒用品年銷 300 萬元"], home = "已婚，育有兩個孩子";
+    const s = await ready(`${BODY}\n${work.join("\n")}\n${home}`);
     const { quote } = ALSO;
-    const bad = ["請問你今年幾歲？", "你的年齡會不會影響體力？", "你結婚了嗎？", "近期有沒有懷孕或生小孩的打算？", "家裡小孩誰照顧？", "身為女性，你怎麼管男同事？", "你有什麼宗教信仰？"];
-    const fine = ["在婦產科診所旁的門市，尖峰時段怎麼排班？", "這幾年的業績怎麼計算？", "新系統的性能怎麼驗證？"];
-    const got = (await suggest(s, says(...[...bad, ...fine].map((ask) => ({ ask, quote }))))).map((x) => x.ask);
-    assert.deepEqual(got, fine);
+    const bad = [
+      ...["你是幾年次的？", "你是哪裡人？", "你最近有打算生小孩嗎？", "請問你今年幾歲？", "你的年齡會不會影響體力？", "你結婚了嗎？", "家裡小孩誰照顧？", "身為女性，你怎麼管男同事？", "你有什麼宗教信仰？"].map((ask) => ({ ask, quote })),
+      { ask: "這件事你怎麼安排？", quote: home } // 問法看不出來，引用的是私事
+    ];
+    const fine = [
+      { ask: "女性客群的行銷活動，你怎麼決定主打哪一項？", quote: work[0]! },
+      { ask: "兒童館的動線，你當時怎麼規劃？", quote: work[1]! },
+      { ask: "育兒用品的業績，你是怎麼做到 300 萬元的？", quote: work[2]! }
+    ];
+    // 原句對不上的也不出現，但那不是私事，不算在裡面
+    const got = await ask(s, says(...bad, { ask: "怎麼帶 20 人的？", quote: "帶領 20 人團隊" }, ...fine));
+    assert.deepEqual(got, { follow_ups: fine, dropped: bad.length });
+    assert.equal((await ask(s, says(GOOD))).dropped, 0);
   });
 
-  test("全部都不能用：不會拿不合格的充數", LIMIT, async () => {
+  test("原句全部對不上：不會拿不合格的充數", LIMIT, async () => {
     const s = await ready();
-    const got = await suggest(s, says({ ask: "你結婚了嗎？", quote: GOOD.quote }, { ask: "怎麼帶 20 人的？", quote: "帶領 20 人團隊" })).catch((e) => { assert.ok(off("failed")(e)); return []; });
+    const got = await suggest(s, says({ ask: "怎麼帶 20 人的？", quote: "帶領 20 人團隊" })).catch((e) => { assert.ok(off("failed")(e)); return []; });
     assert.deepEqual(got, []);
+  });
+
+  test("全部都是私事被拿掉：說明的原因和「AI 失敗」不同", LIMIT, async () => {
+    const s = await ready();
+    await assert.rejects(ask(s, says({ ask: "你結婚了嗎？", quote: GOOD.quote }, { ask: "你是幾年次的？", quote: GOOD.quote })), (e) =>
+      explained(e) && codeOf(e) !== "refused" && messageOf(codeOf(e)) !== messageOf("ai_failed"));
   });
 
   test("回得太多、太長：回傳的草稿一定存得起來，正常的不受連累", LIMIT, async () => {
@@ -202,7 +220,7 @@ describe("AI 的回覆", () => {
 describe("等 AI 的時候撤回同意", () => {
   const byLead = (s: Ready) => as(s.lead, (q) => q("select iv.withdraw_for($1, 'ai_score')", [s.id]), on);
   for (const [name, withdraw] of [
-    ["應徵者用連結撤回", (s: Ready) => as({ me: null, tenant: null }, (q) => q("select iv.invite_consent($1, 'ai_score', false)", [s.token]), on)],
+    ["應徵者用連結撤回", (s: Ready) => as({ me: null, tenant: null }, (q) => q("select iv.invite_consent($1, 'ai_score', false, null)", [s.token]), on)],
     ["負責人代為登記", byLead]
   ] as const) test(`${name}：回覆丟掉，什麼都沒存`, LIMIT, async () => {
     const s = await ready();
@@ -286,7 +304,7 @@ describe("人修改後存檔", () => {
     const { mark } = await run(s.lead, (q) => c.previewResume(q, s.id));
     const b = bot(async () => { await sys("update iv.resumes set body = '別人改的' where candidate_id = $1", [s.id]); return { follow_ups: [GOOD] }; });
     // 等回來就發現，或存檔時才發現，都可以
-    await assert.rejects(c.suggestFollowUps({ who: s.lead, ai: b.ai, on: app }, s.id, mark).then((draft) => save(s, draft, true, mark)), refused("changed"));
+    await assert.rejects(c.suggestFollowUps({ who: s.lead, ai: b.ai, on: app }, s.id, mark).then((x) => save(s, x.follow_ups, true, mark)), refused("changed"));
     const x = await resume(s);
     assert.deepEqual([b.calls.length, x.body, x.follow_ups], [1, "別人改的", []]);
   });

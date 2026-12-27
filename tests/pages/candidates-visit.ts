@@ -100,6 +100,16 @@ async function walk(t: Pages, browser: Browser, engine: "chrome" | "webkit") {
   await page.reload();
   assert.deepEqual(await checked(page), [false, false, false]);
 
+  // ---- 舊分頁：別處同意、又被撤回，值看起來一樣，送出仍被擋下，並說得出發生什麼事 ----
+  const alert = (on: Page, has: RegExp) => on.getByRole("alert").filter({ hasText: has }).first().waitFor();
+  for (const granted of [true, false]) await f.consent(tenant, a.id, notice, "keep", granted);
+  await box(page, "keep").check();
+  await send.click();
+  await alert(page, /更新|改過|變過|重新整理|撤回/);
+  assert.equal((await state(a.id)).keep, false);
+  await page.reload();
+  assert.deepEqual(await checked(page), [false, false, false]);
+
   // ---- 全部不同意也能送出、能提要求，並看到處理結果 ----
   const kind = page.locator('[name="kind"]'), field = page.locator('[name="body"]');
   const pick = async (value: string) => {
@@ -177,6 +187,40 @@ async function walk(t: Pages, browser: Browser, engine: "chrome" | "webkit") {
   await keys.keyboard.press("Enter");
   await saved(keys);
   assert.deepEqual(await state(b.id), { transcript: false, ai_score: true, keep: false });
+
+  // ---- 公司給了新版告知的連結：不預先打勾，重新選才算數；舊連結不能新增同意（說得出要用新的連結），撤得掉 ----
+  const counts = async () => (await t.db("select iv.consented($1, 'ai_score') as yes", [b.id]))[0]!.yes;
+  const next = await f.link(tenant, b.id, await f.notice(tenant, "新版的告知內容"));
+  await keys.goto(`${t.base}/c/${next.token}`);
+  assert.deepEqual([await checked(keys), await counts()], [[false, false, false], false]);
+  await box(keys, "ai_score").check();
+  await keys.getByRole("button", { name: /^送出/ }).click();
+  await saved(keys);
+  assert.equal(await counts(), true);
+  await keys.goto(`${t.base}/c/${b.token}`);
+  await box(keys, "keep").check();
+  await keys.getByRole("button", { name: /^送出/ }).click();
+  await alert(keys, /(?:最後|最新|新的?)[^。]*連結/);
+  assert.equal((await state(b.id)).keep, false);
+  await keys.reload();
+  for (const item of ITEMS) await box(keys, item).uncheck();
+  await keys.getByRole("button", { name: /^送出/ }).click();
+  await saved(keys);
+  assert.equal((await state(b.id)).ai_score, false);
+
+  // ---- 結案後：不能新增同意，說得出原因，不是給公司看的那一句；仍能提要求 ----
+  await t.db("update iv.candidates set status = 'closed' where id = $1", [b.id]);
+  await keys.goto(`${t.base}/c/${next.token}`);
+  await box(keys, "keep").check();
+  await keys.getByRole("button", { name: /^送出/ }).click();
+  await alert(keys, /結束|結案/);
+  assert.equal(await keys.getByText("這位應徵者").count(), 0);
+  assert.equal((await state(b.id)).keep, false);
+  await keys.locator('[name="body"]').fill("結案後的要求");
+  if (await keys.locator('select[name="kind"]').count()) await keys.locator('select[name="kind"]').selectOption("correct");
+  else await keys.locator('[name="kind"][value="correct"]').check();
+  await keys.getByRole("button", { name: /^提出/ }).click();
+  await keys.getByRole("listitem").filter({ hasText: "結案後的要求" }).waitFor();
   await keys.context().close();
 
   // ---- 斷線時送出：說沒存到，勾選還在，恢復後再送就好 ----

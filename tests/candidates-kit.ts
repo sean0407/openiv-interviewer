@@ -31,8 +31,12 @@ export function fixtures(q: Query) {
       const invite = (await add("invites", { tenant_id: tenant, candidate_id: id, notice_id: notice, token_hash: sha(token) })).id as string;
       return { token, invite };
     },
-    consent: (tenant: string, id: string, notice: string, item: Item, granted = true) =>
-      add("consents", { tenant_id: tenant, candidate_id: id, item, granted, notice_id: notice }),
+    /** 沒有連結就沒有有效的同意：還沒有任何連結時先補一個，已作廢，所以畫面上不會多出有效的連結。 */
+    consent: async (tenant: string, id: string, notice: string, item: Item, granted = true) => {
+      if (!(await q("select 1 from iv.invites where candidate_id = $1", [id]))[0])
+        await add("invites", { tenant_id: tenant, candidate_id: id, notice_id: notice, token_hash: sha(randomBytes(24).toString("base64url")), revoked_at: new Date() });
+      return add("consents", { tenant_id: tenant, candidate_id: id, item, granted, notice_id: notice });
+    },
     expire: (invite: string) => q("update iv.invites set created_at = now() - interval '31 days', expires_at = now() - interval '1 day' where id = $1", [invite]),
     revoke: (invite: string) => q("update iv.invites set revoked_at = now() where id = $1", [invite])
   };

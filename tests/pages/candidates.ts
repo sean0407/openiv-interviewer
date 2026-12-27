@@ -6,10 +6,10 @@
 //   /candidates/<id>       h1 是姓名
 //     履歷                 欄位「履歷…」，按「儲存履歷」
 //     追問點               一格一條，欄位名稱都以「追問」開頭，至少有一格空的可以手動寫；按「儲存追問…」
-//     請 AI 整理           按「請 AI…」先看到遮蔽後的文字，再按「確認…」才送出；結果填進同樣的追問欄位，旁邊看得到原句
+//     請 AI 整理           按「請 AI…」先看到遮蔽後的文字，再按「確認…」才送出；結果填進同樣的追問欄位，旁邊看得到原句，並說出拿掉幾條問私事的
 //                          等待、取消、晚到都用 components/ask.tsx 的 useAsk 與 <AskNote>；value 是追問欄位現在的樣子
 //     面試官               下拉「面試官」，按「指派」
-//     連結                 按「產生…連結」後出現一次完整網址；每個有效的連結有「作廢…」
+//     連結                 按「產生…連結」後出現一次完整網址；會讓現有的同意失效時，按之前或按下後的確認要先說；每個有效的連結有「作廢…」
 //     同意                 每一項是一個 group，名稱含「逐字稿」「AI」「留用」，裡面看得到狀態；有同意的才有「登記撤回」
 //     要求                 每一筆有欄位「處理結果…」與「回覆…」按鈕
 //   /candidates/notice     管理員與負責人看得到發布過的；只有管理員有欄位「告知內容」「備份保留天數」「聯絡 Email…」與「發布…」
@@ -24,6 +24,11 @@ const RESUME = `林測試
 lin.test@example.com
 2019-2023 星河超商（虛構）店長，帶領 8 人團隊，把盤點誤差從 3% 降到 0.5%。
 2023 年起在晨光賣場（虛構）擔任督導，負責 6 家店。`;
+/** 問私事的：不能出現，也要讓負責人知道拿掉了。 */
+const PRIVATE = { ask: "你最近有打算生小孩嗎？", quote: "帶領 8 人團隊" };
+const REMOVED = "(?:拿掉|刪掉|刪除|刪去|移除|去掉|略過|濾掉|排除|沒有列)", ONE_GONE = new RegExp(`${REMOVED}[^。\\n]{0,30}1 ?條|1 ?條[^。\\n]{0,40}${REMOVED}`);
+/** 新的連結會讓現有的同意失效。 */
+const LOSES = /同意[^。]*(?:不算數|失效|不再有效|重新(?:選|同意|回答))|(?:不算數|失效)[^。]*同意/;
 const GOOD = { ask: "盤點誤差是用什麼做法降下來的？", quote: "把盤點誤差從 3% 降到 0.5%" };
 
 /** 畫面上的完整連結，不管是寫成文字、連結還是唯讀欄位。 */
@@ -142,7 +147,7 @@ export default async function candidates(t: Pages) {
   // ---- 沒有同意 AI：不能送出，同一欄手動寫 ----
   const asks = lead.getByRole("textbox", { name: /^追問/ });
   const askAi = lead.getByRole("button", { name: /^請 ?AI/ });
-  t.answer("resume", { follow_ups: [GOOD] });
+  t.answer("resume", { follow_ups: [GOOD, PRIVATE] });
   await lead.reload();
   assert.ok(!(await askAi.count()) || await askAi.isDisabled(), "沒同意時不能按");
   await asks.first().fill("手動寫的追問");
@@ -165,6 +170,8 @@ export default async function candidates(t: Pages) {
   await confirm.click();
   await lead.waitForFunction((ask) => [...document.querySelectorAll("textarea, input")].some((e) => (e as HTMLInputElement).value === ask), GOOD.ask);
   assert.ok((await lead.locator("main").innerText()).includes(GOOD.quote), "旁邊看得到原句");
+  assert.ok(!(await drafts()).includes(PRIVATE.ask));
+  assert.match(await lead.locator("main").innerText(), ONE_GONE, "負責人知道拿掉了幾條");
   assert.ok(!(await stored()).includes(GOOD.ask), "還沒按儲存就不存");
   await asks.nth((await drafts()).indexOf(GOOD.ask)).fill("改過的 AI 追問");
   await lead.getByRole("button", { name: /^儲存追問/ }).click();
@@ -182,7 +189,6 @@ export default async function candidates(t: Pages) {
     await lead.reload();
     const back = await hold(lead), mine = `等的時候寫的，之後${choose}`;
     await send();
-    if (choose === "保留我的") await t.look(lead, "candidates-asking");
     await asks.first().fill(mine);
     await store.click();
     await saved(lead, "等 AI 的時候存不進去", async () => (await stored()).includes(mine));
@@ -216,13 +222,17 @@ export default async function candidates(t: Pages) {
   assert.deepEqual(await drafts(), old);
   assert.deepEqual([await ready.count(), await lead.locator("main").getByRole("alert").filter({ hasText: /\S/ }).count()], [0, 0]);
 
-  // ---- AI 失敗：看得到原因，正在寫的字還在，照樣能存 ----
-  t.answer("resume", undefined);
+  // ---- 全部是私事被拿掉、AI 失敗：看得到各自的原因，正在寫的字還在，照樣能存 ----
+  const alert = lead.locator("main").getByRole("alert").filter({ hasText: /\S/ }).first(), why: string[] = [];
   await asks.first().fill("失敗前正在寫的");
-  await askAi.click();
-  await confirm.click();
-  await lead.getByRole("alert").filter({ hasText: /\S/ }).first().waitFor();
-  assert.equal(await asks.first().inputValue(), "失敗前正在寫的");
+  for (const reply of [{ follow_ups: [PRIVATE] }, undefined]) {
+    t.answer("resume", reply);
+    await askAi.click();
+    await confirm.click();
+    await until("沒有說原因", async () => (await alert.count()) > 0 && (await alert.innerText()) !== why[0]);
+    why.push(await alert.innerText());
+    assert.equal(await asks.first().inputValue(), "失敗前正在寫的");
+  }
   await lead.getByRole("button", { name: /^儲存追問/ }).click();
   await saved(lead, "AI 失敗後存不進去", async () => (await stored()).includes("失敗前正在寫的"));
   await lead.reload();
@@ -293,5 +303,23 @@ export default async function candidates(t: Pages) {
   await t.look(lead, "candidates");
   await lead.goto(url);
   await t.look(lead, "candidates-one");
+
+  // ---- 新版告知的連結會讓現有的同意失效：產生之前先說；沒有這回事就不說 ----
+  const agreed = await f.candidate(boss.tenant_id, job, "陳範例", "chen@example.com"), asked: string[] = [];
+  await f.consent(boss.tenant_id, agreed, notice, "keep");
+  lead.on("dialog", (d) => { asked.push(d.message()); });
+  await lead.goto(`${t.base}/candidates/${agreed}`);
+  assert.doesNotMatch(await lead.locator("main").innerText(), LOSES);
+  await f.notice(boss.tenant_id, `新版告知 ${tag}`);
+  await lead.reload();
+  const told = await lead.locator("main").innerText();
+  await lead.getByRole("button", { name: /產生.*連結/ }).click();
+  await until("沒有產生連結", async () => (await linkOn(lead)) !== null);
+  assert.match([told, ...asked].join("\n"), LOSES);
+
+  // ---- 結案後：不能再產生連結，也不能請 AI ----
+  await t.db("update iv.candidates set status = 'closed' where id = $1", [agreed]);
+  await lead.reload();
+  for (const b of [lead.getByRole("button", { name: /產生.*連結/ }), askAi]) assert.ok(!(await b.count()) || await b.isDisabled());
   await visitor.context().close();
 }
