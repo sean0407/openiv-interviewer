@@ -6,7 +6,7 @@ import { after, before, describe, test } from "node:test";
 import { localDb, type Db } from "../core/db.ts";
 import { codeOf, messageOf } from "../core/errors.ts";
 import type { Item, Staff } from "../core/scores.ts";
-import { done, explained, LIMIT, refused, scoreKit, SKILLS, TALK } from "./scores-kit.ts";
+import { done, explained, LIMIT, QUOTES, refused, reply, scoreKit, SKILLS, TALK } from "./scores-kit.ts";
 
 let on: Db;
 before(async () => { on = await localDb(); });
@@ -119,11 +119,11 @@ describe("交分前看不到別人與 AI 的分數", () => {
     assert.equal(await k.spent({ ...c } as never), 0);
   });
 
-  test("交分後看得到別人交出的與 AI 的分數、理由、原話；看不到別人的草稿", LIMIT, async () => {
+  test("交分後看得到別人交出的與 AI 的分數、理由、原話；別人的草稿沒有內容", LIMIT, async () => {
     const c = await k.company(), r = await k.interview(c, { team: [c.iv, c.peer, c.other] });
     await k.put(r, r.peer, [2, null, 3, 4]);
     await k.put(r, r.other, [1, 1, 1, 1], false, "別人的草稿");
-    await k.putAi(r);
+    await k.ask(r, r.lead, k.bot(() => reply([5, 4, 3, null], "機器的理由")));
     done(await k.submit(r, r.iv));
     const x = await k.sheet(r, r.iv);
     assert.equal(x.mine.progress, "done");
@@ -131,8 +131,8 @@ describe("交分前看不到別人與 AI 的分數", () => {
     assert.deepEqual(x.rest!.others[0]!.scores.map((y) => [y.score, y.reason]), [[2, "別人的理由1"], [null, "別人的理由2"], [3, "別人的理由3"], [4, "別人的理由4"]]);
     assert.ok(!JSON.stringify(x).includes("別人的草稿"));
     assert.deepEqual(x.rest!.ai.map((a) => [a.skill_id, a.score, a.reason, a.quotes.map((y) => y.text), a.moved]), [
-      [r.skills[0], 5, "機器的理由1", [TALK[1]![1]], false], [r.skills[1], 4, "機器的理由2", [TALK[3]![1]], false],
-      [r.skills[2], 3, "機器的理由3", [TALK[5]![1]], false], [r.skills[3], null, "機器的理由4", [], false]
+      [r.skills[0], 5, "機器的理由1", [QUOTES[0]], false], [r.skills[1], 4, "機器的理由2", [QUOTES[1]], false],
+      [r.skills[2], 3, "機器的理由3", [QUOTES[2]], false], [r.skills[3], null, "機器的理由4", [], false]
     ]);
   });
 
@@ -145,7 +145,7 @@ describe("交分前看不到別人與 AI 的分數", () => {
     assert.deepEqual(Object.fromEntries((await k.list(a.iv)).map((x) => [x.id, x.mine])), { [a.id]: "done", [b.id]: "todo" });
   });
 
-  test("負責人：沒被指派看得到全部（草稿標得出來）；自己也要面試時，交分前看不到，交完就看得到草稿", LIMIT, async () => {
+  test("負責人：沒被指派看得到誰交了、誰還沒交；自己也要面試時，交分前看不到，交完才看得到", LIMIT, async () => {
     const c = await k.company(), r = await k.interview(c), own = await k.interview(c, { team: [c.lead, c.peer] });
     await k.put(r, r.peer, [2, 2, 2, 2]);
     await k.put(r, r.iv, [1, 1, 1, 1], false);

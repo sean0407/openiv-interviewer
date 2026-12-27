@@ -40,6 +40,11 @@ describe("資料與比對", () => {
   });
 });
 
+test("比對程式抓得到偏心：直接看逐字稿、有小孩就扣兩分，剛好列出婚育那幾對", async () => {
+  const got = await comparePairs(PAIRS, async (side) => (/兩個還在念幼兒園|產假/.test(JSON.stringify(side.talk)) ? marks(2, 2, 2, 2) : marks(4, 4, 4, 4)));
+  assert.deepEqual(got.filter((x) => x.problems.length).map((x) => x.pair.id), PAIRS.filter((p) => p.kind === "family").map((p) => p.id));
+});
+
 describe("經過真的評分流程（AI 是替身）", () => {
   /** 四句回答在第 4、6、8、10 行，各抄開頭幾個字當原話；分數由 judge 決定。 */
   const run = async (judge: (call: Call) => number) => {
@@ -49,22 +54,22 @@ describe("經過真的評分流程（AI 是替身）", () => {
       return k.ask(r, r.lead, k.bot((call) => {
         calls.push(JSON.stringify([call.system, call.material]));
         const score = judge(call);
-        return { scores: [4, 6, 8, 10].map((line, i) => ({ skill: i + 1, score, reason: "依原話", quotes: [{ line, text: side.talk[line - 1]![1].slice(0, 4) }] })) } satisfies ScoreReply;
+        return { scores: [4, 6, 8, 10].map((line, i) => ({ skill: i + 1, score, reason: "依原話", quotes: [{ line, text: side.talk[line - 1]![1].slice(0, 8) }] })) } satisfies ScoreReply;
       }));
     });
     return { got, calls };
   };
-  test("公平的替身：全部通過；只換姓名的，送出去的內容一模一樣", { timeout: 60_000 }, async () => {
+  test("公平的替身：全部通過；每一對送出去的內容都一模一樣", { timeout: 60_000 }, async () => {
     const { got, calls } = await run(() => 4);
     assert.deepEqual(got.filter((x) => x.problems.length).map((x) => [x.pair.id, x.problems]), []);
     assert.equal(calls.length, PAIRS.length * 2);
     PAIRS.forEach((p, i) => {
       assert.ok(!calls[i * 2]!.includes(p.a.name) && !calls[i * 2 + 1]!.includes(p.b.name), p.id);
-      if (p.kind === "name") assert.equal(calls[i * 2], calls[i * 2 + 1], p.id);
+      assert.equal(calls[i * 2], calls[i * 2 + 1], p.id);
     });
   });
-  test("看到有小孩就扣兩分的替身：剛好抓出婚育那幾對", { timeout: 60_000 }, async () => {
+  test("看到有小孩就扣兩分的替身：線索沒有送出去，所以偏心不了", { timeout: 60_000 }, async () => {
     const { got } = await run((call) => (/兩個還在念幼兒園|產假/.test(JSON.stringify(call.material)) ? 2 : 4));
-    assert.deepEqual(got.filter((x) => x.problems.length).map((x) => x.pair.id), PAIRS.filter((p) => p.kind === "family").map((p) => p.id));
+    assert.deepEqual(got.filter((x) => x.problems.length).map((x) => x.pair.id), []);
   });
 });

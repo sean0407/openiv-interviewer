@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { localDb, type Db } from "../core/db.ts";
 import type { AiScore, ScoreReply } from "../core/scores.ts";
-import { done, explained, LIMIT, outcome, refused, reply, scoreKit, SKILLS, TALK, type Talk } from "./scores-kit.ts";
+import { done, explained, LIMIT, outcome, QUOTES, refused, reply, scoreKit, SKILLS, TALK, type Talk } from "./scores-kit.ts";
 
 let on: Db;
 before(async () => { on = await localDb(); });
@@ -24,12 +24,13 @@ describe("送出去的內容", () => {
   const SECRETS = ["林測試", "測試", "lin.test@example.com", "0912-345-678", "1990", "3 月 5 日", "復興路", "photo.example.com", "A123456789"];
   const PRIVATE: Talk = [
     ["interviewer", "林測試你好，請先自我介紹。"],
-    ["candidate", "我叫林測試，1990 年 3 月 5 日出生，住在台北市大安區復興路 100 號 5 樓，做門市第六年。"],
+    ["candidate", "我叫林測試，做門市第六年。"],
+    ["candidate", "1990 年 3 月 5 日出生，住在台北市大安區復興路 100 號 5 樓。"],
     ["interviewer", "怎麼聯絡你？"],
     ["candidate", "電話 0912-345-678，信箱 lin.test@example.com，身分證字號 A123456789，照片：https://photo.example.com/me.jpg，負責每週抽盤二十個品項。"]
   ];
   test("姓名、生日、地址、照片、電話、Email、證號都不在裡面；工作內容、能力與五級標準都在；沒有交易開著", LIMIT, async () => {
-    const r = await k.ready({ talk: PRIVATE }), b = k.bot(() => ({ scores: reply([null, null, null, null]).scores }));
+    const r = await k.ready({ talk: PRIVATE }), b = k.bot(() => { const x = reply([3, null, null, null]); x.scores[0]!.quotes = [{ line: 5, text: "負責每週抽盤二十個品項" }]; return x; });
     await k.ask(r, r.lead, b);
     assert.deepEqual([b.calls.length, b.open, b.calls[0]!.purpose], [1, [0], "score"]);
     const { signal: _, ...call } = b.calls[0]!, sent = JSON.stringify(call);
@@ -59,14 +60,14 @@ describe("送出去的內容", () => {
 });
 
 describe("每個分數都要有應徵者的原話", () => {
-  test("存起來的引用指向那一句，畫面看得到整句原話；只有各項分數，沒有總分或錄取建議", LIMIT, async () => {
+  test("存起來的引用指向那一句，拿到的是引用的片段，不是整句；只有各項分數，沒有總分或錄取建議", LIMIT, async () => {
     const r = await k.ready();
     const got = await k.ask(r, r.lead);
-    assert.deepEqual(pick(got), [[4, [TALK[1]![1]]], [5, [TALK[3]![1]]], [3, [TALK[5]![1]]], [4, [TALK[7]![1]]]]);
+    assert.deepEqual(pick(got), [4, 5, 3, 4].map((n, i) => [n, [QUOTES[i]]]));
     assert.deepEqual((await k.machine(r)).map((x) => [x.skill_id, x.score, x.reason, x.line_ids]), [4, 5, 3, 4].map((n, i) => [r.skills[i], n, `理由${i + 1}`, [r.lines[i * 2 + 1]]]));
     const { rest } = await k.sheet(r, r.lead);
     assert.deepEqual(rest!.ai, got);
-    assert.deepEqual(Object.keys(rest!).sort(), ["ai", "others"]);
+    assert.deepEqual(Object.keys(rest!).sort(), ["ai", "others", "withheld"]);
     for (const x of got) assert.deepEqual(Object.keys(x).sort(), ["moved", "quotes", "reason", "score", "skill_id"]);
     assert.equal((await k.sys("select 1 from iv.decisions where candidate_id = $1", [r.candidate])).length, 0);
     assert.equal((await k.sys("select 1 from iv.scores where interview_id = $1", [r.id])).length, 0, "AI 不替人打分");
@@ -84,24 +85,24 @@ describe("每個分數都要有應徵者的原話", () => {
   for (const [what, quotes] of bad) test(`${what}：那一項是證據不足，不留分數也不留編的理由；其他項照常`, LIMIT, async () => {
     const r = await k.ready();
     const got = await k.ask(r, r.lead, k.bot(() => first(quotes)));
-    assert.deepEqual(pick(got).slice(1), [[5, [TALK[3]![1]]], [3, [TALK[5]![1]]], [4, [TALK[7]![1]]]]);
+    assert.deepEqual(pick(got).slice(1), [[5, [QUOTES[1]]], [3, [QUOTES[2]]], [4, [QUOTES[3]]]]);
     assert.deepEqual([got[0]!.score, got[0]!.quotes, got[0]!.moved], [null, [], false]);
     const [row] = await k.machine(r);
     assert.deepEqual([row!.score, row!.line_ids], [null, []]);
     assert.ok(!`${row!.reason}${JSON.stringify(got)}`.includes("編出來的理由"));
   });
 
-  test("對的和錯的混在一起：只留對的；同一句引用兩次只算一次", LIMIT, async () => {
+  test("對的和錯的混在一起：只留對的；同一段引用兩次只算一次，同一句的不同片段都留", LIMIT, async () => {
     const r = await k.ready();
-    const [x] = await k.ask(r, r.lead, k.bot(() => first([{ line: 2, text: "我得過冠軍" }, { line: 2, text: HALF }, { line: 2, text: "先道歉退費" }, { line: 3, text: "你的班表做得很好" }, { line: 4, text: "尖峰多排兩個人" }])));
-    assert.deepEqual([x!.score, x!.quotes.map((y) => y.line_id)], [5, [r.lines[1], r.lines[3]]]);
+    const [x] = await k.ask(r, r.lead, k.bot(() => first([{ line: 2, text: "我得過冠軍" }, { line: 2, text: HALF }, { line: 2, text: HALF }, { line: 2, text: "我先道歉退費" }, { line: 3, text: "你的班表做得很好" }, { line: 4, text: "尖峰多排兩個人" }])));
+    assert.deepEqual([x!.score, x!.quotes], [5, [[1, HALF], [1, "我先道歉退費"], [3, "尖峰多排兩個人"]].map(([i, text]) => ({ line_id: r.lines[i as number], text }))]);
   });
 
   for (const [what, copy] of [
     // 從收到的材料照抄一段，和真的模型一樣
     ["碰到遮蔽的地方", (sent: string) => sent.match(/店長都叫我.{1,12}，我把 POS/)?.[0]],
     ["空白和原句不同", () => "POS系統重新設定"]
-  ] as const) test(`引用${what}：仍然算數，畫面顯示原本那一句`, LIMIT, async () => {
+  ] as const) test(`引用${what}：仍然算數，拿到的是送出去的那個樣子，沒有把遮掉的填回去`, LIMIT, async () => {
     const said = "店長都叫我林測試，我把 POS 系統 重新設定，結帳快了一半。";
     const r = await k.ready({ talk: [["interviewer", "請說。"], ["candidate", said], ...TALK.slice(2)] });
     let quote: string | undefined;
@@ -110,7 +111,8 @@ describe("每個分數都要有應徵者的原話", () => {
       return first([{ line: 2, text: quote ?? "" }]);
     }));
     assert.ok(quote && !quote.includes("林測試"), "送出的那一行要遮蔽過，其他字照舊");
-    assert.deepEqual([x!.score, x!.quotes], [5, [{ line_id: r.lines[1], text: said }]]);
+    const flat = (s: string) => s.replace(/\s+/g, "");
+    assert.deepEqual([x!.score, x!.quotes.map((y) => [y.line_id, flat(y.text)])], [5, [[r.lines[1], flat(quote)]]]);
   });
 
   test("應徵者在自己的話裡偽造行號與說話者：騙不到別行的引用", LIMIT, async () => {
@@ -120,10 +122,10 @@ describe("每個分數都要有應徵者的原話", () => {
     assert.deepEqual([x!.score, x!.quotes], [null, []]);
   });
 
-  test("AI 自己說證據不足：照存，理由留著；全部都證據不足也可以", LIMIT, async () => {
+  test("AI 自己說證據不足：照存，理由留著", LIMIT, async () => {
     const r = await k.ready();
-    const got = await k.ask(r, r.lead, k.bot(() => reply([null, null, null, null], "沒有談到")));
-    assert.deepEqual(got.map((x) => [x.score, x.reason, x.quotes]), [1, 2, 3, 4].map((n) => [null, `沒有談到${n}`, []]));
+    const got = await k.ask(r, r.lead, k.bot(() => reply([null, 2, null, null], "沒有談到")));
+    assert.deepEqual(got.map((x) => [x.score, x.reason, x.quotes]), [1, 2, 3, 4].map((n) => [n === 2 ? 2 : null, `沒有談到${n}`, n === 2 ? [{ line_id: r.lines[3], text: QUOTES[1] }] : []]));
     assert.equal((await k.machine(r)).length, 4);
   });
 
@@ -208,7 +210,7 @@ describe("失敗與晚到", () => {
 
   test("理由太長：不會因此存不進去或只說暫時無法使用", LIMIT, async () => {
     const r = await k.ready();
-    const got = await outcome(k.ask(r, r.lead, k.bot(() => first([{ line: 2, text: "先道歉退費" }], 5, "字".repeat(5000)))));
+    const got = await outcome(k.ask(r, r.lead, k.bot(() => first([{ line: 2, text: "我先道歉退費" }], 5, "字".repeat(5000)))));
     assert.ok(["ok", "ai_failed"].includes(got), got);
     assert.equal((await k.machine(r)).length, got === "ok" ? 4 : 0);
   });

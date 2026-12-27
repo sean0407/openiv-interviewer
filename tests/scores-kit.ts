@@ -10,12 +10,20 @@
 //  submit(…, items)   items 要包含每一項能力。缺了就回 { ok: false, message, problems }，指出是哪幾項，什麼都不寫（草稿也不動）。
 //                     全部一起交出、一起成功。交出後再存或再交不同的內容一律 already_submitted；重送同一份回同樣的 submitted_at。
 //  scoreByAi(c, id)   一次打完每一項並存起來，回傳和 sheet 的 rest.ai 一樣。不在交易裡等 AI，signal 要傳給 ai.ask。
+//                     應徵者說到自己私事的句子（年齡、性別、婚育、健康、宗教、政治、籍貫等）整句不送；其他句子的行號不變，照 sheet 的 lines，label 裡唯一的數字就是行號。
+//                     一句應徵者的話都沒得送就丟 no_candidate_words，不送出（core/errors.ts 要有句子）；說話者改正後可以再請。
 //                     能觸發的：沒被指派的負責人、已交分的面試官。面試結束後才能用：AI 分數不能重打，逐字稿要先完整。
 //                     已經有分數就直接回傳，不再送出。同時觸發只存一份，兩邊拿到同一份。
 //                     等 AI 時撤回同意（AiOff no_consent）、結案（candidate_closed）、說話者被改（changed）：什麼都不存。
 //                     引用要：那一行真的是 candidate 說的，而且 text 真的在「送出去的那一行」裡（不計空白，可以含 [姓名] 這類標記）。
-//                     不合格的引用丟掉；一個都不剩，那一項就是證據不足（null、沒有引用），也不能留下 AI 替那個分數寫的理由。
+//                     至少 6 個字，空白、標點、標記不算；那一行本身不到 6 個字就要整行相同。沒送出去的句子不能引用。
+//                     quotes 的 text 是 AI 引用的片段（照送出去的樣子），不是整句。同一段重複只留一次，同一句的不同片段各自留。
+//                     不合格的引用丟掉；一個都不剩，那一項就是證據不足（null、沒有引用），也不能留下 AI 替那個分數寫的理由。每一項都這樣就是 ai_failed，什麼都不存，可以再試。
+//                     理由裡提到錄取、錄用、聘用、聘僱、淘汰，或推薦的對象是人的，整句刪掉；刪完是空的，那一項不給分。
 //                     回覆缺項、重複、多出能力，或分數不是 1 到 5 的整數或 null：格式不對，什麼都不存。
+//  rest.others        還沒交分的人 submitted_at 是 null、scores 是空的，誰看都一樣；資料裡就沒有內容，不是只在畫面藏。
+//  rest.withheld      這場應徵者的話裡，有幾句因為私人事項不送給 AI。照現在的說話者算，還沒請 AI 也有。
+//  存片段的地方       ai_scores 現在沒有欄位可放，要加欄位由總控決定；加的話要有預設值，putAi 直接寫入的舊樣子也要讀得出來。
 //  AI 只給每項能力的分數，不給總分，也不建議要不要錄取。
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -40,7 +48,7 @@ export const TALK: Talk = [
   ["candidate", "有個新人一直遲到，我私下問原因，幫他換了班，之後就沒有再遲到。"],
   ["unknown", "這個人很會帶團隊。"]
 ];
-const QUOTES = ["同一批全部下架", "尖峰多排兩個人", "每週抽盤二十個品項", "私下問原因，幫他換了班"];
+export const QUOTES = ["同一批全部下架", "尖峰多排兩個人", "每週抽盤二十個品項", "私下問原因，幫他換了班"];
 /** 每一項都有對得上的原話。 */
 export const reply = (scores: (number | null)[] = [4, 5, 3, 4], tag = "理由"): s.ScoreReply => ({
   scores: scores.map((score, i) => ({ skill: i + 1, score, reason: `${tag}${i + 1}`, quotes: score === null ? [] : [{ line: (i + 1) * 2, text: QUOTES[i]! }] }))
@@ -62,6 +70,8 @@ export async function explained(p: Promise<unknown>, what = "") {
   const got = await outcome(p);
   assert.ok(got !== "ok" && got !== "unavailable" && /[一-鿿]/.test(messageOf(got) ?? ""), `${what} 要說得出原因，得到 ${got}`);
 }
+/** 有幾句因為私人事項不送給 AI。 */
+export const withheld = (x: s.Sheet) => (x.rest as { withheld?: number } | null)?.withheld;
 export function done(r: s.Submitted): Date {
   assert.ok(r.ok, `應該交得出去：${r.ok || r.message}`);
   assert.ok(r.submitted_at instanceof Date);
@@ -129,7 +139,7 @@ export function scoreKit(on: () => Db, app?: () => Db) {
   }
   const ask = (r: Room, who: s.Staff, b = bot(), signal?: AbortSignal) => s.scoreByAi({ who, ai: b.ai, on: watched, signal }, r.id);
 
-  // 不經過被測的程式：直接放別人的分數與 AI 分數
+  // 不經過被測的程式：直接放別人的分數與 AI 分數（AI 的沒有引用片段，要看片段就用 ask）
   const put = async (r: Room, who: s.Staff, scores: (number | null)[], submitted = true, tag = "別人的理由") => {
     for (const x of items(r, scores, tag)) await f.add("scores", { tenant_id: r.tenant, interview_id: r.id, account_id: who.me, ...x, submitted_at: submitted ? new Date() : null });
   };
