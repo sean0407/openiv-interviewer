@@ -138,7 +138,7 @@ async function company(credits: number) {
   const skill = (standardId: string, i: number) => one("insert into iv.skills (tenant_id, standard_id, name, description, questions, levels, position) values ($1, $2, '能力', '說明', array['題'], array['1','2','3','4','5'], $3)", [tenant, standardId, i]);
   for (let i = 1; i <= 4; i++) skills.push(await skill(standard, i));
   await sys("update iv.standards set status = 'final' where id = $1", [standard]);
-  const notice = await one("insert into iv.notices (tenant_id, version, body, backup_days) values ($1, 1, '告知', 7)", [tenant]);
+  const notice = await one("insert into iv.notices (tenant_id, version, body, backup_days, contact_email) values ($1, 1, '告知', 7, 'hr@example.com')", [tenant]);
   await sys("update iv.notices set published_at = now() where id = $1", [notice]);
   if (credits) await sys("insert into iv.quota_ledger (tenant_id, kind, amount) values ($1, 'trial', $2)", [tenant, credits]);
 
@@ -651,12 +651,52 @@ describe("未處理要求的上限", () => {
   test("差一筆滿時同時送 5 筆，只成功 1 筆", async () => {
     const s = await company(0);
     const x = await s.planned();
-    await sys("insert into iv.requests (tenant_id, candidate_id, kind, body) select $1, $2, 'correct', '請更正' from generate_series(1, 19)", [s.tenant, x.c]);
-    const ask: Step = (q) => q("select iv.invite_request($1, 'review', '請覆核')", [x.token]);
-    const got = await together(Array.from({ length: 5 }, () => [NOBODY, ask] as [Who, Step]));
+    await sys("insert into iv.requests (tenant_id, candidate_id, kind, body) select $1, $2, 'correction', '請更正 ' || g from generate_series(1, 19) g", [s.tenant, x.c]);
+    // 內容要不同：相同的要求只算一筆
+    const ask = (i: number): Step => (q) => q("select iv.invite_request($1, 'review', $2)", [x.token, `請覆核 ${i}`]);
+    const got = await together(Array.from({ length: 5 }, (_, i) => [NOBODY, ask(i)] as [Who, Step]));
     noDeadlock(got);
     assert.equal(got.filter((r) => r.ok).length, 1);
     assert.equal(await n("select count(*)::int as n from iv.requests where candidate_id = $1", [x.c]), 20);
+  });
+});
+
+describe("同時送出相同的要求", () => {
+  const ask = (token: string, kind: string, body: string, got?: string[]): Step => async (q) => {
+    const r = await q("select iv.invite_request($1, $2, $3) as id", [token, kind, body]);
+    got?.push(r[0]!.id as string);
+    return r;
+  };
+  const ids = (c: string) => sys("select id from iv.requests where candidate_id = $1", [c]).then((r) => r.map((x) => x.id as string));
+
+  test("第一個還沒提交時送第二個：要等，然後回同一筆", async () => {
+    const s = await company(0);
+    for (const [kind, a, b] of [["correction", "年資寫錯", " 年資寫錯\n"], ["delete", "", ""]] as const) {
+      const x = await s.planned(), first: string[] = [];
+      const second = await inTurn([NOBODY, ask(x.token, kind, a, first)], [NOBODY, ask(x.token, kind, b)]);
+      assert.ok(second.ok, second.message);
+      assert.equal((second.rows as Row[])[0]!.id, first[0], kind);
+      assert.deepEqual(await ids(x.c), [first[0]], kind);
+    }
+  });
+
+  test("一起送 8 個相同的：只有一筆，全部拿到同一個 id", async () => {
+    const s = await company(0);
+    const x = await s.planned(), got: string[] = [];
+    const all = await together(Array.from({ length: 8 }, () => [NOBODY, ask(x.token, "review", "請覆核", got)] as [Who, Step]));
+    assert.deepEqual(all.filter((r) => !r.ok), []);
+    const stored = await ids(x.c);
+    assert.equal(stored.length, 1);
+    assert.deepEqual(got, Array(8).fill(stored[0]));
+  });
+
+  test("一起送內容不同的 delete：還是只有一筆", async () => {
+    const s = await company(0);
+    const x = await s.planned();
+    const all = await together(Array.from({ length: 6 }, (_, i) => [NOBODY, ask(x.token, "delete", `理由 ${i}`)] as [Who, Step]));
+    noDeadlock(all);
+    assert.ok(all.some((r) => r.ok));
+    assert.equal((await ids(x.c)).length, 1);
   });
 });
 
