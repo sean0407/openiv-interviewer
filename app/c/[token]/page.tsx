@@ -1,10 +1,11 @@
 // 應徵者用手機打開的頁面，不用登入。只放應徵者自己該看到的東西：不能有內部備註、評分或別人的資料。
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { Form } from "../../../components/form.tsx";
 import { visit } from "../../../core/candidates.ts";
 import { as } from "../../../core/db.ts";
 import { mailto, noContact, when } from "../../candidates/words.ts";
-import { Asking } from "./asking.tsx";
+import { request } from "./actions.ts";
 import { Choices } from "./choices.tsx";
 import css from "./visit.module.css";
 
@@ -64,7 +65,7 @@ export default async function Visit({ params }: { params: Promise<{ token: strin
             <li>刪除：請公司刪掉你的資料。提出後由公司處理，不會立刻刪除，也可以不寫理由。</li>
           </ul>
         </div>
-        <Asking>
+        <Form action={request} className="stack clears">
           <input type="hidden" name="token" value={token} />
           <label>想請公司做什麼
             <select name="kind" required defaultValue="" autoComplete="off">
@@ -74,7 +75,7 @@ export default async function Visit({ params }: { params: Promise<{ token: strin
           </label>
           <label>說明（要求刪除時可以不寫）<textarea name="body" rows={4} autoComplete="off" /></label>
           <button className="main">提出要求</button>
-        </Asking>
+        </Form>
         {v.requests.length > 0 && (
           <div>
             <h3 className={css.sub}>你提出過的要求</h3>
