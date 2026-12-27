@@ -179,10 +179,17 @@ export async function deskToken(code: unknown, verifier: unknown): Promise<{ tok
   }
 }
 
+const bearer = (authorization: string | null) => /^Bearer ([\w-]{43,200})$/i.exec(authorization ?? "")?.[1];
 /** 裝置憑證是誰的。作廢、過期、停用、停權都丟 signed_out。 */
 export async function deviceOwner(authorization: string | null): Promise<Staff> {
-  const token = /^Bearer ([\w-]{43,200})$/i.exec(authorization ?? "")?.[1];
+  const token = bearer(authorization);
   const [row] = token ? await as({ me: null, tenant: null }, (q) => q("select account_id, tenant_id from iv.device($1)", [token])) : [];
   if (!row) throw new UserError("signed_out");
   return { me: row.account_id as string, tenant: row.tenant_id as string };
+}
+/** 登出這台電腦：只作廢帶來的這一張。已經無效的都丟 signed_out；同時叫兩次，只有一次成功。 */
+export async function revokeDevice(authorization: string | null): Promise<void> {
+  const who = await deviceOwner(authorization), hash = createHash("sha256").update(bearer(authorization)!).digest("hex");
+  const done = await as(who, (q) => q("update iv.devices set revoked_at = now() where token_hash = $1 and revoked_at is null and expires_at > now() returning id", [hash]));
+  if (!done.length) throw new UserError("signed_out");
 }
