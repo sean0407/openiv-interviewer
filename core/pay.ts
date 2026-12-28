@@ -212,9 +212,9 @@ async function barcodeExists(d: Open, which: string, code: string): Promise<bool
 const item = (credits: number) => `面試場次 ${credits} 場`;
 const short = (v: unknown) => (typeof v === "string" && v.length <= 100 && !v.includes("\0") ? v : null);
 
-/** 發票會開給誰。name 是空的就要請買的人填抬頭：沒有登記統編，或公司名稱不能當抬頭。和 iv.pay_buyer 同一個規則，最後由資料庫核對。 */
-export const billTo = async (q: Query) => (await q(`select tax_id, case when tax_id is not null and length(n) between 1 and 60 and n !~ '[[:cntrl:]]' then n end as name
-  from iv.tenants, lateral (select btrim(normalize(name, NFKC), E' \\t\\r\\n') as n) x`))[0] as { tax_id: string | null; name: string | null };
+/** 發票會開給誰。name 是空的就要請買的人填抬頭：沒有登記統編，或公司名稱不能當抬頭。和 iv.pay_buyer 同一個規則，最後由資料庫核對。lost：統編被取消了，不能購買。 */
+export const billTo = async (q: Query) => (await q(`select tax_id, case when tax_id is not null and length(n) between 1 and 60 and n !~ '[[:cntrl:]]' then n end as name, iv.tax_lost() as lost
+  from iv.tenants, lateral (select btrim(normalize(name, NFKC), E' \\t\\r\\n') as n) x`))[0] as { tax_id: string | null; name: string | null; lost: boolean };
 
 /** 只看 plan、carrier、barcode、tax、buyer。成功後由瀏覽器把 fields 用 POST 送到 action。 */
 export async function buy(d: Deps, who: Staff, input: Record<string, unknown>): Promise<{ ok: true; id: string; action: string; fields: Fields } | No> {

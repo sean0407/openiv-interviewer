@@ -44,7 +44,8 @@ export default async function Pay() {
       </section>
       <section className="card">
         <h2>選擇方案</h2>
-        {why === "legal_missing" ? <p>要先同意 OpenSaid 的說明與條款才能購買。內容還沒準備好，請晚一點再來。購買紀錄和退款照常。</p>
+        {to.lost ? <p>現在不能購買，原因寫在這一頁最上面。</p>
+          : why === "legal_missing" ? <p>要先同意 OpenSaid 的說明與條款才能購買。內容還沒準備好，請晚一點再來。購買紀錄和退款照常。</p>
           : why ? <p>要先同意 OpenSaid 的說明與條款才能購買。購買紀錄和退款照常。<a href="/agree">去看說明與條款</a></p>
           : config && !d.sales ? <p>暫停購買。購買紀錄和退款照常，剩下的場次也可以照常使用。</p> : config ? <div className="stack">
           {config.mode === "test" && <p className="note ok">這是測試環境，不會真的扣款，也不會開出真的發票。</p>}

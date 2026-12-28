@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { signOut, switchCompany } from "../app/actions.ts";
 import { context, type Open } from "../core/session.ts";
 import { when } from "../app/candidates/words.ts";
+import { MESSAGES } from "../core/errors.ts";
 import { view } from "../core/leave.ts";
 import { TenantProvider, Theme } from "./form.tsx";
 
@@ -12,7 +13,7 @@ export async function Shell({ children, open }: { children: ReactNode; open?: Op
   // 還不能用（沒同意說明與條款）時，只放打得開的連結。進行中那一場的頁面打得開，其他頁還是打不開，所以不看 open
   const usable = !(await stop());
   // 負責職缺的人看得到告知頁，和資料庫規則一樣；管理員要自己參與某個職缺，或被指派了應徵者，才有應徵者可看；有看得到的面試，才有評分可看
-  const [on] = await run((q) => q("select iv.leads_any() as lead, exists (select 1 from iv.job_members where account_id = iv.me()) or exists (select 1 from iv.assignments where account_id = iv.me()) as meets, exists (select 1 from iv.interviews) as rates"));
+  const [on] = await run((q) => q("select iv.leads_any() as lead, exists (select 1 from iv.job_members where account_id = iv.me()) or exists (select 1 from iv.assignments where account_id = iv.me()) as meets, exists (select 1 from iv.interviews) as rates, iv.tax_lost() as lost"));
   const leaving = here.is_admin ? await run(view) : null;
   return (
     <>
@@ -47,7 +48,7 @@ export async function Shell({ children, open }: { children: ReactNode; open?: Op
           </details>
         </div>
       </header>
-      <main><TenantProvider id={here.tenant_id} key={here.tenant_id}>{leaving?.due_at && <p className="note bad">{leaving.asked_name}要求刪除公司的全部資料，{when(leaving.due_at)}之後就會刪除。<a href={`/leave?company=${here.tenant_id}`}>查看或取消</a></p>}{children}</TenantProvider></main>
+      <main><TenantProvider id={here.tenant_id} key={here.tenant_id}>{on!.lost && <p className="note bad">{MESSAGES.tax_id_lost}</p>}{leaving?.due_at && <p className="note bad">{leaving.asked_name}要求刪除公司的全部資料，{when(leaving.due_at)}之後就會刪除。<a href={`/leave?company=${here.tenant_id}`}>查看或取消</a></p>}{children}</TenantProvider></main>
     </>
   );
 }
