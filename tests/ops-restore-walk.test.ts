@@ -31,7 +31,7 @@ const WANT: [string, ...string[]][] = [
   ["毀損", `${REDO} none`, `${REDO} none --yes <新資料庫的主機名>`],
   ["誤操作", `${REDO} <第 2 步的時間>`, 'node scripts/restore.ts decide no <不要做的項目> --reason "<為什麼不做>"', 'node scripts/restore.ts decide yes <要做的項目> --reason "<為什麼要做>"', 'node scripts/restore.ts decide no <不要做的撤回> --reason "<為什麼不撤回>"', `${REDO} <第 2 步的時間> --yes <新資料庫的主機名>`],
   ["", "export OPS_DATABASE_URL=<新資料庫的營運網址>", "node scripts/ops.ts log"],
-  ["要人工退款", SETTLE, `${SETTLE} --yes`, `${REDO} none --yes <新資料庫的主機名>`],
+  ["要人工退款", SETTLE, `${SETTLE} --yes`, `${REDO} <和第 4 步一樣> --yes <新資料庫的主機名>`],
   ["", "node scripts/restore.ts open --yes <新資料庫的主機名>"],
   ["", "export JOURNAL_DATABASE_URL=<新資料庫記紀錄的網址>", "node scripts/restore.ts journal", "node scripts/ops.ts stuck", 'node scripts/ops.ts ai start --reason "<理由>" --yes', 'node scripts/ops.ts signup start --reason "<理由>" --yes']
 ];
@@ -129,7 +129,7 @@ describe("照文件走一遍", { concurrency: true }, () => {
     await w.sys("select iv.pay_paid($1, 2490, $2, '123456', $3)", [no, ec, paid]);
     await act(w.sean, "refund", no, "ops_refund($1, $2)", [no]); await w.sys("select iv.pay_refunded($1, now())", [id]);
 
-    const walked = person({ ...urls }, { ...put, "訂單編號": () => no, "綠界交易編號": () => ec, "付款時間": () => paid.toISOString(), "第 1 步的時間": () => stopTime(walked)() });
+    const walked = person({ ...urls }, { ...put, "訂單編號": () => no, "綠界交易編號": () => ec, "付款時間": () => paid.toISOString(), "第 1 步的時間": () => stopTime(walked)(), "和第 4 步一樣": () => "none" });
     const exits = await walked.walk(["", "備份檔", "毀損", "要人工退款"], twice ? both(w, sys, file) : undefined);
     // 退款要人看：補做說有問題，處理完再補做一次就沒有了
     assert.deepEqual(exits, ["0 restore.ts stop", "0 restore.ts journal", "0 restore.ts load", "1 restore.ts redo", "1 restore.ts redo", "0 ops.ts log", "0 ops.ts settle-refund", "0 ops.ts settle-refund", "0 restore.ts redo", "0 restore.ts open", "0 restore.ts journal", "0 ops.ts stuck", "0 ops.ts ai", "0 ops.ts signup"], walked.seen.map((x) => `${x.exit} ${x.line}\n${x.text}`).join("\n"));

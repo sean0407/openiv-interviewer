@@ -395,7 +395,7 @@ test("回復檔：套用再回復，函式、欄位、權限、觸發器和原�
     union all select 't', t.tgrelid::regclass::text || t.tgname, pg_get_triggerdef(t.oid) from pg_trigger t join pg_class c on c.oid = t.tgrelid where c.relnamespace = 'iv'::regnamespace and not t.tgisinternal
     union all select 'r', relname, relacl::text from pg_class where relnamespace = 'iv'::regnamespace and relkind = 'r' order by 1, 2`)));
   try {
-    const up = readFileSync(sqlFile("0011_ops.sql"), "utf8"), down = readFileSync(new URL("../db/rollback/0011_ops.sql", import.meta.url), "utf8");
+    const up = readFileSync(sqlFile("0011_ops.sql"), "utf8"), down = readFileSync(sqlFile("rollback/0011_ops.sql"), "utf8");
     await run(down);
     const without = await shape();
     assert.ok(!/ops_begin|ops_switches|switch_on|ops_was_active|iv\.alert/.test(without), "還有 0011 的東西");

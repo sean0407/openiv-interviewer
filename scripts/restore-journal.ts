@@ -1,7 +1,7 @@
 // 不隨資料庫還原的紀錄：一行一筆 JSON，只有種類、編號、時間。約定見 tests/ops/RESTORE.md。
 // 每一行帶前一行的雜湊，中間被改、被拿掉都看得出來；最後面少掉的，會變成「記到的時間」比較早。
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, constants, copyFileSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, copyFileSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import type { Db } from "../core/db.ts";
 
@@ -10,17 +10,18 @@ const FOREVER = ["deleted", "closed", "disabled", "ended", "invite", "request", 
 export const KINDS = [...FOREVER, "withdrawn", "job_closed", "company", "member", "member_ops", "not_admin", "not_hire", "job", "not_lead", "assignment", "refunding"];
 /** at 是資料庫說的時間。seen 是記到它的那一次，所以最晚那時已經寫進資料庫；還沒記完的是 null。 */
 export type Fact = { kind: string; id: string; at: string; seen: string | null };
+export type Gap = { at: string; from: string | null; why: string; old?: string; unread?: true };
 export type Mark = { audit: string; audit_at: string };
 export type Journal = {
   /** 現在算數的 */
   facts: Fact[];
   /** 每一次收緊（on）與放寬，照順序 */
-  changes: (Fact & { on: boolean })[];
+  changes: (Fact & { on: boolean; /** 補做、開放之後第一次記到的：那時沒處理完的，也會變成不算數 */ redone?: true })[];
   /** 這個時間以前提交的都記到了；一次都沒記完是 null */
   covered: string | null;
   marks: Mark[];
-  /** 換過檔案的地方：從哪裡到哪裡是接起來的 */
-  gaps: { at: string; from: string | null; why: string }[];
+  /** 換過檔案的地方：從哪裡到哪裡是接起來的。old 是舊檔的雜湊；unread：舊檔有一段讀不到，裡面可能還有更早的缺口 */
+  gaps: Gap[];
   /** torn：前面都對，只有最後一行沒寫完 */
   damaged: boolean; torn: boolean;
   /** 沒壞的那一段原文 */
@@ -37,22 +38,23 @@ export function readJournal(file: string): Journal | null {
   const on = new Map<string, Fact>(), j: Journal = { facts: [], changes: [], covered: null, marks: [], gaps: [], damaged: false, torn: false, good: "", n: 0, h: "" }, lines = text.split("\n");
   // 最後一定是換行；不是的話那一行沒寫完
   const rest = lines.pop()!;
-  let batch: Fact[] = [];
+  let batch: Fact[] = [], redone = false;
   for (const line of lines) {
     try {
       const { h, ...x } = JSON.parse(line) as Record<string, any>;
       if (x.n !== j.n + 1 || h !== digest(j.h, x) || !TIME.test(x.at)) throw new Error();
       if (x.k === "gap") {
-        j.gaps.push({ at: x.at, from: x.from, why: x.why });
+        j.gaps.push({ at: x.at, from: x.from, why: x.why, old: x.old, ...(x.unread === true && { unread: true }) });
         if (x.audit) j.marks.push({ audit: x.audit, audit_at: x.audit_at });
       } else if (x.k === "seen" || x.k === "restored") {
         j.marks.push({ audit: x.audit, audit_at: x.audit_at });
         for (const y of batch) y.seen = x.at;
         batch = [];
         if (x.k === "seen") j.covered = x.at;
+        redone = x.k === "restored";
       } else {
         if (!KINDS.includes(x.k)) throw new Error();
-        const y = { kind: x.k, id: x.id, at: x.at, seen: null, on: x.on === true };
+        const y = { kind: x.k, id: x.id, at: x.at, seen: null, on: x.on === true, ...(redone && { redone }) };
         j.changes.push(y); batch.push(y);
         if (y.on) on.set(keyOf(y), y); else on.delete(keyOf(y));
       }
@@ -72,7 +74,7 @@ export function readJournal(file: string): Journal | null {
 export function split(j: Journal, damaged: Date | null): { sure: Fact[]; ask: (Fact & { undone?: boolean })[]; ignored: Fact[] } {
   if (!damaged) return { sure: j.facts, ask: [], ignored: [] };
   const sure = new Map<string, Fact>(), ask = new Map<string, Fact & { undone?: boolean }>(), ignored = new Map<string, Fact>();
-  for (const { on, ...x } of j.changes) {
+  for (const { on, redone: _, ...x } of j.changes) {
     const key = keyOf(x), had = sure.get(key), asked = ask.get(key);
     if (x.seen && Date.parse(x.seen) <= damaged.getTime()) { if (on) sure.set(key, x); else sure.delete(key); }
     else if (on) { if (!had && !asked) ask.set(key, x); }
@@ -84,15 +86,17 @@ export function split(j: Journal, damaged: Date | null): { sure: Fact[]; ask: (F
 
 /** 錢已經動了，不看從什麼時候開始壞，也不能選。 */
 export const MONEY = ["refunded", "refunding"];
-export type Money = { id: string; kind: string; at: string; /** 後來不算數了，是哪一次記到的 */ off: string | null };
+/** refunds：這一次退款在紀錄裡的時間（開始退、退完），只拿來認是哪一次，不比先後。off：後來說不退了，是哪一次記到的；redone 是補做、開放之後才變的 */
+export type Money = { id: string; kind: string; at: string; refunds: string[]; off: { at: string; redone: boolean } | null };
 /** 每一張退過款的訂單，最後一次記到的那一筆。 */
 export function money(j: Journal): Money[] {
   const last = new Map<string, Money>();
   for (const x of j.changes) {
     if (!MONEY.includes(x.kind)) continue;
     const was = last.get(x.id);
-    if (x.on) last.set(x.id, { id: x.id, kind: x.kind, at: x.at, off: null });
-    else if (was?.kind === x.kind) was.off = x.at;
+    if (x.on) last.set(x.id, { id: x.id, kind: x.kind, at: x.at, refunds: [...(x.kind === "refunded" && was?.kind === "refunding" && !was.off ? was.refunds : []), x.at], off: null });
+    // 退完的不會變回來：不算數只代表那時的資料庫沒有處理完
+    else if (x.kind === "refunding" && was?.kind === x.kind) was.off = { at: x.at, redone: !!x.redone };
   }
   return [...last.values()];
 }
@@ -106,9 +110,22 @@ function put(file: string, text: string, flag: "a" | "ax" | "w") {
 }
 const sync = (path: string) => { const f = openSync(path, "r"); try { fsyncSync(f); } finally { closeSync(f); } };
 const holds = (j: Journal, x: Fact) => j.facts.some((y) => keyOf(y) === keyOf(x));
-/** 補做完接著記，連同和紀錄不一樣的決定。不記的話，說過不做的，下一次出事又會被當成要補。 */
-export const appendRestored = (file: string, j: Journal, mark: Mark & { now: string }, yes: Fact[], no: Fact[]) =>
-  put(file, render(j, [...yes.filter((x) => !holds(j, x)).map((x) => ({ at: x.at, k: x.kind, id: x.id, on: true })), ...no.filter((x) => holds(j, x)).map((x) => ({ at: mark.now, k: x.kind, id: x.id, on: false })), { at: mark.now, k: "restored", audit: mark.audit, audit_at: mark.audit_at }]), "a");
+/** 補做要寫回去，所以動資料庫之前先看寫不寫得了。封存的舊檔是唯讀。 */
+export function writable(file: string): void {
+  try { accessSync(file, constants.W_OK); accessSync(dirname(file), constants.W_OK); } catch { throw new Error("journal_readonly"); }
+}
+/**
+ * 補做完接著記，連同和紀錄不一樣的決定。不記的話，說過不做的，下一次出事又會被當成要補。
+ * 整份先寫成暫存檔（資料庫提交之前），done() 才換上去：寫不了就不提交；斷電時是舊的或新的那一份，不會有半行。
+ */
+export function writeRestored(file: string, j: Journal, mark: Mark & { now: string }, yes: Fact[], no: Fact[]): { done: () => void; drop: () => void } {
+  const next = `${file}.next`, drop = () => rmSync(next, { force: true });
+  if (readFileSync(file, "utf8") !== j.good) throw new Error("journal_busy");
+  try {
+    put(next, j.good + render(j, [...yes.filter((x) => !holds(j, x)).map((x) => ({ at: x.at, k: x.kind, id: x.id, on: true })), ...no.filter((x) => holds(j, x)).map((x) => ({ at: mark.now, k: x.kind, id: x.id, on: false })), { at: mark.now, k: "restored", audit: mark.audit, audit_at: mark.audit_at }]), "w");
+  } catch (e) { drop(); throw e; }
+  return { done: () => { renameSync(next, file); sync(dirname(file)); }, drop };
+}
 
 /** 舊檔原封不動另存（唯讀），確定寫好了才換上新的；中途斷電，原本的檔名一直都在。回傳舊檔的新名字。 */
 function swap(file: string, text: string, now: string): string {
@@ -152,7 +169,9 @@ export async function journal(on: Db, file: string, how?: How): Promise<{ added:
     if (!old || !how) { put(file, render(base, lines), old ? "a" : "ax"); return { ...done, archived: null }; }
     // 帶著舊檔最早的那個記號，之後才認得出是同一個網站
     const first = how === "restart" ? old.marks[0] : undefined, mark = first && (await known(first)) ? first : {};
-    const gap = { at: m.now, k: "gap", why: how, from: old.covered, old: createHash("sha256").update(readFileSync(file)).digest("hex"), ...mark };
-    return { ...done, archived: swap(file, (how === "resume" ? old.good : "") + render(base, [gap, ...lines]), m.now) };
+    const gap = { at: m.now, k: "gap", why: how, from: old.covered, old: createHash("sha256").update(readFileSync(file)).digest("hex"), ...(how === "restart" && old.damaged && { unread: true }), ...mark };
+    // 更早的缺口還沒有人確認過，要跟著走；讀不到的那一段有沒有，只能說不知道
+    const before = how === "restart" ? old.gaps.map((g) => ({ k: "gap", ...g })) : [];
+    return { ...done, archived: swap(file, (how === "resume" ? old.good : "") + render(base, [...before, gap, ...lines]), m.now) };
   });
 }

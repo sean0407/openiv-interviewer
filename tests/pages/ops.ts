@@ -104,10 +104,38 @@ async function ops(t: Pages) {
     const pick = (n: number) => group(rater, n).getByLabel(/^分數/);
     await pick(1).selectOption("4");
     await group(rater, 1).getByLabel(/^理由/).fill("停止時手動寫的理由");
+    // 草稿存進資料庫了、回覆還沒到畫面：這時按交分要說得出原因，不能先問「確定交分？」，也不能替人排隊交出去
+    let open = () => {};
+    const gate = new Promise<void>((ok) => { open = ok; }), asks: string[] = [], wait = rater.getByRole("status").filter({ hasText: "上一次還在儲存，請等一下再按" });
+    rater.on("dialog", (d) => asks.push(d.message()));
+    const post = (x: URL) => x.pathname === `/scores/${r.id}`;
+    await rater.route(post, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const got = await route.fetch();
+      await gate;
+      await route.fulfill({ response: got });
+    });
     await button(rater, "存草稿").click();
     await until("停止時草稿沒有存到", async () => JSON.stringify(await k.plain(r, iv)).includes("停止時手動寫的理由"));
     for (const n of [2, 3, 4]) await pick(n).selectOption("3");
+    try {
+      await button(rater, "交分").click();
+      await wait.waitFor({ timeout: 5000 });
+      assert.deepEqual(asks, [], "還不能交就先問了確定交分");
+      await t.look(rater, "ops-form-wait");
+      // 用鍵盤也一樣
+      await button(rater, "交分").press("Enter");
+      assert.deepEqual(asks, []);
+    } finally { open(); }
+    const saved = rater.getByRole("status").filter({ hasText: /草稿/ }).first();
+    await saved.waitFor();
+    await rater.locator('form[aria-busy="true"]').waitFor({ state: "detached" });
+    assert.equal(await wait.count(), 0, "存好了還說在儲存");
+    await rater.unroute(post);
+    await rater.waitForTimeout(500);
+    assert.ok((await k.mine(r, iv)).every((y) => !y.submitted_at), "剛才那一下被排隊交出去了");
     await press(rater, button(rater, "交分"));
+    assert.equal(asks.length, 1, "等一下再按，要照常問一次");
     await until("停止時交不出去", async () => { const x = await k.mine(r, iv); return x.length === 4 && x.every((y) => y.submitted_at); });
     await machine(rater).getByText(paused).first().waitFor();
     assert.equal(await button(rater, "請 AI").count(), 0);
