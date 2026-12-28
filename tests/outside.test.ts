@@ -177,7 +177,7 @@ test("設了網址但不能用：失敗，不會退回內建的", T, async () =>
 /** 外部要跑的檔。 */
 const FILES = ["isolation", ...readdirSync(import.meta.dirname).filter((f) => /parallel\.test\.ts$/.test(f)).map((f) => f.replace(".test.ts", ""))];
 test("隔離與並行測試都從 openPostgres() 拿連線：沒有自己開的 Postgres，也沒有寫死本機的主機", () => {
-  assert.equal(FILES.length, 11);
+  assert.equal(FILES.length, 12);
   assert.ok(FILES.includes("unbind-parallel"));
   for (const f of FILES) {
     const text = readFileSync(join(import.meta.dirname, `${f}.test.ts`), "utf8");
