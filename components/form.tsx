@@ -56,7 +56,6 @@ export function Form({ action, children, className, label }: { action: (f: FormD
   // 網址後面的 #id 讓這張表單顯示「沒有送出」，不用等程式載入。id 是照位置編的：清單裡的表單，剛好這時多一列或少一列，說明會出現在隔壁那張。
   return (
     <form id={id} method="post" action={`#${id}`} onSubmit={submit} onClickCapture={tooEarly} className={className} aria-label={label} aria-busy={busy}>
-      <style href="unsent" precedence="default">{".unsent { display: none; } form:target > .unsent { display: block; }"}</style>
       {!pressed && <p ref={unsent} role="alert" tabIndex={-1} className="note full bad unsent">剛才沒有送出，因為網頁還沒載入完。請再試一次。</p>}
       {children}
       {busy && early && <p role="status" className="note full">上一次還在儲存，請等一下再按。</p>}

@@ -89,7 +89,7 @@ fn the_page_gets_the_state_and_hears_what_changes() {
     let app = app();
     let home = format!("{HOME}/interviews/x");
     let state = call(&app, "live_state", &home, json!({})).unwrap();
-    assert_eq!(state, json!({ "seq": 0, "interview": null, "phase": "idle", "problem": null, "dropped": 0, "sending": "ok", "waiting": 0, "downloading": false, "speaking": "unknown", "lang": "zh-TW", "partial": "", "lines": [], "gone": [], "others": 0, "others_ending": 0, "expiring": 0, "expired": 0, "unkept": false }));
+    assert_eq!(state, json!({ "seq": 0, "interview": null, "phase": "idle", "problem": null, "dropped": 0, "sending": "ok", "waiting": 0, "downloading": false, "speaking": "unknown", "lang": "zh-TW", "partial": "", "lines": [], "gone": [], "others": 0, "others_ending": 0, "expiring": 0, "expired": 0, "unkept": false, "revoked": false }));
     let heard = Arc::new(Mutex::new(vec![]));
     let log = heard.clone();
     app.get_webview_window("main").unwrap().listen("live", move |e| log.lock().unwrap().push(serde_json::from_str::<Value>(e.payload()).unwrap()));

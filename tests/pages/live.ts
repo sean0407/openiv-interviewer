@@ -22,7 +22,7 @@ export const BRIDGE = `(() => {
   const heard = [], calls = [];
   const app = window.app = {
     calls, access: "granted", mics: [{ id: "built-in", name: "MacBook 麥克風", is_default: true }, { id: "usb", name: "會議室的一支名字非常非常長的 USB 桌上型全指向麥克風 Conference 3000", is_default: false }],
-    state: { seq: 0, interview: null, phase: "idle", problem: null, dropped: 0, sending: "ok", waiting: 0, downloading: false, speaking: "unknown", lang: "zh-TW", partial: "", lines: [], gone: [], others: 0, others_ending: 0, expiring: 0, expired: 0, unkept: false },
+    state: { seq: 0, interview: null, phase: "idle", problem: null, dropped: 0, sending: "ok", waiting: 0, downloading: false, speaking: "unknown", lang: "zh-TW", partial: "", lines: [], gone: [], others: 0, others_ending: 0, expiring: 0, expired: 0, unkept: false, revoked: false },
     push(more, skip) {
       const { lines = [], gone = [], ...rest } = more, s = app.state;
       const kept = s.lines.filter((l) => !gone.includes(l.client_id) && !lines.some((n) => n.client_id === l.client_id));
@@ -49,7 +49,7 @@ const calls = (page: Page, name: string) => page.evaluate((n) => (window as unkn
 const until = async (what: string, ok: () => Promise<boolean>) => { for (let i = 0; !(await ok()); i++) { assert.ok(i < 80, `等不到：${what}`); await new Promise((r) => setTimeout(r, 100)); } };
 const say = (text: string, start_ms: number, more = {}) => ({ client_id: randomUUID(), speaker: "unknown", text, start_ms, end_ms: start_ms + 900, saved: false, ...more });
 const LONG = "這一句特別長，中間沒有停下來，應徵者一口氣說完整個專案的來龍去脈以及每一個人負責的部分，".repeat(8) + "Averyveryverylongwordwithoutanyspaceswhatsoever".repeat(4);
-const PROBLEMS = ["no_permission", "no_device", "no_model", "hearing_failed", "missed", "slept", "lang_failed", "no_consent", "offline", "signed_out", "no_interviews_left", "interview_ended", "not_live", "candidate_closed", "already_started", "not_found", "other_device", "taken_over"];
+const PROBLEMS = ["no_permission", "no_device", "no_model", "hearing_failed", "missed", "slept", "lang_failed", "no_consent", "offline", "signed_out", "no_interviews_left", "interview_ended", "not_live", "candidate_closed", "already_started", "not_found", "other_device", "taken_over", "still_open", "revoked"];
 
 async function live(t: Pages) {
   const f = fixtures(t.db), tag = randomUUID().slice(0, 8), mail = (who: string) => `${who}.${tag}@live.test`;
@@ -227,7 +227,7 @@ async function live(t: Pages) {
     await push(page, { interview: id, phase: "listening", lines: [say("先前說的話", 0)] });
     const seen = new Set<string>();
     for (const code of PROBLEMS) {
-      await push(page, { phase: code === "lang_failed" ? "listening" : "idle", problem: code, dropped: code === "no_consent" ? 2 : 0 });
+      await push(page, { phase: code === "lang_failed" ? "listening" : "idle", problem: code, dropped: code === "no_consent" ? 2 : 0, revoked: code === "revoked" });
       const alert = page.getByRole("alert").filter({ hasText: /[一-鿿]/ });
       await until(`${code} 的說明`, async () => { const s = (await alert.allInnerTexts()).join(" "); return s.length > 12 && !seen.has(s); });
       const s = (await alert.allInnerTexts()).join(" ");
@@ -238,12 +238,75 @@ async function live(t: Pages) {
       if (code === "signed_out") { await button(page, /登入/).first().click(); await until("登入", async () => (await calls(page, "desk_sign_in")).length === 1); }
       if (code === "slept") { await small(page, "interview-slept", ["開始收音"]); await page.setViewportSize({ width: 1100, height: 760 }); }
     }
-    await push(page, { phase: "listening", problem: null, sending: "offline", waiting: 37 });
+    await push(page, { phase: "listening", problem: null, sending: "offline", waiting: 37, revoked: false });
     await page.getByText(/37 句/).first().waitFor();
     await push(page, { sending: "signed_out" });
     await button(page, /登入/).first().waitFor();
     await button(page, "停止收音").waitFor();
     await page.close();
+  });
+
+  await step("7a 被登出之後按「結束面試」、看別場：還是說被登出，不說過期；登入後才不說。舊版 App 沒有 revoked，照 problem 看", async () => {
+    const { id } = await meet("被登出測試"), other = await meet("被登出時看的另一場"), alert = (p: Page, s: string) => p.getByRole("alert").getByText(s).waitFor();
+    const page = await open(id), away = await open(other.id);
+    const never = async (p: Page, what: string) => assert.equal(await p.getByRole("alert").getByText("登入已經過期").count(), 0, what);
+    const out = { interview: id, phase: "idle", problem: "revoked", sending: "signed_out", waiting: 3, revoked: true, lines: [say("被登出前說的", 0)] };
+    for (const p of [page, away]) { await push(p, out); await alert(p, "這台電腦已經被登出"); }
+    // 結束面試：App 把 problem 換掉，revoked 還在
+    for (const more of [{ phase: "ended", problem: null }, { phase: "idle", problem: "signed_out" }]) for (const p of [page, away]) {
+      await push(p, more);
+      await p.waitForTimeout(300);
+      await never(p, JSON.stringify(more));
+      await alert(p, "這台電腦已經被登出");
+      await button(p, "重新登入").waitFor();
+    }
+    await t.look(page, "interview-revoked");
+    await t.look(away, "interview-revoked-other");
+    for (const p of [page, away]) { await push(p, { phase: "idle", problem: null, sending: "ok", waiting: 0, revoked: false }); await p.getByRole("alert").getByText("被登出").waitFor({ state: "detached" }); }
+    // 只是過期
+    await push(away, { sending: "signed_out" });
+    await alert(away, "登入已經過期");
+    await page.close(); await away.close();
+    const old = await open(other.id, "delete window.app.state.revoked");
+    await push(old, { interview: id, problem: "revoked", sending: "signed_out" });
+    await alert(old, "這台電腦已經被登出");
+    await push(old, { problem: null });
+    await alert(old, "登入已經過期");
+    await old.close();
+  });
+
+  await step("7c 結案後還沒存的字：過期或被登出時說要重新登入、確認過才刪；只是斷線才說連上網路後", async () => {
+    const { id, candidate } = await meet("結案沒存測試"), page = await open(id);
+    await t.db("update iv.candidates set status = 'closed' where id = $1", [candidate]);
+    await push(page, { interview: id, phase: "idle", problem: "no_consent", sending: "offline", waiting: 6 });
+    await page.getByText("還沒存的 6 句不會再存，連上網路後就會從這台電腦刪掉").waitFor();
+    for (const revoked of [false, true]) {
+      await push(page, { sending: "signed_out", revoked });
+      await page.getByText("還沒存的 6 句不會再存，重新登入、確認過之後就會從這台電腦刪掉").waitFor();
+      assert.equal(await page.getByText("連上網路後就會").count(), 0);
+    }
+    await t.look(page, "interview-closed-signed-out");
+    await page.close();
+  });
+
+  await step("7d App 說還能記錄之後，公司的新狀態（結案、撤回、結束）蓋得過它", async () => {
+    const undo: [string, string, RegExp][] = [["結案", "update iv.candidates set status = 'closed' where id = $1", /已經結案或停用/], ["結束", "update iv.interviews set status = 'ended', started_at = now(), ended_at = now() where candidate_id = $1", /已經結束/], ["撤回", "", /沒有同意逐字稿/]];
+    for (const [what, sql, told] of undo) {
+      const { id, candidate } = await meet(`${what}蓋過測試`), page = await open(id);
+      await push(page, { interview: id, phase: "idle", problem: "still_open", lines: [say("先前說的話", 0)] });
+      await page.getByRole("alert").getByText("這一場還能記錄").waitFor();
+      await button(page, "開始收音").waitFor();
+      await page.waitForLoadState("networkidle");
+      if (sql) await t.db(sql, [candidate]);
+      else await f.consent(tenant, candidate, notice, "transcript", false);
+      // 頁面重新拿一次狀態（和 App 開始、結束、別的動作觸發的一樣）；App 那邊還沒變
+      await page.evaluate(() => (window as unknown as { next: { router: { refresh: () => void } } }).next.router.refresh());
+      await page.getByRole("alert").getByText(told).waitFor();
+      assert.equal(await page.getByText("這一場還能記錄").count(), 0, what);
+      assert.equal(await button(page, "開始收音").count(), 0, `${what}之後還能按開始收音`);
+      await t.look(page, `interview-again-${{ 結案: "closed", 結束: "ended", 撤回: "consent" }[what]}`);
+      await page.close();
+    }
   });
 
   await step("7b 這一場已經不在了：說清楚刪了幾句，刪掉的字從畫面拿掉", async () => {

@@ -222,6 +222,17 @@ async function liveLogin(t: Pages) {
       await page.evaluate("listening(false)");
       assert.equal(await stop.isVisible() || await on.isVisible(), false);
     }
+    // 授權頁很長：捲到中間、捲到底，都還看得到、按得到
+    await page.goto("https://app.example.com/licenses.html");
+    await page.evaluate("document.getElementById('mic').hidden = false");
+    for (const [width, height] of [[320, 560], [375, 667]] as const) for (const part of [0, 0.5, 1]) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate((x) => scrollTo(0, document.documentElement.scrollHeight * x), part);
+      const at = await stop.evaluate((e) => { const b = e.getBoundingClientRect(); return document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2) === e; });
+      assert.ok(at, `授權頁 ${width}：捲到 ${part * 100}% 按不到停止收音`);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `授權頁 ${width}：可以橫向捲動`);
+      await page.screenshot({ path: `shots/app-licenses-${width}-${part * 100}.png` });
+    }
     const asked = () => page.evaluate(() => (window as unknown as { asked: unknown[] }).asked);
     await page.goto(`${home}?unsent=12`);
     assert.match(await words(page), /12 句/);
@@ -264,10 +275,10 @@ async function liveLogin(t: Pages) {
       await page.goto(home + at);
       const s = await words(page);
       assert.match(s, /已經登出|已在這台電腦登出/);
-      // 沒通知到網站才說，而且要說怎麼辦；現在沒有單獨撤銷一台的畫面，不能叫人去找
+      // 沒通知到網站才說，而且要說怎麼辦：到瀏覽器把這一台登出，不叫人停用帳號
       const untold = at === "?out=token" || at === "?out=both";
-      for (const h of [/已在這台電腦登出，但沒能通知公司網站/, /請公司管理員.*「成員」.*停用/, /到期前.*重新啟用|重新啟用.*到期前/]) assert[untold ? "match" : "doesNotMatch"](s, h, at);
-      assert.doesNotMatch(s, /撤銷/, at);
+      for (const h of [/已在這台電腦登出，但沒能通知公司網站/, /瀏覽器.*「登入的電腦」.*登出/]) assert[untold ? "match" : "doesNotMatch"](s, h, at);
+      assert.doesNotMatch(s, /撤銷|停用|重新啟用/, at);
       if (untold) for (const [width, height] of [[320, 560], [375, 667]] as const) {
         await page.setViewportSize({ width, height });
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${at} ${width}：可以橫向捲動`);

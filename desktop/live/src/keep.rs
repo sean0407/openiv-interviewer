@@ -53,6 +53,8 @@ fn private(path: &PathBuf) -> std::io::Result<File> {
 
 impl Keep for FileKeep {
     fn load(&mut self) -> Option<Vec<u8>> {
+        // 上次寫到一半就關掉的：沒有人會讀，不能留著
+        let _ = remove_file(&self.new);
         let all = std::fs::read(&self.path).ok()?;
         let (nonce, sealed) = all.split_first_chunk::<NONCE>()?;
         self.cipher.decrypt(&XNonce::from(*nonce), sealed).ok()

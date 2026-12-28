@@ -29,6 +29,8 @@ export type Live = {
   expired: number;
   /** 這台電腦存不了未送出的字 */
   unkept: boolean;
+  /** 這台電腦被登出了，重新登入後才變回 false。舊版 App 沒有這個欄位，就照 problem 看 */
+  revoked?: boolean;
 };
 
 /** 套用一則通知，不改原本的物件。漏了一則回 null，要重新要完整狀態；舊的通知不理。 */

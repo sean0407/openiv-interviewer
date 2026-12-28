@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { cache } from "react";
 import { as, type Query } from "./db.ts";
 import { UserError } from "./errors.ts";
-import { devAllowed, open, seal, type Session } from "./token.ts";
+import { devAllowed, isFresh, open, seal, type Session } from "./token.ts";
 
 const HOURS = 12;
 const COOKIE = "iv_session";
@@ -32,6 +32,7 @@ const current = cache(async () => {
   const s = open((await cookies()).get(COOKIE)?.value, secret());
   if (!s) return null;
   const all = await as({ me: s.me, tenant: s.device ? s.tenant : null }, async (q) => {
+    if (s.device) await q("select iv.device_seen($1)", [s.device]);
     // App 的登入：憑證每次都查，作廢、過期、停用就等同沒登入；而且只有憑證的那一家公司
     if (s.device && !(await q("select 1 from iv.devices where token_hash = $1 and revoked_at is null and expires_at > now()", [s.device])).length) return null;
     const mine = (await q("select * from iv.my_tenants()")) as Company[];
@@ -55,6 +56,24 @@ export async function context() {
   const { me, all, here, device } = await signedIn();
   if (!here) redirect("/choose");
   return { here, all, inApp: device !== undefined, ...enter({ me, tenant: here.tenant_id }) };
+}
+/** 停止使用那一頁：公司停權也進得來，所以不看 my_tenants，只看我管理哪幾家。沒登入是 null。 */
+export const forLeave = cache(async () => {
+  const s = open((await cookies()).get(COOKIE)?.value, secret());
+  if (!s) return null;
+  if (s.device) return { me: s.me, inApp: true, fresh: false, companies: [] };
+  const companies = (await as({ me: s.me, tenant: null }, (q) => q("select tenant_id, tenant_name, status from iv.leave_companies()"))) as { tenant_id: string; tenant_name: string; status: string }[];
+  return { me: s.me, inApp: false, fresh: isFresh(s), companies };
+});
+/** 停止使用的表單與下載：App 不行；公司由表單帶，要是我管理的那幾家之一。needFresh：要剛登入。 */
+export async function forLeaveForm(tenant: unknown, needFresh = false) {
+  const s = await forLeave();
+  if (!s) throw new UserError("signed_out");
+  if (s.inApp) throw new UserError("browser_only");
+  const at = s.companies.find((c) => c.tenant_id === tenant);
+  if (!at) throw new UserError("forbidden");
+  if (needFresh && !s.fresh) throw new UserError("login_again");
+  return enter({ me: s.me, tenant: at.tenant_id });
 }
 /** 表單用：不轉走，讓畫面留著使用者打的字。表單是替哪家公司開的，就只能寫進那一家。browserOnly：App 的登入不能做的事。 */
 export async function forForm(tenant: unknown, browserOnly = false) {

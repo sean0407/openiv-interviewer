@@ -1,0 +1,7 @@
+/* 放不下就把按鈕換到下一行，不擠扁名字與按鈕 */
+.list { margin: 0; }
+.one { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s3) var(--s4); padding: var(--s3) 0; border-top: 1px solid var(--line); }
+.one:first-child { border-top: 0; padding-top: 0; }
+.one:last-child { padding-bottom: 0; }
+.what { flex: 1 1 220px; }
+.one form { flex: none; max-width: 100%; }

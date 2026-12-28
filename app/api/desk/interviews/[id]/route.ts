@@ -1,4 +1,4 @@
-import { hold, look, renew, terms } from "../../../../../core/live.ts";
+import { assigned, hold, look, renew, terms } from "../../../../../core/live.ts";
 import { desk } from "../../desk.ts";
 
 // 收音中的查詢只延長這台自己的佔位，斷線太久、過期了也一樣；別台正在收是 other_device，接手過、已經停了是 taken_over，都不搶回來。
@@ -9,6 +9,8 @@ export const GET = desk(async ({ q, id, auth, listening }) => {
   if (found.status === "live") {
     if (listening && found.transcript) await renew(q, id, auth);
     else await hold(q, id, auth, false);
+    // 等鎖的時候負責人可能剛好刪完：再看一次，不能拿剛才讀到的「進行中」回答
+    await assigned(q, id);
   }
   return found;
 }, ({ from, ...rest }) => ({ ...rest, terms: terms(from) }));

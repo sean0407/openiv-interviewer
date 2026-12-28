@@ -2,22 +2,27 @@
 // 紀錄只由 codeOf 寫代碼，不寫內容與憑證。
 import { as, type Query } from "../../../core/db.ts";
 import { codeOf, messageOf } from "../../../core/errors.ts";
-import { deviceOwner, type Staff } from "../../../core/live.ts";
+import { deviceOwner, deviceRevoked, type Staff } from "../../../core/live.ts";
 
 const STATUS: Record<string, number> = { signed_out: 401, not_found: 404, state: 400, refused: 400, bad_mode: 400, bad_speaker: 400, "40P01": 503, unavailable: 503 };
 /** 一批最多 50 句、每句 10,000 字，一個字最多 4 個位元組，再加上跳脫字元 */
 const MOST = 4 * 1024 * 1024;
 
 export const say = (body: object, status = 200, more: Record<string, string> = {}) => Response.json(body, { status, headers: { "cache-control": "no-store", ...more } });
-export async function reply(f: () => Promise<Response>): Promise<Response> {
+/** auth：帶來的裝置憑證。被登出的要說 revoked，App 才會停止收音；過期的照舊只有 signed_out。 */
+export async function reply(f: () => Promise<Response>, auth: string | null = null): Promise<Response> {
   try {
     return await f();
   } catch (e) {
     // 沒有權限和不存在說的一樣，才問不出有沒有這一場。App 收到 not_found 會刪掉字，所以只有明確丟出這兩個字才算；
     // 資料庫自己的權限錯誤（42501，例如少了 grant）codeOf 也說是 forbidden，那是我們的錯，不是這一場不在了
-    const was = codeOf(e), denied = was === "forbidden" && (e as Error).message !== "forbidden", code = denied ? "unavailable" : was === "forbidden" ? "not_found" : was;
+    const was = codeOf(e), denied = was === "forbidden" && (e as Error).message !== "forbidden", said = denied ? "unavailable" : was === "forbidden" ? "not_found" : was;
     if (denied) console.error("[desk]", (e as { code?: unknown }).code);
-    return say({ error: { code, message: messageOf(code) } }, STATUS[code] ?? 409);
+    // 做到一半才被登出、停用、停權，也會變成找不到。要說是被登出：App 收到 not_found 會把字刪掉，收到 signed_out 會留著。
+    // 問不出來就說暫時不行，App 會再試；猜成過期的話，它不會停止收音
+    const out = auth !== null && (said === "signed_out" || said === "not_found") ? await deviceRevoked(auth).catch((x) => { codeOf(x); return null; }) : false;
+    const code = out === null ? "unavailable" : out ? "signed_out" : said;
+    return say({ error: { code, message: messageOf(code), ...(out && { revoked: true }) } }, STATUS[code] ?? 409);
   }
 }
 /** 看不懂或太大的內容是空物件，由各個動作說哪裡不對。邊讀邊數：content-length 是對方說的，不能信。 */
@@ -50,4 +55,4 @@ export const desk = <R extends object, P extends { id?: string; line?: string } 
     const auth = request.headers.get("authorization"), who = await deviceOwner(auth), listening = new URL(request.url).searchParams.get("listening") === "1";
     const { id = "", line = "" }: { id?: string; line?: string } = (await at.params) ?? {}, body = request.method === "GET" ? {} : await read(request);
     return say(after(await as(who, (q) => f({ q, who, auth, listening, id, line, body }))));
-  });
+  }, request.headers.get("authorization"));

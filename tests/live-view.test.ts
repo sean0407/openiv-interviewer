@@ -44,7 +44,7 @@ test("公司存的加上 App 裡的：同一句只出現一次、照時間排；
   assert.equal(ids(together("a", [], live({ lines: [line("y", 5), line("x", 5)] }))), ids(together("a", [], live({ lines: [line("x", 5), line("y", 5)] }))));
 });
 /** 桌面 App 會說的每一種狀況，見 CONTRACT.md。 */
-const CODES = ["no_permission", "no_device", "no_model", "hearing_failed", "missed", "slept", "lang_failed", "no_consent", "offline", "signed_out", "no_interviews_left", "interview_ended", "not_live", "candidate_closed", "already_started", "not_found", "other_device", "taken_over"];
+const CODES = ["no_permission", "no_device", "no_model", "hearing_failed", "missed", "slept", "lang_failed", "no_consent", "offline", "signed_out", "no_interviews_left", "interview_ended", "not_live", "candidate_closed", "already_started", "not_found", "other_device", "taken_over", "still_open", "revoked"];
 test("每一種狀況都說發生什麼、接下來怎麼做；不露出代碼", async () => {
   const { say } = await words(), seen = new Set<string>();
   for (const code of [...CODES, "something_new"]) {

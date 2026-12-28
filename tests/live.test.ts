@@ -30,9 +30,10 @@ async function call(method: string, path: string, { token, body, raw, headers }:
   const said = await res.text();
   return { status: res.status, json: said ? JSON.parse(said) : null, headers: res.headers };
 }
-async function no(p: ReturnType<typeof call>, status: number, code: string) {
+/** revoked：憑證是被作廢的，不是過期 */
+async function no(p: ReturnType<typeof call>, status: number, code: string, revoked = false) {
   const r = await p;
-  assert.deepEqual([r.status, r.json], [status, { error: { code, message: MESSAGES[code] } }]);
+  assert.deepEqual([r.status, r.json], [status, { error: { code, message: MESSAGES[code], ...(revoked && { revoked }) } }]);
 }
 const yes = async (p: ReturnType<typeof call>) => { const r = await p; assert.equal(r.status, 200, JSON.stringify(r.json)); return r.json; };
 
@@ -89,23 +90,24 @@ test("只認裝置憑證：沒帶、網頁登入、作廢、過期、停權、�
     call("POST", at(randomUUID(), "/start"), { token: t, headers, body: { mode: "room" } }), call("POST", at(randomUUID(), "/lines"), { token: t, headers, body: { lines: [] } }),
     call("PATCH", at(randomUUID(), `/lines/${randomUUID()}`), { token: t, headers, body: { speaker: "unknown" } }), call("POST", at(randomUUID(), "/end"), { token: t, headers, body: {} })
   ];
-  const out = async (t: string | null, headers?: Record<string, string>) => { for (const p of all(t, headers)) await no(p, 401, "signed_out"); };
+  // 換網頁登入的那一個（第三個）不用說是不是被作廢，結果一樣是重新登入
+  const out = async (t: string | null, headers?: Record<string, string>, revoked = false) => { for (const [i, p] of all(t, headers).entries()) await no(p, 401, "signed_out", revoked && i !== 2); };
   await out(null);
   await out("not-a-token");
   const web = (await call("POST", "/session", { token, body: {} })).headers.get("set-cookie")!.split(";")[0]!;
   await out(null, { cookie: web }); // 別的網站借用瀏覽器登入也送不出去
   await out(null, { authorization: `Basic ${token}` });
   await c.sys("update iv.devices set revoked_at = now() where token_hash = $1", [sha(token)]);
-  await out(token);
+  await out(token, undefined, true);
   const old = await device(c.iv);
   await c.sys("update iv.devices set created_at = now() - interval '31 days', expires_at = now() - interval '1 day' where token_hash = $1", [sha(old)]);
   await out(old);
   const x = await company(on, 1), theirs = await device(x.iv);
   await x.suspend();
-  await out(theirs);
+  await out(theirs, undefined, true);
   const y = await company(on, 1), gone = await device(y.iv);
   await y.sys("update iv.memberships set active = false where account_id = $1", [y.iv.me]);
-  await out(gone);
+  await out(gone, undefined, true);
 });
 
 test("名單：只有指派給我、還沒結束的", async () => {
@@ -280,7 +282,8 @@ test("登出這台電腦：只作廢帶來的這一張，之後什麼都叫不�
   const when = await revoked(token);
   assert.ok(when);
   const l = line("登出之後的一句");
-  for (const p of [call("POST", "/session", { token, body: {} }), call("GET", "/interviews", { token }), call("GET", at(id), { token }), call("POST", at(id, "/lines"), { token, body: { lines: [l] } }), out(token)]) await no(p, 401, "signed_out");
+  for (const p of [call("POST", "/session", { token, body: {} }), out(token)]) await no(p, 401, "signed_out");
+  for (const p of [call("GET", "/interviews", { token }), call("GET", at(id), { token }), call("POST", at(id, "/lines"), { token, body: { lines: [l] } })]) await no(p, 401, "signed_out", true);
   assert.equal((await c.sys("select 1 from iv.lines where client_id = $1", [l.client_id])).length, 0);
   assert.deepEqual(await revoked(token), when, "作廢的時間不能被改掉");
   // 同一個人的另一台電腦、別人的都不受影響
