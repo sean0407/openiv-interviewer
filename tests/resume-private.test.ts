@@ -1,11 +1,11 @@
 // 履歷裡應徵者的私事，送 AI 之前就拿掉：不是送出去再叫 AI 不要用。以 AI 替身實際收到的內容為準。規則在 CONTRACT.md「履歷裡的私事」。
 //
 // 這裡約定的介面（core/candidates.ts）：
-//   previewResume(q, id) 回傳 { text, mark, seen, removed }
+//   previewResume(q, id) 回傳 { text, parts, mark, seen, removed }；parts 與人逐句拿掉的部分在 resume-pick.test.ts
 //     text     就是會送出的那一份，逐字相同
 //     removed  拿掉幾處（一個欄位或一句算一處），沒有就是 0；只有數字，不說是什麼
 //   拿掉之後沒有剩下能用的內容：previewResume 與 suggestFollowUps 都丟 UserError('resume_only_private')，不送出
-// 用詞規則和逐字稿共用一份，不另寫。只認得常見的說法，可能會漏；同一句裡的工作內容會跟著那一句一起拿掉。
+// 用詞規則和逐字稿共用一份，不另寫。只認得常見的說法，可能會漏；所以只是輔助，由人看過才送。
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -94,11 +94,10 @@ test("例子夠多：至少 40 個要拿掉、40 個要保留", () => {
 describe("看到的、送出的、存著的", () => {
   const MIXED = ["姓名：林測試", "手機：0912-345-678", "婚姻：已婚", TOP, "已婚，育有兩個孩子。", END, "宗教：佛教"].join("\n");
 
-  test("姓名電話照樣遮蔽，私事整處拿掉；看到的逐字就是送出的，記號也是照這一份算", LIMIT, async () => {
+  test("姓名電話照樣遮蔽，私事整處拿掉；看到的逐字就是送出的，沒有露出私事", LIMIT, async () => {
     await write(one, MIXED);
     const { shown, calls } = await send(one), text = got(calls);
     assert.equal(text, shown.text);
-    assert.equal(shown.seen, sha(text));
     for (const x of ["林測試", "0912", "婚", "孩子", "宗教", "佛教"]) assert.ok(!text.includes(x), x);
     assert.match(text, /\[姓名\]/);
   });
@@ -128,7 +127,7 @@ describe("看到的、送出的、存著的", () => {
   test("回傳的東西裡沒有拿掉的內容", LIMIT, async () => {
     await write(one, MIXED);
     const { shown, draft } = await send(one);
-    assert.deepEqual(Object.keys(shown).sort(), ["mark", "removed", "seen", "text"]);
+    assert.deepEqual(Object.keys(shown).sort(), ["mark", "parts", "removed", "seen", "text"]);
     for (const x of ["已婚", "孩子", "佛教"]) assert.ok(!JSON.stringify([shown, draft]).includes(x), x);
   });
 

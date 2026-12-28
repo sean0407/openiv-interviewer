@@ -113,7 +113,7 @@ describe("網站送來的資料少了 told 或 seen：擋下來，不會略過�
     const ask = async (more: object) => {
       form(s.lead, {});
       const r = await route.POST(new Request("https://site.test/candidates/suggest", {
-        method: "POST", headers: { host: "site.test", origin: "https://site.test" }, body: JSON.stringify({ tenant: s.tenant, input: { candidate: s.id, mark, ...more } })
+        method: "POST", headers: { host: "site.test", origin: "https://site.test" }, body: JSON.stringify({ tenant: s.tenant, input: { candidate: s.id, mark, skip: [], ...more } })
       }));
       return (await r.json()) as { error?: string; data?: c.Draft };
     };
