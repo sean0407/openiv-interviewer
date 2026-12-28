@@ -16,6 +16,33 @@ drop trigger keep_rows on iv.pay_invoices;
 create trigger keep_rows before delete or truncate on iv.pay_orders for each statement execute function iv.keep_payment();
 create trigger keep_rows before delete or truncate on iv.pay_invoices for each statement execute function iv.keep_payment();
 alter table iv.pay_orders alter column created_by set not null;
+-- 沒有公司刪過，就不會有刪了才收到的錢
+drop function iv.pay_close_deleted(text, boolean, text, timestamptz, text, timestamptz);
+create or replace function iv.pay_paid(p_trade_no text, p_amount integer, p_ecpay_no text, p_auth_no text, p_paid_at timestamptz) returns boolean
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare o iv.pay_orders;
+begin
+  perform 1 from iv.tenants where id = (select tenant_id from iv.pay_orders where trade_no = p_trade_no) for no key update;
+  select * into o from iv.pay_orders where trade_no = p_trade_no for no key update;
+  if not found or p_amount is distinct from o.amount or p_ecpay_no is null or p_paid_at is null
+    or (o.ecpay_no is not null and o.ecpay_no <> p_ecpay_no) then raise exception 'pay_mismatch'; end if;
+  if o.status in ('paid', 'refunding', 'refunded') then
+    if o.auth_no is null and p_auth_no is not null then update iv.pay_orders set auth_no = p_auth_no where id = o.id; end if;
+    return false;
+  end if;
+  update iv.pay_orders set status = 'paid', ecpay_no = p_ecpay_no, auth_no = p_auth_no, paid_at = p_paid_at, tried_at = null where id = o.id;
+  insert into iv.quota_ledger (tenant_id, kind, amount, order_id) values (o.tenant_id, 'purchase', o.credits, o.id);
+  insert into iv.pay_invoices (order_id, tenant_id, relate_no) values (o.id, o.tenant_id, o.trade_no);
+  return true;
+end $$;
+create or replace function iv.pay_stuck(p_now timestamptz) returns table (kind text, trade_no text, since timestamptz) language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select x.kind, x.trade_no, x.since from (
+    select case when o.auth_no is null or o.auth_bad_at is not null then 'auth' else 'refund' end, o.trade_no, coalesce(o.auth_bad_at, o.refund_at), case when o.auth_bad_at is not null then interval '0' when o.auth_no is null then interval '1 hour' else interval '24 hours' end from iv.pay_orders o where o.status = 'refunding'
+    union all
+    select 'invoice', o.trade_no, case o.status when 'paid' then o.paid_at else o.refunded_at end, interval '24 hours' from iv.pay_invoices v join iv.pay_orders o on o.id = v.order_id
+      where (v.status = 'todo' and o.status in ('paid', 'refunded')) or (v.status = 'issued' and o.status = 'refunded')
+  ) x (kind, trade_no, since, wait) where x.since < p_now - x.wait order by x.since $$;
+alter table iv.pay_orders drop column gone_open;
 drop trigger keep_log on iv.audit;
 drop trigger no_change on iv.audit;
 create trigger no_change before update or delete on iv.audit for each statement execute function iv.no_change();
@@ -130,7 +157,7 @@ begin
 end $$;
 revoke all on function iv.signup_open(text) from public;
 grant execute on function iv.signup_open(text) to iv_app;
-drop function iv.leave_run(integer, integer), iv.leave_purge(uuid, integer), iv.leave_part(uuid, integer), iv.leave_person(uuid, uuid, uuid), iv.leave_company(uuid), iv.leave_time(timestamptz), iv.leave_export(text), iv.leave_cancel(), iv.leave_ask(text, text),
+drop function iv.leave_run(integer, integer), iv.leave_purge(uuid, integer), iv.leave_part(uuid, integer), iv.leave_size(uuid), iv.leave_slices(jsonb), iv.leave_person(uuid, uuid, uuid), iv.leave_company(uuid), iv.leave_time(timestamptz), iv.leave_export(text), iv.leave_cancel(), iv.leave_ask(text, text),
   iv.leave_view(), iv.leave_stuck(uuid), iv.leave_companies(), iv.leave_sign_in(text, text), iv.leave_admin(), iv.check_leaving(), iv.keep_log(), iv.keep_deleted();
 drop table iv.leave_exports, iv.leavings;
 drop function iv.purging(uuid), iv.leaving(uuid), iv.tax_mark(text, text);

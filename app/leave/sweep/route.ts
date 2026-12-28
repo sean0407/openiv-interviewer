@@ -4,6 +4,7 @@ import { jobDb } from "../../../core/db.ts";
 import { codeOf, messageOf } from "../../../core/errors.ts";
 import { keepYears, sweep } from "../../../core/leave.ts";
 
+export const maxDuration = 180;
 const say = (body: object, status: number) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 const hash = (s: string) => createHash("sha256").update(s).digest();
 const KNOWN = ["JOB_DATABASE_URL is missing", "LEAVE_KEEP_YEARS is not valid"];

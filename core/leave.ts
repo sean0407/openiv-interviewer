@@ -89,7 +89,7 @@ export async function exportPart(q: Query, id: unknown, part: unknown): Promise<
   const [e] = await q("select to_char(export_at at time zone 'Asia/Taipei', 'YYYY-MM-DD') as day, export_parts as parts from iv.leave_view() where export_id = $1", [one]);
   // 重新產生過，舊的那一次就不給：查不到它共幾份，而且新舊兩次分法不同，混在一起會漏人
   if (!e) throw new UserError("not_found");
-  return { name: `公司資料-${e.day}-第${at}份-共${e.parts}份.csv`, type: "text/csv; charset=utf-8", body: sheet(COLUMNS, at === 1 ? companyRows(rows[0]!.x) : rows.flatMap(personRows)) };
+  return { name: `公司資料-${e.day}-第${at}份-共${e.parts}份.csv`, type: "text/csv; charset=utf-8", body: sheet(COLUMNS, at === 1 ? companyRows(rows[0]!.x) : rows.flatMap((r) => (r.n === 0 ? companyRows(r.x) : personRows(r)))) };
 }
 
 // ---- 到期真的刪 ----

@@ -117,6 +117,7 @@ export const MESSAGES: Record<string, string> = {
   leave_none: "現在沒有等待中的刪除要求，可能剛被另一位管理員取消。請重新整理。",
   leave_started: "已經開始刪除，不能取消了。",
   export_expired: "這次匯出已經超過 24 小時，不能再下載。請重新產生一次。",
+  export_changed: "產生之後資料有變動，這幾份接不起來。請重新產生一次。",
   company_deleted: "這家公司的資料已經刪除，不能恢復或更改。"
 };
 

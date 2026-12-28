@@ -5,11 +5,11 @@
 //  ask(q, name, key)      name 去頭尾空白後一字不差，否則 bad_company_name。已有等待中的：leave_asked。key 是 null：unavailable；直接叫資料庫、少於 32 字：refused。回傳到期時間。
 //  cancel(q)              任何一位管理員，真的開始刪之前都可以。沒有等待中的：leave_none；開始刪了：leave_started。
 //  makeExport(q, name)    回 { id, parts }。24 小時後 export_expired。
-//  exportPart(q, id, n)   只有申請的本人；別人、別家、範圍外的一律 not_found。CSV 第一列是 COLUMNS，格式和公司留存檔一樣。檔名 公司資料-<台灣日期>-第N份-共M份.csv。
-//                         第 1 份的類別是 COMPANY 其中之一；後面每一份的類別是 closing-kit 的 KINDS 或「說明」。
+//  exportPart(q, id, n)   同一個人重新產生後，前一次的一律 not_found。iv.leave_part 回的列 n 是 0 的是公司（公司太大時前面好幾份都是），其他是應徵者；分成好幾份的內容變了是 export_changed。只有申請的本人；別人、別家、範圍外的一律 not_found。CSV 第一列是 COLUMNS，格式和公司留存檔一樣。檔名 公司資料-<台灣日期>-第N份-共M份.csv。
+//                         公司那幾份（平常只有第 1 份）的類別是 COMPANY 其中之一；後面每一份的類別是 closing-kit 的 KINDS 或「說明」。
 //  sweep(on, years)       一直叫 iv.leave_run() 到 more 是 false，每次各自一個交易，最多 50 次。deleted 是加總，waiting、failed 是最後一次的。
 //  markKey(env)、keepYears(env)   見 CONTRACT.md 的環境變數。keepYears 沒設是 null，亂填就丟錯。
-//  iv.leave_run(limit, years)     一次只做一家公司的一批。
+//  iv.leave_run(limit, years)     一次只做一家公司的一批。codes 是刪不動的那幾家的 SQLSTATE。
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -93,7 +93,7 @@ export function leaveKit(on: () => Db, app?: () => Db) {
   /** 讓等待中的要求已經到期。 */
   const due = (x: { tenant: string }) => sys("update iv.leavings set asked_at = asked_at - interval '7 days 1 minute', due_at = due_at - interval '7 days 1 minute' where tenant_id = $1 and canceled_at is null and done_at is null", [x.tenant]);
   const job = () => jobDb(on());
-  const once = async (limit = 200, years: number | null = null) => (await job().tx((q) => q("select * from iv.leave_run($1, $2)", [limit, years])))[0]! as { deleted: number; waiting: number; failed: number; more: boolean };
+  const once = async (limit = 200, years: number | null = null) => (await job().tx((q) => q("select * from iv.leave_run($1, $2)", [limit, years])))[0]! as { deleted: number; waiting: number; failed: number; more: boolean; codes: string[] };
   const status = async (x: { tenant: string }) => (await sys("select status from iv.tenants where id = $1", [x.tenant]))[0]!.status as string;
   /** 有 tenant_id 的每一張表，這家公司各有幾列。 */
   async function counts(tenant: string): Promise<Record<string, number>> {

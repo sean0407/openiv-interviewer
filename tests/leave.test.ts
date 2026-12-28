@@ -217,11 +217,15 @@ describe("匯出", () => {
     assert.deepEqual(who.flat().sort(), ["林測試", ...Array.from({ length: 104 }, (_, i) => `人${i + 1}`).filter((n) => n !== "人60")].sort());
     assert.match((await part(x.admin, e.id, 4)).name, /第4份-共4份/);
     // 一個字 3 bytes，每人約 120 KB：放不進同一份
-    await k.sys("insert into iv.resumes (tenant_id, candidate_id, body) select $1, id, repeat('字', 40000) from iv.candidates where tenant_id = $1 and name like '人%' and name < '人5'", [x.tenant]);
+    await k.sys("insert into iv.resumes (tenant_id, candidate_id, body) select $1, id, repeat('字', 40000) from iv.candidates where tenant_id = $1 and name like '人%'", [x.tenant]);
     const big = await make(x, x.admin);
     let seen = 0;
-    for (let n = 2; n <= big.parts; n++) { const f = await part(x.admin, big.id, n); assert.ok(Buffer.byteLength(f.body) < 4_000_000, `第 ${n} 份太大`); seen += csv(f.body).filter((r) => r[6] === "姓名").length; }
+    for (let n = 2; n <= big.parts; n++) { const f = await part(x.admin, big.id, n); assert.ok(Buffer.byteLength(f.body) < 3_100_000, `第 ${n} 份太大`); seen += csv(f.body).filter((r) => r[6] === "姓名").length; }
     assert.ok(big.parts > 4); assert.equal(seen, 105);
+    // 雙引號在檔案裡會變兩個
+    await k.sys("update iv.resumes set body = repeat('\"', 40000) where tenant_id = $1", [x.tenant]);
+    const quoted = await make(x, x.admin);
+    for (let n = 2; n <= quoted.parts; n++) assert.ok(Buffer.byteLength((await part(x.admin, quoted.id, n)).body) < 3_100_000, `雙引號的第 ${n} 份太大`);
   });
 
   test("同名的人用編號分得開；已停用的只說停用；自己還欠分的不給分數、AI 分數與決定", LIMIT, async () => {
@@ -260,6 +264,99 @@ describe("匯出", () => {
     const fresh = await make(x, x.admin);
     await k.once();
     assert.deepEqual((await k.sys("select id from iv.leave_exports where tenant_id = $1", [x.tenant])).map((r) => r.id), [fresh.id], "過期的由排程清掉");
+  });
+});
+
+describe("匯出的大小與重新產生", () => {
+  const TOP = 3_100_000, size = (f: { body: string }) => Buffer.byteLength(f.body);
+  const all = async (who: Who, e: { id: string; parts: number }, from = 1) => { const out = []; for (let n = from; n <= e.parts; n++) out.push(await part(who, e.id, n)); return out; };
+  const slow = { timeout: 240_000 };
+
+  test("評分、AI 理由、決定、要求都算進大小：每一份都在 3 MB 左右以下，一個人都沒少", slow, async () => {
+    const x = await k.small(), much = "字".repeat(3900);
+    for (let i = 0; i < 24; i++) {
+      const r = await k.interview(x, { name: `多${i}` });
+      await k.put(r, x.iv, [3, 4, 2, 5], true, much); await k.putAi(r, [5, 4, 3, 2], much);
+      for (let n = 0; n < 6; n++) await k.f.add("requests", { tenant_id: x.tenant, candidate_id: r.candidate, kind: "correct", body: "問".repeat(4000), result: "回".repeat(4000), handled_by: x.lead.me });
+    }
+    const e = await make(x, x.admin), files = await all(x.admin, e, 2);
+    assert.ok(files.length >= 2, "沒有分開");
+    for (const [i, f] of files.entries()) assert.ok(size(f) < TOP, `第 ${i + 2} 份 ${size(f)}`);
+    const rows = files.flatMap((f) => csv(f.body).slice(1));
+    assert.equal(rows.filter((r) => r[6] === "姓名").length, 25); assert.equal(rows.filter((r) => r[3] === "評分").length, 96);
+  });
+
+  test("一位應徵者自己就超過：分成好幾份，順序不變、一列都不少不重複，每份都看得出是誰；內容變了要重新產生，不會默默少一段", slow, async () => {
+    const x = await k.small(), says = Array.from({ length: 180 }, (_, i) => ["candidate", `${i}#`.padEnd(9900, "話")] as never);
+    const big = await k.interview(x, { name: "話很多的人", talk: says }), after = await k.interview(x, { name: "後面的人" });
+    await k.putAi(after); await k.sys("update iv.candidates set created_at = now() + interval '1 hour' where id = $1", [after.candidate]);
+    const e = await make(x, x.admin), files = await all(x.admin, e, 2), rows = files.map((f) => csv(f.body).slice(1));
+    for (const [i, f] of files.entries()) assert.ok(size(f) < TOP, `第 ${i + 2} 份 ${size(f)}`);
+    const mine = rows.map((r) => r.filter((c) => c[2] === "話很多的人")).filter((r) => r.length);
+    assert.ok(mine.length >= 2, "沒有分開");
+    assert.deepEqual(mine.flat().filter((r) => r[3] === "逐字稿").map((r) => r[9]), says.map((s) => s[1]));
+    for (const r of mine) assert.ok(r.some((c) => c[6] === "姓名") && r.some((c) => c[6] === "Email"));
+    const numbers = [...new Map(rows.flat().map((r) => [r[2], r[1]])).values()];
+    assert.deepEqual(numbers.map(Number).sort(), [1, 2, 3], "分成好幾份不能多佔編號");
+    await k.f.add("requests", { tenant_id: x.tenant, candidate_id: big.candidate, kind: "correct", body: "後來的要求" });
+    const from = (await k.log(x.tenant)).length;
+    const got = await Promise.all(Array.from({ length: e.parts }, (_, i) => outcome(part(x.admin, e.id, i + 1))));
+    assert.equal(got.filter((c) => c === "export_changed").length, mine.length, got.join()); assert.equal(got.filter((c) => c === "ok").length, e.parts - mine.length);
+    assert.equal((await k.log(x.tenant)).length - from, e.parts - mine.length, "被拒絕的不記");
+    assert.match(MESSAGES.export_changed!, /重新產生/);
+    const again = await make(x, x.admin);
+    assert.ok((await all(x.admin, again, 2)).some((f) => f.body.includes("後來的要求")));
+    // 刪掉的人不會再出現，也不擋其他份
+    await k.sys("delete from iv.candidates where id = $1", [big.candidate]);
+    assert.ok(!(await all(x.admin, again)).some((f) => f.body.includes("話很多的人")));
+  });
+
+  test("公司的部分太大也分份：每個職缺、每項能力剛好一次；後面接著是應徵者", slow, async () => {
+    const x = await k.small(), t = { tenant_id: x.tenant };
+    await k.run(x.lead, (q) => q("insert into iv.jobs (id, tenant_id, title, description, created_by) select gen_random_uuid(), $1, '職缺' || n, repeat('說', 19000), $2 from generate_series(1, 70) n", [x.tenant, x.lead.me]));
+    const [job] = await k.sys("select id from iv.jobs where tenant_id = $1 and title = '職缺3'", [x.tenant]), std = (await k.f.add("standards", { ...t, job_id: job!.id, version: 1 })).id;
+    for (let i = 1; i <= 12; i++) await k.f.add("skills", { ...t, standard_id: std, name: `能力之${i}。`, description: "明".repeat(4000), questions: ["問".repeat(4900)], levels: ["1", "2", "3", "4", "級".repeat(4900)], position: i });
+    const e = await make(x, x.admin), files = await all(x.admin, e), rows = files.map((f) => csv(f.body).slice(1));
+    for (const [i, f] of files.entries()) assert.ok(size(f) < TOP, `第 ${i + 1} 份 ${size(f)}`);
+    const v = (await k.run(x.admin, (q) => q("select export_parts, export_company from iv.leave_view()")))[0]!;
+    assert.ok(v.export_company >= 2, "公司沒有分開"); assert.equal(v.export_parts, e.parts); assert.equal(e.parts, v.export_company + 1);
+    const co = rows.slice(0, v.export_company).flat();
+    assert.deepEqual(co.filter((r) => r[3] === "職缺" && /^說+$/.test(r[9]!)).map((r) => r[0]).sort(), Array.from({ length: 70 }, (_, i) => `職缺${i + 1}`).sort());
+    for (let i = 1; i <= 12; i++) assert.equal(co.filter((r) => r[3] === "評分標準" && r[6]!.endsWith(`能力之${i}。`)).length, 1, `能力 ${i}`);
+    assert.deepEqual([...new Set(co.map((r) => r[3]))].filter((c) => !COMPANY.includes(c!)), []);
+    assert.equal(co.filter((r) => r[3] === "公司").length, 2 * v.export_company, "每一份都看得出是哪一家");
+    assert.ok(rows.at(-1)!.some((r) => r[2] === "林測試"));
+  });
+
+  test("產生之後才變得很大：說要重新產生，不送出平台收不了的檔", slow, async () => {
+    const x = await k.small(), e = await make(x, x.admin);
+    await k.interview(x, { name: "別人" });
+    await k.sys("insert into iv.requests (tenant_id, candidate_id, kind, body, result, handled_by) select $1, $2, 'correct', repeat('字', 4000), repeat('字', 4000), $3 from generate_series(1, 190)", [x.tenant, x.meet.candidate, x.lead.me]);
+    await refused(part(x.admin, e.id, 2), ["export_changed"]);
+    for (const f of await all(x.admin, await make(x, x.admin))) assert.ok(size(f) < TOP);
+  });
+
+  test("重新產生之後，前一次的每一份都不能再下載，也不記成下載過；新的可以；另一位管理員的不受影響", LIMIT, async () => {
+    const x = await k.small(), theirs = await make(x, x.second), first = await make(x, x.admin);
+    await part(x.admin, first.id, 1);
+    const again = await make(x, x.admin), from = (await k.log(x.tenant)).length;
+    for (const n of [1, 2]) await refused(part(x.admin, first.id, n), ["not_found"], `前一次的第 ${n} 份`);
+    assert.equal((await k.log(x.tenant)).length, from);
+    assert.equal((await view(x.admin))!.export_id, again.id);
+    for (const n of [1, 2]) assert.ok((await part(x.admin, again.id, n)).body.length > 0);
+    assert.ok((await part(x.second, theirs.id, 2)).body.length > 0);
+  });
+
+  test("自己還欠分：每一項能力都交了才算，和評分頁同一個條件；只交幾項的看不到別人的", LIMIT, async () => {
+    const x = await k.small(), r = await k.interview(x, { name: "欠一項", team: [x.iv, x.admin] }), t = { tenant_id: x.tenant, interview_id: r.id, account_id: x.admin.me };
+    await k.put(r, x.iv, [3, 4, 2, 5], true, "別人的理由"); await k.putAi(r);
+    const read = async () => csv((await part(x.admin, (await make(x, x.admin)).id, 2)).body).filter((c) => c[2] === "欠一項" && ["評分", "AI 評分"].includes(c[3]!)).length;
+    const blind = async () => (await k.run(x.admin, (q) => q("select iv.owes_scores($1) as yes", [r.candidate])))[0]!.yes;
+    for (const [i, skill] of r.skills.entries()) {
+      assert.deepEqual([await blind(), await read()], [true, 0], `交了 ${i} 項`);
+      await k.f.add("scores", { ...t, skill_id: skill, score: 3, reason: "", submitted_at: new Date() });
+    }
+    assert.equal(await blind(), false); assert.equal(await read(), 12);
   });
 });
 
@@ -351,13 +448,24 @@ describe("真的刪", () => {
     await k.sys(`create function iv.test_break() returns trigger language plpgsql set search_path = pg_catalog, pg_temp as $$ begin if old.tenant_id = '${x.tenant}' then raise exception 'refused'; end if; return old; end $$`);
     await k.sys("create trigger test_break before delete on iv.jobs for each row execute function iv.test_break()");
     try {
-      const was = await k.all(x.tenant);
+      const { leavings: _, ...was } = await k.all(x.tenant);
       assert.deepEqual(await l.sweep(k.job(), null), { deleted: 1, waiting: 0, failed: 1, done: true });
-      assert.deepEqual([await k.all(x.tenant), await k.status(y)], [was, "deleted"]);
+      const { leavings: [left], ...now } = await k.all(x.tenant);
+      assert.deepEqual([now, await k.status(y)], [was, "deleted"], "整批退回，也不寫稽核");
+      // 只留代碼：不留訊息、不留人
+      assert.deepEqual([(await waiting(x))[0]!.failed_code, (await k.once()).codes], ["P0001", ["P0001"]]);
+      assert.ok(!left!.includes("refused") && !left!.includes("test_break"));
     } finally {
       await k.sys("drop trigger test_break on iv.jobs"); await k.sys("drop function iv.test_break()");
     }
     assert.deepEqual(await l.sweep(k.job(), null), { deleted: 1, waiting: 0, failed: 0, done: true });
+    assert.deepEqual(await k.sys("select failed_at, failed_code from iv.leavings where tenant_id = $1", [x.tenant]), [{ failed_at: null, failed_code: null }]);
+    assert.deepEqual((await k.once()).codes, []);
+  });
+
+  test("排程的時間上限和收款排程一樣", async () => {
+    const [mine, pay] = ["leave", "pay"].map((d) => /export const maxDuration = (\d+)/.exec(readFileSync(join(root, `app/${d}/sweep/route.ts`), "utf8"))?.[1]);
+    assert.ok(pay); assert.equal(mine, pay);
   });
 
   test("保護沒有變鬆：沒在刪的公司，稽核、場次、定案標準、發布的告知、付款連擁有者都刪不掉，自己說的設定打不開", LIMIT, async () => {
@@ -386,6 +494,98 @@ describe("真的刪", () => {
     assert.deepEqual(await there(), [young, kept].sort());
     assert.deepEqual((await k.sys("select 1 from iv.pay_invoices where order_id = $1", [old])), []);
     for (const bad of [0, -1, 51]) await refused(k.once(200, bad), ["refused"], String(bad));
+  });
+});
+
+describe("刪了才收到的錢", () => {
+  const YEAR = 365.25, FAR = new Date(Date.now() + 400 * 86400_000);
+  const no = async (id: string) => (await k.sys("select trade_no from iv.pay_orders where id = $1", [id]))[0]!.trade_no as string;
+  const row = async (id: string) => (await k.sys("select * from iv.pay_orders where id = $1", [id]))[0];
+  let serial = 0;
+  const paid = async (id: string, ecpay = `E9${++serial}`, at = new Date(), auth: string | null = "77") => (await k.sys("select iv.pay_paid($1, 2490, $2, $3, $4) as first", [await no(id), ecpay, auth, at]))[0]!.first as boolean;
+  const listed = async (id: string) => (await k.sys("select kind from iv.pay_stuck(now()) where trade_no = $1", [await no(id)])).map((r) => r.kind);
+  const close = async (id: string, refunded: unknown, number: string | null = null, at: Date | null = null, reason = "後台看過") =>
+    k.sys("select iv.pay_close_deleted($1, $2, $3, $4, $5, now())", [await no(id), refunded, number, at, reason]);
+  /** 錢照實記，其他什麼都沒有；排程一件都領不到。 */
+  async function bare(tenant: string, id: string) {
+    const o = (await row(id))!;
+    assert.deepEqual([o.status, o.gone_open], ["paid", true]); assert.ok(o.ecpay_no && o.paid_at);
+    assert.deepEqual(await k.sys("select 1 from iv.quota_ledger where order_id = $1", [id]), [], "不能給場次");
+    assert.deepEqual(await k.sys("select 1 from iv.pay_invoices where order_id = $1", [id]), [], "不能排發票");
+    await on.tx(async (q) => {
+      for (const sql of ["select order_id as id from iv.pay_invoice_next($1)", ...["refund", "pending", "late"].map((kind) => `select id from iv.pay_next($1, '${kind}')`)])
+        for (let i = 0; i < 50; i++) { const [work] = await q(sql, [FAR]); if (!work?.id) break; assert.notEqual(work.id, id, sql); }
+      throw new Error("不留下");
+    }).catch((e: Error) => { if (e.message !== "不留下") throw e; });
+    assert.deepEqual(await listed(id), ["deleted"], "要馬上列給營運，只列一次");
+    assert.deepEqual((await k.log(tenant)).filter((r) => r.action !== "tenants.purge").map((r) => ({ ...r, detail: r.detail.changed.includes("gone_open") })), [{ actor: null, action: "pay_orders.update", target: id, detail: true }], "稽核只留一筆，沒有人");
+  }
+
+  for (const stage of ["刪完", "刪到一半"]) test(`${stage}才通知付款成功：錢照實記，不給場次、不開發票、不退款，馬上列給營運；重複通知只記一次；刪掉的資料不回來`, { timeout: 180_000 }, async () => {
+    const x = await k.full(), other = await k.full(), id = await k.buy(x, { status: "expired", bill: null, name: `${x.tag}抬頭`, days: 6 * YEAR });
+    await ask(x); await k.due(x);
+    if (stage === "刪完") await l.sweep(k.job(), null);
+    else { await k.once(1); assert.equal(await k.status(x), "deleting"); }
+    const was = await k.all(other.tenant), same = `E9SAME${++serial}`, long = new Date(Date.now() - 6 * YEAR * 86400_000);
+    assert.equal(await paid(id, same, long), true);
+    for (let i = 0; i < 3; i++) assert.equal(await paid(id, same, long), false);
+    await refused(paid(id, "E9OTHER"), ["pay_mismatch"]);
+    assert.deepEqual(await listed(id), ["deleted"]);
+    // 後面的批次、保留年限都不能把還沒處理的刪掉，連擁有者也不行
+    assert.equal((await l.sweep(k.job(), 1)).failed, 0);
+    assert.equal(await k.status(x), "deleted");
+    await bare(x.tenant, id);
+    await refused(k.sys("delete from iv.pay_orders where id = $1", [id]), ["append_only"]);
+    const o = (await row(id))!; assert.deepEqual([o.created_by, o.barcode], [null, null]);
+    const [t] = await k.sys("select name, tax_id, status from iv.tenants where id = $1", [x.tenant]);
+    assert.deepEqual(t, { name: "已刪除的公司", tax_id: null, status: "deleted" });
+    assert.deepEqual(await k.where([x.tag]), [`iv.pay_orders: ${x.tag}`], "只有發票抬頭留著");
+    assert.equal((await k.counts(x.tenant)).quota_ledger, 0);
+    assert.deepEqual(await k.all(other.tenant), was);
+  });
+
+  test("營運處理完就不再列：退了，或決定收下並自己開好發票；說不清楚的不收；之後照保留年限刪", { timeout: 180_000 }, async () => {
+    const x = await k.small(), old = { status: "expired", bill: null, days: 6 * YEAR }, back = await k.buy(x, old), kept = await k.buy(x, old), at = new Date(Date.now() - 6 * YEAR * 86400_000), plain = await k.buy(await k.small(), {});
+    await ask(x); await k.due(x); await l.sweep(k.job(), null);
+    await refused(close(back, true), ["refund_state"], "還沒收到錢");
+    await paid(back, "E9BACK", at, null); await paid(kept, "E9KEPT", at);
+    assert.equal(await paid(back, "E9BACK", at, "78"), false); assert.equal((await row(back))!.auth_no, "78", "晚到的授權單號照樣補上");
+    for (const [refunded, number, when] of [[null, null, null], [true, "AB12345678", at], [true, null, at], [false, null, null], [false, "AB12345678", null]] as const) await refused(close(back, refunded, number, when), ["pay_mismatch"]);
+    for (const why of ["", " \u200b", "x".repeat(501)]) await refused(close(back, true, null, null, why), ["bad_reason"]);
+    await refused(close(plain, true), ["refund_state"], "一般訂單不能走這條");
+    await refused(k.sys("select iv.pay_close_deleted('沒有這張', true, null, null, '理由', now())"), ["not_found"]);
+    assert.deepEqual([await listed(back), await listed(kept)], [["deleted"], ["deleted"]], "被拒絕的什麼都不能動");
+    await close(back, true); await close(kept, false, "AB12345678", at);
+    assert.deepEqual([await listed(back), await listed(kept)], [[], []]);
+    const a = (await row(back))!, b = (await row(kept))!;
+    assert.deepEqual([a.status, a.gone_open, a.closings.at(-1).result, a.closings.at(-1).reason], ["refunded", false, "deleted_refunded", "後台看過"]);
+    assert.deepEqual([b.status, b.gone_open, b.closings.at(-1).result], ["paid", false, "deleted_kept"]);
+    assert.deepEqual(await k.sys("select order_id, status, number from iv.pay_invoices where order_id = any($1)", [[back, kept]]), [{ order_id: kept, status: "issued", number: "AB12345678" }]);
+    for (const id of [back, kept]) { await refused(close(id, true), ["refund_state"], "處理過了"); assert.equal(await paid(id, id === back ? "E9BACK" : "E9KEPT", at), false); assert.deepEqual(await listed(id), []); }
+    assert.equal((await k.counts(x.tenant)).quota_ledger, 0);
+    await l.sweep(k.job(), 5);
+    assert.deepEqual([await row(back), await row(kept)], [undefined, undefined]);
+  });
+
+  test("刪到一半就處理完的：處理紀錄留著，之後的批次不洗掉", LIMIT, async () => {
+    const x = await k.small(), id = await k.buy(x, { status: "expired", bill: null });
+    await k.interview(x); await ask(x); await k.due(x); await k.once(1);
+    assert.equal(await k.status(x), "deleting");
+    await paid(id); await close(id, true);
+    await l.sweep(k.job(), null);
+    const note = (await row(id))!.closings.at(-1);
+    assert.equal(await k.status(x), "deleted"); assert.deepEqual([note.result, note.reason], ["deleted_refunded", "後台看過"]); assert.ok(note.by);
+  });
+
+  test("還沒開始刪（等待中、已到期）：照平常入帳，發票開好才會刪；停權的公司也照平常", LIMIT, async () => {
+    const x = await k.small(), id = await k.buy(x, { status: "expired", bill: null });
+    await ask(x); await k.due(x);
+    await k.sys("update iv.tenants set status = 'suspended' where id = $1", [x.tenant]);
+    assert.equal(await paid(id), true);
+    assert.deepEqual([(await row(id))!.gone_open, await k.sys("select amount from iv.quota_ledger where order_id = $1", [id]), await k.sys("select status from iv.pay_invoices where order_id = $1", [id])], [false, [{ amount: 20 }], [{ status: "todo" }]]);
+    assert.deepEqual(await listed(id), []);
+    assert.deepEqual([(await k.once()).waiting, await k.status(x)], [1, "suspended"]);
+    await cancel(x.admin);
   });
 });
 
