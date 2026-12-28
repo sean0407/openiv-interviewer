@@ -17,6 +17,7 @@ impl Slow {
     /// 只有這一個卡住
     pub fn only(&self, d: Device) { self.0.lock().unwrap().only = Some(d); }
     pub fn release(&self) { self.0.lock().unwrap().stuck = false; self.1.notify_all(); }
+    pub fn stick(&self) { self.0.lock().unwrap().stuck = true; }
     pub fn say(&self, a: Access) { self.0.lock().unwrap().says = Some(a); }
     pub fn calls(&self) -> usize { self.0.lock().unwrap().calls }
     pub fn done(&self) -> usize { self.0.lock().unwrap().done }

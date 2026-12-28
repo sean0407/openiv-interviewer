@@ -1,6 +1,5 @@
 //! 問系統能不能收音。平常馬上有答案，但系統沒有保證（Windows 要等它的一個服務）：所以都在旁邊問，問的人自己決定等多久。
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -11,7 +10,8 @@ use crate::Access;
 
 /// 等這麼久還沒有答案，就說問不到
 pub const PATIENCE: Duration = Duration::from_secs(3);
-/// 系統一直很慢時，這麼久以內問到的還算數；不然每次都問不到，永遠開始不了
+/// 系統一直很慢時，這麼久以內問到的還算數；不然每次都問不到，永遠開始不了。
+/// 剛好在這段時間裡關掉權限也不會照收：Mac 的聲音元件打開之前會自己再查一次
 const RECENT: Duration = Duration::from_secs(10);
 
 /// 真的去問的那一邊，每一個都可能要等很久
@@ -27,6 +27,9 @@ impl Source for System {
     fn ask(&self, device: Device) -> Access { interview_audio::ask(device) }
     fn microphones(&self) -> Vec<Microphone> { interview_audio::microphones() }
 }
+
+/// 跳出的視窗最多當作開這麼久：關掉沒答的話，系統不會說
+const PROMPT: Duration = Duration::from_secs(60);
 
 type Then = Box<dyn FnOnce() + Send>;
 struct Now<T> {
@@ -94,17 +97,29 @@ fn run<T>(ask: &(dyn Fn() -> T + Send + Sync), now: &(Mutex<Now<T>>, Condvar)) {
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
 /// 整個 App 共用一份
-pub struct Allowed { source: Arc<dyn Source>, pub mic: Look<Access>, pub sound: Look<Access>, pub microphones: Look<Vec<Microphone>>, asking: Arc<AtomicBool> }
+pub struct Allowed { source: Arc<dyn Source>, pub mic: Look<Access>, pub sound: Look<Access>, pub microphones: Look<Vec<Microphone>>, prompts: Prompts, pub prompt: Duration }
+/// 跳出去、還不知道答了沒的視窗，各是什麼時候跳的
+type Prompts = Arc<Mutex<Vec<(Device, Instant)>>>;
 impl Allowed {
     pub fn new(source: Arc<dyn Source>) -> Allowed {
-        let access = |device| { let s = source.clone(); Look::new(move || s.access(device)) };
+        let prompts = Prompts::default();
+        let access = |device| {
+            let (s, prompts) = (source.clone(), prompts.clone());
+            Look::new(move || {
+                let a = s.access(device);
+                // 不管是誰問的，看到答了就算關了
+                if a != Access::NotAsked { lock(&prompts).retain(|p| p.0 != device); }
+                a
+            })
+        };
         let (mic, sound, list) = (access(Device::Microphone), access(Device::SystemSound), source.clone());
-        Allowed { mic, sound, microphones: Look::new(move || list.microphones()), asking: Arc::default(), source }
+        Allowed { mic, sound, microphones: Look::new(move || list.microphones()), prompts, prompt: PROMPT, source }
     }
     pub fn system() -> Arc<Allowed> { Arc::new(Allowed::new(Arc::new(System))) }
     /// 直接問，會等
     pub fn access(&self, device: Device) -> Access { self.source.access(device) }
-    /// 跳出系統視窗。main 是怎麼拿到主執行緒上做：Windows 一定要在那裡叫，叫了就回來，不等使用者。
+    /// 跳出系統視窗。main 是怎麼拿到主執行緒上做：Windows 一定要在那裡叫，叫了就回來，不等使用者；
+    /// 所以視窗還開著時再按，不能又跳一個。
     /// Mac 給 None：就在這裡叫，會等使用者答，所以不可以在主執行緒。
     /// 回傳 None 是問不到；那時候不去佔主執行緒
     pub fn ask(&self, device: Device, main: Option<&dyn Fn(Box<dyn FnOnce() + Send>) -> bool>) -> Option<Access> {
@@ -112,14 +127,18 @@ impl Allowed {
         // 先在旁邊問清楚：source.ask 自己也會再查一次，不能是第一次，也不能在系統卡住的時候
         let look = match device { Device::Microphone => &self.mic, Device::SystemSound => &self.sound };
         let now = look.wait(look.ask(), Instant::now() + PATIENCE)?;
-        if now != Access::NotAsked || self.asking.swap(true, SeqCst) { return Some(now); }
-        let (source, asking, (tell, told)) = (self.source.clone(), self.asking.clone(), channel());
-        let queued = main(Box::new(move || {
-            let a = source.ask(device);
-            asking.store(false, SeqCst);
-            let _ = tell.send(a);
-        }));
-        if !queued { self.asking.store(false, SeqCst); return None; }
+        if now != Access::NotAsked { return Some(now); }
+        {
+            let mut open = lock(&self.prompts);
+            open.retain(|p| p.1.elapsed() < self.prompt);
+            if open.iter().any(|p| p.0 == device) { return Some(now); }
+            open.push((device, Instant::now()));
+        }
+        let (source, (tell, told)) = (self.source.clone(), channel());
+        if !main(Box::new(move || { let _ = tell.send(source.ask(device)); })) {
+            lock(&self.prompts).retain(|p| p.0 != device);
+            return None;
+        }
         told.recv_timeout(PATIENCE).ok()
     }
 }

@@ -516,6 +516,13 @@ async function call(t: Pages) {
     await button(page, "開始收音").waitFor();
     await rest(page);
     assert.equal((await calls(page, "live_start")).length, 1, "不能自己開始收音");
+    // 本來兩個都可以，這次問不到：麥克風照舊能按，電腦的聲音可能剛被關掉，不能還當作可以
+    await late(page, { stuck: true });
+    await unsure.waitFor();
+    await button(page, "開始收音").waitFor();
+    assert.equal(await button(page, "允許收電腦的聲音").count(), 0);
+    await late(page, { stuck: false });
+    await until("問到了就不用說", async () => (await unsure.count()) === 0);
     // 晚到的答案是不行，才說沒有權限
     await late(page, { sound: "unknown" });
     await unsure.waitFor();

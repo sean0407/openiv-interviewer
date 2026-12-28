@@ -68,7 +68,7 @@ export function useLive(on: boolean): Live | null {
 
 /**
  * 麥克風權限與清單；回到視窗時再看一次（可能剛在系統設定改過，或剛接上麥克風；App 等到晚到的答案時也送 focus）。不會跳出系統視窗。
- * unsure：最近一次問不到。那時只留著「可以收」的舊答案，別的可能已經改了，不能再照著說。
+ * unsure：最近一次問不到。那時只留著麥克風「可以收」的舊答案，別的可能已經改了，不能再照著說；電腦的聲音一律變成還不知道。
  */
 export function useMicrophones(on: boolean) {
   const [check, set] = useState<Check | null>(null), [unsure, setUnsure] = useState(false), [busy, setBusy] = useState(false);
@@ -85,7 +85,7 @@ export function useMicrophones(on: boolean) {
         again = false;
         const c = await invoke<Check>("live_check").catch(() => null);
         if (!here) return;
-        set((was) => c ?? (was?.access === "granted" ? was : null));
+        set((was) => c ?? (was?.access === "granted" ? { ...was, ...(was.sound && { sound: "unknown" as const }) } : null));
         setUnsure(!c);
       } while (again);
       asking = false;

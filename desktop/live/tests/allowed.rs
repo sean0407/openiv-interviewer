@@ -186,6 +186,56 @@ fn windows_asks_the_person_on_the_main_thread_and_only_when_it_knows_they_were_n
 }
 
 #[test]
+fn windows_opens_no_second_prompt_while_the_first_waits_for_its_answer() {
+    let slow = Slow::new(Access::NotAsked);
+    let allowed = Allowed::new(slow.clone());
+    // 主執行緒馬上做；Windows 叫了就回來，視窗還開著
+    let press = |a: &Allowed| a.ask(Device::Microphone, Some(&|f: Task| { f(); true }));
+    for _ in 0..3 { assert_eq!(press(&allowed), Some(Access::NotAsked)); }
+    assert_eq!(slow.prompts().len(), 1, "視窗還開著，又跳了一個");
+    // 看到答了，那個視窗就算關了：之後又變回沒問過（在設定裡重設），再按要跳得出來
+    slow.say(Access::Denied);
+    assert_eq!(allowed.mic.wait(allowed.mic.ask(), soon()), Some(Access::Denied));
+    slow.say(Access::NotAsked);
+    press(&allowed);
+    assert_eq!(slow.prompts().len(), 2);
+}
+
+#[test]
+fn a_prompt_nobody_answered_can_be_opened_again_after_a_while() {
+    let slow = Slow::new(Access::NotAsked);
+    let mut allowed = Allowed::new(slow.clone());
+    allowed.prompt = Duration::from_millis(300);
+    let press = |ok: bool| allowed.ask(Device::Microphone, Some(&move |f: Task| { if ok { f(); } ok }));
+    // 排不進主執行緒就是沒有跳，馬上可以再按
+    assert_eq!((press(false), press(true), press(true)), (None, Some(Access::NotAsked), Some(Access::NotAsked)));
+    assert_eq!(slow.prompts().len(), 1);
+    std::thread::sleep(Duration::from_millis(350));
+    press(true);
+    assert_eq!(slow.prompts().len(), 2, "視窗關了沒答，以後都按不出來");
+}
+
+#[test]
+fn a_system_that_is_always_slow_can_still_start_on_the_second_press() {
+    let slow = Slow::stuck(Access::Granted);
+    let mut w = world(&slow);
+    w.desk.start(ROOM, None, Lang::ZhTw);
+    w.run(3.5);
+    assert_eq!((w.problem(), started(&w)), (Some("permission_unknown"), 0));
+    slow.release();
+    let until = soon();
+    while w.problem().is_some() { assert!(Instant::now() < until, "晚到的答案沒有用上"); std::thread::sleep(Duration::from_millis(5)); w.settle(); }
+    // 再按還是一樣慢：用剛才那個答案，不然永遠開始不了
+    slow.stick();
+    w.desk.start(ROOM, None, Lang::ZhTw);
+    w.run(2.5);
+    assert_eq!(started(&w), 0, "還在等這一次的答案");
+    w.run(1.0);
+    assert_eq!((w.problem(), started(&w)), (None, 1));
+    slow.release();
+}
+
+#[test]
 fn windows_does_not_touch_the_main_thread_while_nothing_answers() {
     let slow = Slow::stuck(Access::NotAsked);
     let allowed = Allowed::new(slow.clone());
