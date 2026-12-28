@@ -1,6 +1,8 @@
 -- 回復 call_consent：不再收線上會議的同意，開始線上會議只看逐字稿同意。先把網站的 OPENSAID_CALL 關掉、網頁退回舊版，再執行這個檔。
 -- 前提：0014_call 已經套用而且還在（start_interview 退回它的版本）。0014 也要回復的話，先執行這個檔，再執行 0014 的。
 -- check_line、set_speaker 和它們要用的 consented、call_wording 不退：電腦裡沒送出的線上句子會晚到，舊網頁也一樣，沒有同意就不能收、不能改。
+-- 分辨句子是換方式之前還是之後說的（interviews.call_until 與 note_call_until）也一樣留著。
+-- 舊網頁沒有「線上面試」這一項，所以撤回逐字稿同意時一併撤回它（withdraw_call）；重新同意逐字稿不會把它帶回來。再套用 0016 就拿掉，兩項又各自撤回。
 -- 已經有的同意、撤回與句子是紀錄，全部留著，所以 consents_item_check 與 wording、way 兩欄也不動，再套用一次就接得上。
 set local role iv_owner;
 -- 照網站的上鎖順序先鎖好，不和正在開始、撤回的人互相等死。等不到 5 秒就整份取消，可以重跑
@@ -49,5 +51,15 @@ begin
   update iv.interviews set status = 'live', mode = p_mode, started_at = clock_timestamp() where id = p_id returning started_at into i.started_at;
   return i.started_at;
 end $$;
+create or replace function iv.withdraw_call() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  if (select granted from iv.consents where candidate_id = new.candidate_id and item = 'call' order by seq desc limit 1) then
+    insert into iv.consents (tenant_id, candidate_id, item, granted, notice_id) values (new.tenant_id, new.candidate_id, 'call', false, new.notice_id);
+  end if;
+  return null;
+end $$;
+revoke all on function iv.withdraw_call() from public;
+drop trigger if exists withdraw_call on iv.consents;
+create trigger withdraw_call after insert on iv.consents for each row when (new.item = 'transcript' and not new.granted) execute function iv.withdraw_call();
 revoke insert (way) on iv.lines from iv_app;
 reset role;

@@ -103,7 +103,7 @@ test("只回復資料庫、網頁是舊版：沒有線上會議同意的句子�
     const run = (text: string, params: unknown[]) => as(c.iv, (q) => q(text, params), db).then(() => "好", codeOf);
     const start = (mode: string) => run("select iv.start_interview($1, $2)", [r.id, mode]);
     // 舊網頁不寫 way
-    const old = (id: string) => run("insert into iv.lines (tenant_id, interview_id, client_id, speaker, text, start_ms, end_ms) values ($1, $2, $3, 'candidate', '一句', 0, 1)", [c.tenant, r.id, id]);
+    const old = (id: string, ms = 0) => run("insert into iv.lines (tenant_id, interview_id, client_id, speaker, text, start_ms, end_ms) values ($1, $2, $3, 'candidate', '一句', $4, $4 + 1)", [c.tenant, r.id, id, ms]);
     const fix = (id: string) => run("select iv.set_speaker($1, $2, 'unknown')", [r.id, id]);
     assert.deepEqual([await start("room"), await old(room), await start("call"), await old(said)], ["好", "好", "好", "好"]);
     await my.f.consent(r.tenant, r.candidate, r.notice, "call", false);
@@ -116,6 +116,66 @@ test("只回復資料庫、網頁是舊版：沒有線上會議同意的句子�
     await sql("0014_call.sql");
     for (let i = 0; i < 2; i++) await sql("0016_call_consent.sql");
     await guarded("再套用之後");
-    assert.deepEqual([await start("call"), await start("room"), await old(randomUUID())], ["no_call_consent", "好", "好"]);
+    assert.deepEqual([await start("call"), await start("room"), await old(randomUUID(), 60_000)], ["no_call_consent", "好", "好"]);
+  } finally { await db.end(); }
+});
+
+test("線上會議換成面對面之後才補送、沒說怎麼收的：換之前說的算線上，要有線上的同意；換之後說的照常收。資料庫回復後也一樣", LIMIT, async () => {
+  const db = await localDb(), my = closingKit(() => db);
+  try {
+    const c = await my.company();
+    await my.f.add("quota_ledger", { tenant_id: c.tenant, kind: "trial", amount: 20 });
+    for (const back of [false, true]) {
+      if (back) await db.tx((q) => script(q, "db/rollback/0016_call_consent.sql"));
+      const meet = async () => my.interview(c, { status: "planned", consent: ["transcript", "call"] });
+      const run = (text: string, params: unknown[]) => as(c.iv, (q) => q(text, params), db).then(() => "好", codeOf);
+      const start = (id: string, mode: string) => run("select iv.start_interview($1, $2)", [id, mode]);
+      const say = (id: string, ms: number) => run("insert into iv.lines (tenant_id, interview_id, client_id, speaker, text, start_ms, end_ms) values ($1, $2, gen_random_uuid(), 'candidate', '一句', $3, $3 + 900)", [c.tenant, id, ms]);
+      const ways = async (id: string) => (await my.sys("select way from iv.lines where interview_id = $1 order by start_ms", [id])).map((l) => l.way);
+      // 開始是 10 分鐘前；第 0 秒是線上說的，現在換成面對面，第 20 分鐘是換了之後說的
+      const switched = async (id: string) => {
+        assert.equal(await start(id, "call"), "好");
+        await my.sys("update iv.interviews set started_at = now() - interval '10 minutes' where id = $1", [id]);
+        assert.equal(await start(id, "room"), "好");
+      };
+      const yes = await meet(), no = await meet(), never = await meet();
+      await switched(yes.id);
+      assert.deepEqual([await say(yes.id, 0), await say(yes.id, 1_200_000), await ways(yes.id)], ["好", "好", ["call", "room"]]);
+      await switched(no.id);
+      await my.f.consent(no.tenant, no.candidate, no.notice, "call", false);
+      assert.deepEqual([await say(no.id, 0), await say(no.id, 1_200_000), await ways(no.id)], ["no_call_consent", "好", ["room"]]);
+      // 從頭到尾都是面對面的不受影響
+      await my.f.consent(never.tenant, never.candidate, never.notice, "call", false);
+      assert.deepEqual([await start(never.id, "room"), await say(never.id, 0), await ways(never.id)], ["好", "好", ["room"]]);
+    }
+  } finally { await db.end(); }
+});
+
+test("資料庫回復後，舊網頁撤回逐字稿同意就一起撤回線上會議；之後重新同意逐字稿、再套用，線上會議都還是撤回", LIMIT, async () => {
+  const db = await localDb(), my = closingKit(() => db), nobody = { me: null, tenant: null };
+  try {
+    const c = await my.company(), sql = (path: string) => db.tx((q) => script(q, `db/${path}`));
+    const person = async (consent: ("transcript" | "call")[]) => { const r = await my.interview(c, { status: "planned", consent }); return { ...r, link: (await my.f.link(c.tenant, r.candidate, c.notice)).token }; };
+    type One = Awaited<ReturnType<typeof person>>;
+    const call = async (r: One) => (await my.sys("select granted from iv.consents where candidate_id = $1 and item = 'call' order by seq", [r.candidate])).map((x) => x.granted);
+    // 舊網頁用的函式
+    const choose = (r: One, granted: boolean) => as(nobody, async (q) => {
+      const [now] = await q("select id from iv.invite_consents($1) where item = 'transcript'", [r.link]);
+      await q("select iv.invite_consent($1, 'transcript', $2, $3)", [r.link, granted, now!.id]);
+    }, db);
+    const self = await person(["transcript", "call"]), lead = await person(["transcript", "call"]), none = await person(["transcript"]), kept = await person(["transcript", "call"]);
+    await sql("rollback/0016_call_consent.sql");
+    await choose(self, false);
+    await choose(self, false);
+    await as(c.lead, (q) => q("select iv.withdraw_for($1, 'transcript')", [lead.candidate]), db);
+    await choose(none, false);
+    assert.deepEqual([await call(self), await call(lead), await call(none), await call(kept)], [[true, false], [true, false], [], [true]], "撤回一次只多一筆；沒同意過的不用寫；沒撤回的不動");
+    await choose(self, true);
+    assert.deepEqual(await call(self), [true, false], "重新同意逐字稿，不能把線上會議帶回來");
+    await sql("0016_call_consent.sql");
+    assert.deepEqual([(await my.sys("select iv.consented($1, 'call') as yes", [self.candidate]))[0]!.yes, (await my.sys("select iv.consented($1, 'call') as yes", [kept.candidate]))[0]!.yes], [false, true]);
+    // 套用之後兩項又各自分開
+    await choose(kept, false);
+    assert.deepEqual(await call(kept), [true]);
   } finally { await db.end(); }
 });

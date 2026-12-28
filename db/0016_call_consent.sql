@@ -17,6 +17,15 @@ alter table iv.lines add column if not exists way text;
 alter table iv.lines drop constraint if exists lines_way_check;
 alter table iv.lines add constraint lines_way_check check (way in ('room', 'call'));
 grant insert (way) on iv.lines to iv_app;
+-- 最後一次從線上會議換成別的方式是什麼時候。舊網頁補送的句子沒說怎麼收的，靠它分出是換之前還是換之後說的
+alter table iv.interviews add column if not exists call_until timestamptz;
+create or replace function iv.note_call_until() returns trigger language plpgsql set search_path = pg_catalog, pg_temp as $$
+begin
+  new.call_until := clock_timestamp();
+  return new;
+end $$;
+drop trigger if exists note_call_until on iv.interviews;
+create trigger note_call_until before update of mode on iv.interviews for each row when (old.mode = 'call' and new.mode <> 'call') execute function iv.note_call_until();
 
 -- 現在的線上說明是第幾版，和 core/call.ts 的 CALL_NOTICE.version 相同。說明改了就兩邊一起加 1，之前的同意就不算數
 create or replace function iv.call_wording() returns integer language sql immutable set search_path = pg_catalog, pg_temp as $$ select 1 $$;
@@ -109,8 +118,9 @@ begin
   if v_status <> 'active' then raise exception 'candidate_closed'; end if;
   if i.mode = 'manual' or (i.status <> 'live' and iv.from_site()) then raise exception 'not_live'; end if;
   if not iv.consented(i.candidate_id, 'transcript') then raise exception 'no_consent'; end if;
-  -- 這一句是怎麼收的，不看現在的方式：換成面對面之後才補送的線上會議句子一樣要查。沒說的（舊版 App）照這一場的方式
-  new.way := coalesce(new.way, i.mode);
+  -- 這一句是怎麼收的，不看現在的方式：換成面對面之後才補送的線上會議句子一樣要查。
+  -- 沒說的（舊版 App、舊網頁）照這一場的方式；但在換掉線上會議之前說的，都當成線上。時間是 App 說的，不是一定準
+  new.way := coalesce(new.way, case when i.started_at + new.start_ms * interval '1 millisecond' < i.call_until then 'call' else i.mode end);
   if new.way = 'call' and not iv.consented(i.candidate_id, 'call') then raise exception 'no_call_consent'; end if;
   return new;
 end $$;
@@ -132,6 +142,10 @@ begin
   if not found then raise exception 'not_found'; end if;
 end $$;
 
-revoke all on function iv.call_wording(), iv.invite_call(text), iv.invite_call_consent(text, boolean, uuid, integer), iv.note_call() from public;
+-- 只有回復之後才要的（見回復檔）：現在兩項各自撤回
+drop trigger if exists withdraw_call on iv.consents;
+drop function if exists iv.withdraw_call();
+
+revoke all on function iv.call_wording(), iv.invite_call(text), iv.invite_call_consent(text, boolean, uuid, integer), iv.note_call(), iv.note_call_until() from public;
 grant execute on function iv.call_wording(), iv.invite_call(text), iv.invite_call_consent(text, boolean, uuid, integer) to iv_app;
 reset role;
