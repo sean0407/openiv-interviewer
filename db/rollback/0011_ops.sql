@@ -55,4 +55,13 @@ drop function iv.ops_begin(text, text, text), iv.ops_end(uuid, text), iv.ops_ord
   iv.pay_refund_go(uuid, uuid, timestamptz, boolean), iv.pay_refund_why(uuid, timestamptz), iv.ai_state(), iv.check_signup_switch(), iv.keep_stopped(), iv.switch_on(text),
   iv.alert_add(text, text, timestamptz), iv.alert_take(timestamptz), iv.alert_sent(text, integer, text[], timestamptz), iv.alert_due(iv.alerts, timestamptz);
 drop table iv.ops_log, iv.ops_switches, iv.alerts;
+create or replace function iv.pay_note(p_order uuid, p_result text, p_reason text, p_now timestamptz, p_auth_no text default null) returns void language plpgsql set search_path = pg_catalog, pg_temp as $$
+declare v_reason text := iv.plain(p_reason);
+begin
+  if p_now is null then raise exception 'pay_mismatch'; end if;
+  if (v_reason ~ '[^\s\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]' and length(v_reason) <= 500) is not true then raise exception 'bad_reason'; end if;
+  update iv.pay_orders set closings = closings || (jsonb_build_object('at', p_now, 'db_at', now(), 'by', session_user, 'result', p_result, 'reason', v_reason)
+      || case when p_auth_no is null then '{}' else jsonb_build_object('auth_no', p_auth_no, 'was', auth_no) end),
+    auth_no = coalesce(p_auth_no, auth_no), auth_bad_at = case when p_auth_no is null then auth_bad_at end where id = p_order;
+end $$;
 reset role;

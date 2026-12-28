@@ -1,8 +1,21 @@
 -- 營運工具：操作紀錄、停用、代為退款、AI 費用、停止開關、錯誤通知。約定見 CONTRACT.md「營運工具」。
--- 在 0006 之後套用（用到 iv_ops 與退款的函式）。這裡換掉 iv.ai_on、iv.pay_refund_block、iv.pay_refund：中間的檔案若也改過這三個，要先合在一起。
+-- 在 0006 之後套用（用到 iv_ops 與退款的函式）。這裡換掉 iv.ai_on、iv.pay_refund_block、iv.pay_refund、iv.pay_note：中間的檔案若也改過這四個，要先合在一起。
 -- 回復檔是 db/rollback/0011_ops.sql，要比 0006 先回復。
 -- 營運身分（iv_ops）沒有任何資料表的權限。這裡的每個函式都要先有一筆已經提交的紀錄（ops_begin）才會做事。
 set local role iv_owner;
+
+-- 營運的每一筆紀錄多記 refund：那時訂單上的是哪一次退款（refund_at，UTC）。還原後補做靠它認出「說沒有退的」是哪一次，不用比兩個時鐘
+create or replace function iv.pay_note(p_order uuid, p_result text, p_reason text, p_now timestamptz, p_auth_no text default null) returns void language plpgsql set search_path = pg_catalog, pg_temp as $$
+declare v_reason text := iv.plain(p_reason);
+begin
+  if p_now is null then raise exception 'pay_mismatch'; end if;
+  if (v_reason ~ '[^\s\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]' and length(v_reason) <= 500) is not true then raise exception 'bad_reason'; end if;
+  update iv.pay_orders set closings = closings || (jsonb_build_object('at', p_now, 'db_at', now(), 'by', session_user, 'result', p_result, 'reason', v_reason)
+      || case when refund_at is null then '{}' else jsonb_build_object('refund', to_char(refund_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) end
+      || case when p_auth_no is null then '{}' else jsonb_build_object('auth_no', p_auth_no, 'was', auth_no) end),
+    auth_no = coalesce(p_auth_no, auth_no), auth_bad_at = case when p_auth_no is null then auth_bad_at end where id = p_order;
+end $$;
+
 
 -- 誰、何時、哪一筆、原因、結果。一個動作兩列：開始（code 是空的）與結果。只有開始、沒有結果：做到一半斷了，要去查。
 -- 不屬於任何公司，所以沒有 tenant_id；對象與代碼只收固定格式，理由由 ops_begin 檢查過，放不進個資
