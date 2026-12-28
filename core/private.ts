@@ -228,8 +228,16 @@ function readable(text: string) {
   return { s, at: where };
 }
 
+/** 看不見的分隔字元，標出拿掉的位置。redact 比對時會略過它，不影響遮蔽；送出前一定要拿掉。 */
+export const HOLE = "\u2063";
 /** 拿掉應徵者的私事，其他的字完全不動。removed 是拿掉幾處：一個欄位或一句算一處，只拿掉一部分也算一處。 */
 export function publicOnly(text: string): { text: string; removed: number } {
+  const { marked, removed } = withHoles(text);
+  return { text: removed ? marked.replaceAll(HOLE, "") : text, removed };
+}
+/** 和 publicOnly 一樣，另外在拿掉的位置放 HOLE。原文裡本來就有的先去掉，才不會被當成記號。 */
+export function withHoles(raw: string): { marked: string; removed: number } {
+  const text = raw.replaceAll(HOLE, "");
   const { s, at } = readable(text);
   /** 每個字屬於第幾處，0 是留著 */
   const gone = new Int32Array(s.length), trimmed = new Set<number>();
@@ -391,7 +399,7 @@ export function publicOnly(text: string): { text: string; removed: number } {
   });
 
   const removed = new Set(gone).size - (gone.includes(0) ? 1 : 0);
-  return removed ? { text: without(text, at, gone), removed } : { text, removed };
+  return { marked: removed ? without(text, at, gone) : text, removed };
 }
 const SEX = "男性?|女性?|男生|女生|[Mm]ale|[Ff]emale|MALE|FEMALE|[MF]", STATE = `(?:${SEX}|1\\d{2} ?(?:公分|cm|CM)|\\d{2,3} ?(?:公斤|kg|KG)|(?:[Aa]ge ?)?\\d{2}(?: ?歲| ?[yY]\\/?[oO]\\.?| years old)?|[已未離]婚|單身|離異|喪偶|(?:19[4-9]|20[01])\\d[./-]\\d{1,2}[./-]\\d{1,2}|[Mm]arried|[Ss]ingle|[Dd]ivorced|役畢|免役|未役|(?:AB|[ABO])型)`;
 const STATES = new RegExp(`(?<=^|[\\s,，/|│、(])${STATE}(?:[ ,，/|│、()\\t·]{1,4}${STATE}){1,6}(?=$|[\\s,，/|│、)。])`, "gm");
@@ -399,31 +407,35 @@ const MORE = new RegExp(`^[ ,，、/]{1,3}(?:${STATE}|${DATE}(?: ?生)?)(?=$|[\\
 const ROLE = "(?:副|正)?(?:主席|理事|負責人|社長|會長|團長|隊長|組長|小組長|召集人|幹部|總務|公關|活動長|執行長|執行秘書|總幹事|器材長|美宣長|文書)";
 const CLUB = new RegExp(`(?:(?:在|於)?(?:佛學|佛青|佛光|慈青|慈濟|禪學|禪坐|福音|聖經|基督教?|天主教?|長老教?|教會|主日學|團契|校園團契)[^,，、。\\s]{0,6}?(?:社團?|團契|團|會|教會|班|營)?|(?:在|於)?[^,，、。\\s當任為是]{0,4}(?:團契|教會))(?=(?:的)?(?:擔任|內|中|裡)?(?:(?![社團會契])[^,，、。\\s]){0,3}${ROLE})`, "gu");
 
-/** 回原文挖掉。沒動到的行一個字都不變；整行都拿掉的不留空行，留下的兩段之間只留一個分隔符號，看不出這裡少了東西。 */
+/** 回原文挖掉，挖掉的位置放 HOLE。沒動到的行一個字都不變；整行都拿掉的不留空行（記號移到下一行開頭），留下的兩段之間只留一個分隔符號，去掉 HOLE 就看不出這裡少了東西。 */
 function without(text: string, at: number[], gone: Int32Array): string {
   const cut = new Uint8Array(text.length);
   for (let i = 0; i < gone.length; i += 1) if (gone[i]) cut.fill(1, at[i]!, gone[i + 1] === gone[i] ? at[i + 1]! : at[i]! + 1);
   const out: string[] = [], HEAD = /^[\s|│｜,，、／/·]{1,40}/, TAIL = /[\s|│｜,，、／/·]{1,40}$/;
-  let from = 0;
+  let from = 0, owed = "";
   for (const line of text.split("\n")) {
-    const parts: string[] = [];
-    let part = "", any = false;
-    for (let i = 0; i < line.length; i += 1) if (cut[from + i]) { any = true; if (part) parts.push(part); part = ""; } else part += line[i];
-    if (part) parts.push(part);
+    /** mark：這一段前面有拿掉的字 */
+    const parts: { s: string; mark: string }[] = [];
+    let part = "", any = false, mark = "";
+    const close = () => { if (part) { parts.push({ s: part, mark }); part = mark = ""; } };
+    for (let i = 0; i < line.length; i += 1) if (cut[from + i]) { any = true; close(); if (line[i]!.trim()) mark = HOLE; } else part += line[i];
+    close();
     from += line.length + 1;
-    if (!any) { if (line.trim() || !cut[from - 1]) out.push(line); continue; }
-    let whole = "", tail = "";
-    for (const p of parts) {
+    if (!any) { if (line.trim() || !cut[from - 1]) { out.push(owed + line); owed = ""; } continue; }
+    let whole = "", tail = "", put = "";
+    for (const { s: p, mark: before } of parts) {
+      put ||= before;
       const body = p.replace(HEAD, "").replace(TAIL, "");
       if (!body) { tail += p; continue; }
       // 兩段之間原本隔著什麼，就留一個那樣的；本來就連在一起的直接接上
       const gap = tail + (HEAD.exec(p)?.[0] ?? ""), sep = /[|│｜]/.exec(gap)?.[0], comma = /[,，、]/.exec(gap)?.[0];
       if (whole && !/^\p{P}/u.test(body)) whole += sep ? ` ${sep} ` : gap.includes("\t") ? "\t" : /[。；;!?！？]$/.test(whole) ? "" : comma ?? (gap || (/\w$/.test(whole) && /^\w/.test(body)) ? " " : "");
-      whole += body;
+      whole += put + body;
+      put = "";
       tail = TAIL.exec(p)?.[0] ?? "";
     }
-    whole = whole.replace(/[（(][\s,，、]{0,4}[）)]/g, "");
-    if (/[\p{L}\p{N}]/u.test(whole.replace(/^\s{0,8}[(（]?\d{1,2}[.、)）]/, ""))) out.push(whole);
+    whole = (whole + (put || mark)).replace(/[（(][\s,，、\u2063]{0,4}[）)]/g, (x) => (x.includes(HOLE) ? HOLE : ""));
+    if (/[\p{L}\p{N}]/u.test(whole.replaceAll(HOLE, "").replace(/^\s{0,8}[(（]?\d{1,2}[.、)）]/, ""))) { out.push(owed + whole); owed = ""; } else owed = HOLE;
   }
-  return out.join("\n");
+  return out.join("\n") + owed;
 }

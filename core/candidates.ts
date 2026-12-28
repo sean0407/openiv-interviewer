@@ -6,7 +6,7 @@ import { as, type Db, type Query, type Row } from "./db.ts";
 import { UserError } from "./errors.ts";
 import { unfair } from "./fair.ts";
 import { id as uuid } from "./hiring.ts";
-import { publicOnly } from "./private.ts";
+import { HOLE, publicOnly, withHoles } from "./private.ts";
 import { redact } from "./redact.ts";
 
 /** 換行統一、去掉資料庫存不了的字，再去頭尾空白。不是文字就是空的。 */
@@ -212,15 +212,70 @@ export type ResumeReply = { follow_ups: { ask: string; quote: string }[] };
 /**
  * 送出前給人看的：遮蔽後的履歷，和送出時要帶回來的記號（就是 Resume.mark）。只有負責人可以。
  * 應徵者的私事先整處拿掉（core/private.ts），再遮蔽。removed 是拿掉幾處，只有數字；拿掉後沒剩下內容就丟 resume_only_private。
- * seen 是這份遮蔽結果的記號：遮蔽還要看姓名與 Email，看過之後改了那兩欄，送出的就不是看過的那一份。
+ * parts 是 text 切成的一段一段，null 是程式拿掉的位置；人用位置指出哪幾段不送。
+ * seen 是 parts 的記號：遮蔽還要看姓名與 Email，規則也可能更新，只要有一樣不同，位置就對不上，也不是看過的那一份。
  */
-export async function previewResume(q: Query, id: unknown): Promise<{ text: string; mark: string; seen: string; removed: number }> {
-  const { shown, mark, removed } = await toSend(q, uuid(id));
-  return { text: shown, mark, seen: sha(shown), removed };
+export async function previewResume(q: Query, id: unknown): Promise<Preview> {
+  const { parts, mark, seen, removed } = await toSend(q, uuid(id));
+  return { text: parts.join(""), parts, mark, seen, removed };
+}
+export type Part = string | null;
+export type Preview = { text: string; parts: Part[]; mark: string; seen: string; removed: number };
+
+// 一段的結尾：句號這類標點（連同後面的括號）、欄位之間的直線或 tab、英文句點、兩個以上的空白、下一個「欄名：」之前的空白
+const PIECE = /(?:[。！？；!?;|｜│\t]{1,20}[」』）)]{0,4}|(?<=\p{L}{3})\.(?= )|[ \u3000](?=[ \u3000]|\p{Script=Han}{2,8}[:：]))[ \t\u3000]{0,200}/gu;
+/** 切成人可以一段一段決定的大小。換行跟著前面那一段；字串接起來就是原本的字，一個都不少。 */
+function split(marked: string): Part[] {
+  const out: Part[] = [];
+  let lead = ""; // 還沒有字可以跟的空白與符號，例如行首的「| 」
+  const last = () => (out.at(-1) === null ? out.length - 2 : out.length - 1); // null 不會連著兩個
+  marked.split(HOLE).forEach((seg, i) => {
+    if (i && out.at(-1) !== null) out.push(null);
+    for (const line of seg.match(/[^\n]*\n|[^\n]+$/g) ?? []) for (const piece of pieces(line)) {
+      const all = lead + piece, at = last(), before = out[at];
+      if (/[\p{L}\p{N}]/u.test(piece)) { out.push(all); lead = ""; }
+      else if (!piece.endsWith("\n")) lead = all;
+      // 這一行剩下的空白與符號；整行都是符號（分隔線）的自己一段，一段才不會跨行
+      else if (typeof before === "string" && (!all.trim() || !before.endsWith("\n"))) { out[at] = before + all; lead = ""; }
+      else if (all.trim()) { out.push(all); lead = ""; }
+      else lead = all;
+    }
+  });
+  if (!lead) return out;
+  const at = last(), before = out[at];
+  if (typeof before === "string" && (!lead.trim() || !before.endsWith("\n"))) out[at] = before + lead;
+  else out.push(lead);
+  return out;
+}
+function pieces(line: string): string[] {
+  const out: string[] = [];
+  let from = 0;
+  for (const m of line.matchAll(PIECE)) { const to = m.index + m[0].length; out.push(line.slice(from, to)); from = to; }
+  if (from < line.length) out.push(line.slice(from));
+  return out.flatMap((x) => {
+    if (size(x) <= 60) return [x];
+    // 一句太長：照逗號再切，太碎的併回去；數字裡的逗號不切
+    const short: string[] = [];
+    for (const y of x.split(/(?<=[，、,])(?![\d ])|(?<=[，、,] )/)) if (short.length && size(short.at(-1)! + y) <= 15) short[short.length - 1] += y; else short.push(y);
+    return short;
+  });
+}
+/** 要送出的：留下的段照順序接起來，一個字都不改。不送的那一段帶著換行時換行留著，前後兩行才不會黏在一起。skip 有一個對不上就丟 changed，不猜。 */
+function kept(parts: Part[], skip: unknown): string {
+  if (!Array.isArray(skip) || new Set(skip).size !== skip.length || !skip.every((n) => Number.isInteger(n) && typeof parts[n] === "string")) throw new UserError("changed");
+  const off = new Set<number>(skip);
+  let out = "";
+  parts.forEach((p, i) => {
+    if (p === null) return;
+    if (!off.has(i)) out += p;
+    else if (p.endsWith("\n") && out && !out.endsWith("\n")) out += "\n";
+  });
+  if (off.size && empty(out)) throw new UserError("resume_all_skipped");
+  return out;
 }
 /** 遮蔽後剩下的只有標記、空的欄名與標點，就是沒有內容。 */
 const empty = (shown: string) => !/[\p{L}\p{N}]/u.test(shown.replace(/\[[^\][\n]{1,6}\]/g, "").replace(/(?:^|(?<=[\s|｜,，、]))[^\s:：|｜,，、]{1,12}[ \t]{0,4}[:：](?=[\s|｜,，、]|$)/g, ""));
-/** body 是存著的原文；sent 拿掉了私事，交給 ai.ask 遮蔽後送出；shown 是遮蔽後的樣子，和 AI 收到的逐字相同。 */
+/** body 是存著的原文；parts 是拿掉私事、遮蔽、切好的樣子。先遮蔽再切：拿掉其中一段時，遮過的電話、生日不會又露出來。 */
 async function toSend(q: Query, id: string) {
   await leading(q, id);
   const [c] = await q("select name, email, status from iv.candidates where id = $1", [id]);
@@ -228,9 +283,9 @@ async function toSend(q: Query, id: string) {
   if (c.status !== "active") throw new UserError("candidate_closed");
   const now = await stored(q, id);
   if (!now?.body.trim()) throw new UserError("no_resume");
-  const person = { name: c.name as string, email: c.email as string }, { text: sent, removed } = publicOnly(now.body), shown = redact(sent, person);
-  if (removed && empty(shown)) throw new UserError("resume_only_private");
-  return { person, body: now.body, sent, shown, removed, mark: markOf(now) };
+  const person = { name: c.name as string, email: c.email as string }, { marked, removed } = withHoles(now.body), parts = split(redact(marked, person));
+  if (removed && empty(parts.join(""))) throw new UserError("resume_only_private");
+  return { person, body: now.body, parts, seen: sha(JSON.stringify(parts)), removed, mark: markOf(now) };
 }
 
 const SYSTEM = `你協助台灣企業的面試官準備面試。材料是一位應徵者的履歷，個人資料已經換成 [姓名]、[電話]、[Email] 這類標記。
@@ -283,8 +338,8 @@ function usable(body: string, sent: string, list: ResumeReply["follow_ups"]) {
     const ask = clean(x.ask);
     // 頭尾的 [姓名] 是遮蔽後才有的，履歷裡找不到
     const said = x.quote.replace(/^(?:\s*\[[^[\]]{1,6}\])+|(?:\[[^[\]]{1,6}\]\s*)+$/g, ""), quote = locate(body, said);
-    // 履歷有、送出去的那一份沒有：引用的是拿掉的私事
-    if (ask && (unfair(ask, "question") || unfair(x.quote, "text") || (quote && !locate(sent, said)))) { personal.add(ask); continue; }
+    // 履歷有、送出去的那一份沒有：引用的是程式或人拿掉的
+    if (ask && (unfair(ask, "question") || unfair(x.quote, "text") || publicOnly(ask).removed || publicOnly(x.quote).removed || (quote && !locate(sent, said)))) { personal.add(ask); continue; }
     if (!ask || size(ask) > 500 || !quote || out.some((o) => o.ask === ask)) continue;
     out.push({ ask, quote });
   }
@@ -292,16 +347,18 @@ function usable(body: string, sent: string, list: ResumeReply["follow_ups"]) {
 }
 /**
  * 只回傳草稿，不存。confirmed 是人看過、確認過的那個 mark；履歷已經不同就丟 changed，不送出。
- * seen 是 previewResume 回傳的那一個，遮蔽結果已經不同也丟 changed；網站一定要帶，省略只給測試用。
+ * seen 是 previewResume 回傳的那一個，內容或切法已經不同也丟 changed。skip 是人設成不送的那幾段在 parts 裡的位置；要送的字在這裡重算，不收瀏覽器的。
+ * 兩個網站都一定要帶，省略只給測試用。
  * 不在交易裡等 AI，signal 要傳給 ai.ask（取消就停，不算 AiOff）。等的時候使用者手動存了追問不影響結果，草稿照樣回傳。
  * 等回來後再確認一次同意，已撤回就丟 AiOff('no_consent')，結果丟掉。等的時候結案或停用就不再重試，丟 candidate_closed。
  * 原句對不上履歷的、太長存不進去的、涉及年齡、婚育、性別、宗教等的，都不回傳；最多 30 筆，回傳的一定存得起來。
  * 一條都不剩時不當成功：只要有一條是因為個人事項拿掉的，就丟 follow_ups_unfair（告訴負責人真正的原因），其他丟 AiOff('failed')。
  */
-export async function suggestFollowUps({ who, ai, on, signal }: { who: Staff; ai: Ai; on?: Db; signal?: AbortSignal }, id: unknown, confirmed: unknown, seen?: unknown): Promise<Draft> {
+export async function suggestFollowUps({ who, ai, on, signal }: { who: Staff; ai: Ai; on?: Db; signal?: AbortSignal }, id: unknown, confirmed: unknown, seen?: unknown, skip: unknown = []): Promise<Draft> {
   const at = uuid(id);
-  const { person, body, sent, shown, mark } = await as(who, (q) => toSend(q, at), on);
-  if (confirmed !== mark || (seen !== undefined && seen !== sha(shown))) throw new UserError("changed");
+  const { person, body, parts, seen: now, mark } = await as(who, (q) => toSend(q, at), on);
+  if (confirmed !== mark || (seen !== undefined && seen !== now)) throw new UserError("changed");
+  const sent = kept(parts, skip);
   let closed = false;
   const reply = await ai.ask({
     who, purpose: "resume", system: SYSTEM, material: [{ label: "履歷", text: sent }], schema: REPLY, person, signal,
