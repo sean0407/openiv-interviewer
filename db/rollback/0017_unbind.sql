@@ -1,5 +1,6 @@
 -- 回復 db/0017_unbind.sql，在單一交易裡執行。不會自動套用：程式只看 db/ 這一層。要比 0011 先回復。
 -- 解除過任何人就拒絕：紀錄不能丟，而且回復之後，解除時登出的瀏覽器在 12 小時內又能用。
+-- 裝過還原紀錄的資料庫，回復之後要換回 0017 之前的程式，再執行 node scripts/restore.ts install：新版的會用到已經不在的欄位，裝不上去。
 -- 先把網站換回不用 login_key 的版本，再執行。最後把 public.migrations 裡 0017_unbind.sql 那一列拿掉。
 set local role iv_owner;
 set local lock_timeout = '5s';

@@ -6,6 +6,9 @@ import { hostname, uptime } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Db } from "../core/db.ts";
 
+/** install 裝的那一份，和它的雜湊；雜湊寫在 schema iv_restore 的註解。 */
+export const SETUP = readFileSync(new URL("./restore.sql", import.meta.url), "utf8"), SETUP_HASH = createHash("sha256").update(SETUP).digest("hex");
+
 /** 公司停止使用：編號是公司、哪一次要求、那一次的到期日。同一次要求後面的蓋過前面的，見 restore.ts 的 leaving()。 */
 export const LEAVE = ["leave_asked", "leave_canceled", "leave_deleted"];
 /** 公司開始刪之後才收到的錢，和人怎麼處理的。 */
@@ -202,6 +205,8 @@ async function write(on: Db, file: string, how?: How) {
   return on.tx(async (q) => {
     await q("set transaction isolation level repeatable read, read only");
     if (!(await q("select pg_try_advisory_xact_lock(hashtext('iv_restore.journal')) as ok"))[0]!.ok) throw new Error("journal_busy");
+    // 裝的是別的版本：可能少記一種，寧可停下來
+    if ((await q("select obj_description(to_regnamespace('iv_restore'), 'pg_namespace') as v"))[0]!.v !== SETUP_HASH) throw new Error("old_install");
     const m = (await q("select * from iv_restore.mark()"))[0] as Mark & { now: string; closed: boolean; redone: string | null };
     if (m.closed) throw new Error("site_closed");
     const old = readJournal(file), known = async (x: Mark) => (await q("select iv_restore.known($1::jsonb, true) as ok", [JSON.stringify([x])]))[0]!.ok as boolean;

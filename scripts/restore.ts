@@ -1,10 +1,9 @@
 // 還原之後：先關起來、補做備份之後的決定、確認過才開放。步驟與總表見 tests/ops/RESTORE.md。
 // 只在營運人員自己的電腦執行，網站不能引用。印出來的只有代碼、編號、時間與筆數。
-import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { remote, type Db, type Query } from "../core/db.ts";
 import { backup, restore } from "./restore-copy.ts";
-import { bookOf, GONE, journal, keyOf, LEAVE, lock as hold, money, MONEY, readJournal, split, writable, writeRestored, type Fact, type Gap, type How, type Journal, type Mark } from "./restore-journal.ts";
+import { bookOf, GONE, journal, keyOf, LEAVE, lock as hold, money, MONEY, readJournal, SETUP, SETUP_HASH, split, writable, writeRestored, type Fact, type Gap, type How, type Journal, type Mark } from "./restore-journal.ts";
 
 /** decide 與 open 的理由，和 restore.sql 的 log_reason_check 一樣。 */
 export const REASON: Record<string, string> = { verified: "核對過", our_error: "誤操作", customer_request: "本人或客戶要求", security: "資安問題", legal: "法律要求", later: "開放後再處理", other: "其他" };
@@ -57,13 +56,13 @@ export const SAY: Record<string, string> = {
   wrong_host: "打的主機名和實際連到的不一樣，什麼都沒做。先看上面印的是不是你要的那一個",
   no_redo: "還沒有補做，或決定之後還沒有再補做，不能開放", has_problems: "還有問題沒有確認，不能開放。確認過才加 --confirm --reason",
   bad_reason: "理由只能用固定的代碼，不能寫文字；有哪些看說明", bad_time: "時間要含日期、時間與時區，而且不能是未來",
-  not_installed: "還沒有 install", wrong_login: "連線帳號的權限不對"
+  old_install: "資料庫裡裝的紀錄工具和這一版程式不一樣，可能會漏記，所以什麼都沒記。用這一版再執行一次 node scripts/restore.ts install，再 journal，漏掉的會補上", not_installed: "還沒有 install", wrong_login: "連線帳號的權限不對"
 };
 const fail = (code: string): never => { throw new Error(code); };
 const LOGINS = "iv_app, iv_pay, iv_job";
 const CLOSED = "select not (has_schema_privilege('iv_app', 'iv', 'usage') or has_schema_privilege('iv_pay', 'iv', 'usage') or has_schema_privilege('iv_job', 'iv', 'usage')) as yes";
 
-export const install = async (q: Query): Promise<void> => { await q(readFileSync(new URL("./restore.sql", import.meta.url), "utf8")); };
+export const install = async (q: Query): Promise<void> => { await q(SETUP); await q(`comment on schema iv_restore is '${SETUP_HASH}'`); };
 const note = (q: Query, action: string, detail: object = {}, reason: string | null = null) => q("insert into iv_restore.log (action, detail, reason) values ($1, $2::jsonb, $3)", [action, JSON.stringify(detail), reason]);
 
 /** 關起來：網站、收款與排程的帳號什麼都讀不到，誰把網址換過來都一樣。兩個停止開關也一起停。營運指令照常可以用。 */

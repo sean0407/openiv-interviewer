@@ -61,8 +61,8 @@ function read(folder: string): File[] {
 }
 
 type Sql = postgres.Sql<any>;
-/** 五碼的才是資料庫說的；其他（連線斷掉）沒有代碼。 */
-const stateOf = (e: unknown) => { const c = (e as { code?: unknown })?.code; return typeof c === "string" && /^[0-9A-Z]{5}$/.test(c) ? c : null; };
+/** 只有資料庫回的才是 SQLSTATE；斷線沒有（EPIPE 也是五個字）。 */
+const stateOf = (e: unknown) => (e instanceof postgres.PostgresError && /^[0-9A-Z]{5}$/.test(e.code) ? e.code : null);
 /** 每一樣都查過、拿到鎖，回傳還沒套用的。 */
 async function check(sql: Sql, files: File[]): Promise<{ had: number; todo: File[]; pid: number }> {
   const [o] = await sql`select session_user = pg_get_userbyid(datdba) as mine, shobj_description(oid, 'pg_database') as mark, pg_backend_pid() as pid from pg_database where datname = current_database()`;
@@ -84,29 +84,29 @@ async function check(sql: Sql, files: File[]): Promise<{ had: number; todo: File
   if (todo[0] && todo[0] !== files[had.size]) throw new No("gap", todo[0].name);
   return { had: had.size, todo, pid: o!.pid };
 }
-/** 一個檔一個交易，紀錄一起提交。丟錯之後不能再用這條連線。 */
+/** 換過連線時資料庫丟的代碼。 */
+const MOVED = "IV001";
+/**
+ * 一個檔一個交易，紀錄一起提交。丟錯之後不能再用這條連線。
+ * 斷線後套件會自己換一條新的，鎖和交易都不在了，新連線上的 commit 也會「成功」。所以內容與提交各自一次送完，開頭由資料庫確認還是拿著鎖的那條連線；不是就丟錯，同一次後面的都不會執行。
+ * 不用 sql.begin：斷線後它還會送 rollback，套件會讓整個程式丟錯。這裡失敗就關掉連線，資料庫自己取消。
+ */
 async function apply(sql: Sql, f: File, first: boolean, pid: number): Promise<void> {
-  let ended = false;
+  const same = `do $iv_same$ begin
+  if pg_backend_pid() <> ${pid} or not exists (select 1 from pg_locks where locktype = 'advisory' and pid = pg_backend_pid() and granted) then raise exception 'moved' using errcode = '${MOVED}'; end if;
+end $iv_same$;\n`;
+  const table = `create table public.migrations (name text primary key, hash text not null, applied_at timestamptz not null default now());\nrevoke all on public.migrations from public;\n`;
+  let ending = false;
   try {
-    // 不用 sql.begin：連線斷掉後它還會送 rollback，套件會整個程式丟錯。這裡失敗就關掉連線，資料庫自己取消；只有一條連線，所以都在同一個交易
-    await sql`begin`;
-    // 斷線後套件會自己重連，鎖就不在了：不是同一條連線就不做
-    if ((await sql`select pg_backend_pid() as pid`)[0]!.pid !== pid) throw new No("connect");
-    if (first) {
-      await sql`create table public.migrations (name text primary key, hash text not null, applied_at timestamptz not null default now())`;
-      await sql`revoke all on public.migrations from public`;
-    }
-    await sql.unsafe(f.text);
-    await sql`reset role`;
-    await sql`insert into public.migrations (name, hash) values (${f.name}, ${f.hash})`;
-    ended = true;
-    await sql`commit`;
+    // 檔名與雜湊只有英數、底線與點（read() 查過），可以直接放進去
+    await sql.unsafe(`begin;\n${same}${first ? table : ""}${f.text}\n;\nreset role;\ninsert into public.migrations (name, hash) values ('${f.name}', '${f.hash}');`);
+    ending = true;
+    await sql.unsafe(`${same}commit;`);
   } catch (e) {
-    if (e instanceof No) throw e;
     const state = stateOf(e);
-    // 到了提交才斷的，可能已經提交
-    if (ended && (!state || /^(08|57P)/.test(state))) throw new No("unsure", f.name);
-    throw new No("failed", `${f.name}（${state ?? "08006"}）`);
+    // 提交送出去才斷的，可能已經提交。換過連線的不會：提交沒有送到原來那一條
+    if (ending && (!state || /^(08|57P)/.test(state))) throw new No("unsure", f.name);
+    throw new No("failed", `${f.name}（${!state || state === MOVED ? "斷線" : state}）`);
   }
 }
 

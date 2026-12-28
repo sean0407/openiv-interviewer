@@ -1,6 +1,7 @@
 -- 解除 Google 綁定（CONTRACT.md「解除 Google 綁定」）。換了 Google 帳號或綁錯人時，由營運指令 member-unbind 使用。
 -- 在 0011 與 0013 之後套用。這裡換掉 0011 的 iv.ops_reasons 與 iv.ops_people（各只多一個 member.unbind）：中間的檔案若也改過，要先合在一起。
--- 先套這個檔，再上新版網站，之後才能用指令：舊版網站不看 login_key，解除了也不會登出。回復檔是 db/rollback/0017_unbind.sql，要比 0011 先回復。
+-- 裝過還原紀錄的資料庫，套用之後要用新版程式再執行一次 node scripts/restore.ts install：沒做的話 journal 會停在 old_install，解除不會記進紀錄檔。
+-- 先套這個檔，再重新 install，再上新版網站，之後才能用指令：舊版網站不看 login_key，解除了也不會登出。回復檔是 db/rollback/0017_unbind.sql，要比 0011 先回復。
 set local role iv_owner;
 -- 等不到 5 秒就整份取消，可以重跑
 set local lock_timeout = '5s';
