@@ -8,7 +8,8 @@
     "build": "next build",
     "typecheck": "tsc --noEmit",
     "seed": "node scripts/seed.ts",
-    "test:pages": "node scripts/pages.ts"
+    "test:pages": "node scripts/pages.ts",
+    "test:csp": "node tests/csp-verify.ts"
   },
   "type": "module",
   "engines": {

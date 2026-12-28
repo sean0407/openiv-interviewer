@@ -101,6 +101,35 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 - 頁面測試：`tests/pages/<名稱>*.ts` 預設匯出 `async (t: Pages) => void`，由 `npm run test:pages` 依檔名順序執行。`Pages`（在 `scripts/pages-kit.ts`）有 `browser`、`base`、`as(email)`（登入後的 Page）、`look(page, name)`（320、375、1366 寬各量版面並截圖）、`answer(用途, 回覆)`（改寫 `IV_FAKE_AI`，回覆是 `undefined` 就拿掉）、`db`（資料庫擁有者的查詢，只用來準備與核對資料）。每個檔案自己準備資料，不依賴別的檔案；開始前會關掉所有視窗、清空 `answer`。任何分頁的瀏覽器錯誤、伺服器回 5xx 都算沒通過：每個檔用 `tests/pages-strict.ts` 的 `strict()` 包起來匯出，那個檔當場失敗；刻意製造的錯誤要在 `strict` 的第二個參數逐一寫明是哪一種、為什麼。只給測試用的頁面取名 `page.dev.tsx`、`route.dev.ts`，正式版不會有。
 - 應徵者的連結是 `/c/<token>`，不用登入；頁面不能被搜尋引擎收錄，也不能把 token 送到別的網站（`Referrer-Policy: no-referrer`），也不快取；`next.config.mjs` 已經替 `/c/` 底下全部設好。
 
+## 網頁的安全規則（CSP）
+桌面 App 的視窗就是這個網站，頁面被塞進程式就叫得動收音、登出等指令。所以只有帶著「這一次請求的隨機碼（nonce）」的程式可以跑。依據是 Next 16.5 隨附的文件 `node_modules/next/dist/docs/app/`（`guides/content-security-policy.md`、`api-reference/file-conventions/proxy.md`）。
+
+**誰產生**：根目錄 `proxy.ts`（Next 16 起 `middleware` 改名 `proxy`，只能有一個，跑在 Node）。每個請求做一份規則，同時放進**交給頁面的請求標頭**與**回應標頭**：Next 從請求的 `Content-Security-Policy` 讀出 nonce，自己加在它產生的程式標籤上。瀏覽器自己帶來的同名標頭一定要蓋掉，不然別人可以指定 nonce。
+
+| 項目 | 正式版 | 只有開發時多 |
+|---|---|---|
+| `script-src` | `'self' 'nonce-…' 'strict-dynamic'` | `'unsafe-eval'`（React 要用） |
+| `style-src` | `'self'` | `'unsafe-inline'`（Next 的工具列與錯誤視窗會插行內樣式，沒有地方給 nonce） |
+| `connect-src` | `'self' ipc: http://ipc.localhost`（桌面 App 叫外殼用） | |
+| `form-action` | `'self'`；只有 `/pay` 多一個綠界網址，照 `ECPAY_MODE`；沒設定或打錯就不放 | |
+| 其他 | `default-src 'self'`、`img-src 'self' data:`、`object-src 'none'`、`base-uri 'none'`、`frame-ancestors 'none'` | |
+
+- 項目剛好這九個，不多不少；一個回應只有一份。
+- nonce：`crypto` 產生，至少 128 位元，每個請求都不同；不寫紀錄、不放進別的標頭（不用 `x-nonce`）、`proxy.ts` 不 `console`。
+- 涵蓋：除了 `/_next/` 底下的檔案，全部都要經過，包括 404、錯誤頁、`/c/`、API、轉址、送出、預先載入。文件建議略過預先載入，這裡不照做：沒經過的回應沒有規則，瀏覽器帶來的 nonce 也會被 Next 拿去用。
+- `next.config.mjs` 的 CSP 只剩程式與樣式檔用得到，寫 `default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`；`proxy.ts` 的會蓋掉它，不會變兩份（實測）。其他標頭與 `/c/` 的標頭留在原處。
+- `'strict-dynamic'` 讓「自己網站的檔案」也要有 nonce，塞一個 `<script src="/某個下載網址">` 沒用。代價：已經在跑的程式用 `createElement("script")` 建的會被相信，所以不要拿資料去建 script。
+
+**寫頁面時**：不能有行內樣式與行內程式（`style=`、`<style>`、`<script>`、`dangerouslySetInnerHTML`、`next/script`）；樣式放 `.css`。`components/form.tsx` 的 `<style>` 要搬到 `app/globals.css`。
+
+**動態頁與速度**：帶 nonce 的頁面不能先存好或快取，每次都要當場產生。`app/layout.tsx` 會讀 cookie，所以改之前全部頁面就已經是動態，**沒有任何頁面因此變慢成動態**，多的只有每個請求產生一次亂數。之後不能用 `force-static`、`revalidate`、`generateStaticParams`、`use cache`、PPR，也不能讓 CDN 快取頁面。建置時唯一先存好的是 Next 自己產的 `_global-error.html`，實際出錯時不會送出它（實測），最外層的錯誤頁照常按得動。
+
+**檢查**（寫功能的人不能改）
+- `tests/csp.test.ts`：標頭、漏掉的網址、原始碼。
+- `tests/pages-strict.ts`：每個頁面檢查打開的每一頁都自動看規則、nonce 重複與瀏覽器的違規訊息，不用另外寫。
+- `tests/pages/csp.ts`：從 `app/` 自動找出每一頁，塞程式進資料與網頁，看擋不擋得住。新頁面自動涵蓋；網址有 `[參數]` 的要在 `VALUES` 加一行，沒加就失敗。
+- `node tests/csp-verify.ts`：建置正式版再試一次。改到 `proxy.ts`、`next.config.mjs`、`app/layout.tsx`、錯誤頁或升級 Next 時要跑，上線前也要跑。
+
 ## 桌面 App 用的 HTTP
 桌面 App 用系統瀏覽器登入後，拿到只屬於這台裝置的憑證，權限等同本人。
 
@@ -282,7 +311,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 
 **登出之後**
 - 那一張永遠失效，沒有復原；App 裡的網頁登入同時失效。別台不受影響。再按一次也算成功，時間不變。稽核記是誰、哪一台，不記每次使用。
-- 登出、停用、停權之後，`/api/desk/interviews…` 一律回 401 `{"error": {"code": "signed_out", "message", "revoked": true}}`；剛核對完憑證、還沒做事就被登出的也一樣。過期或不認得的憑證沒有 `revoked`；`/api/desk/session` 也不用帶。
+- 登出、停用、停權之後，`/api/desk/interviews…` 一律回 401 `{"error": {"code": "signed_out", "message", "revoked": true}}`；剛核對完憑證、還沒做事就被停用或停權的也一樣。只登出這一台、人還有權限時，正在路上的那一次送字會存好回 200，下一次才回 401，字不會掉。過期或不認得的憑證沒有 `revoked`；`/api/desk/session` 也不用帶。
 - **過期和被登出不同**：收音中過期照樣收音；看到 `revoked: true`（一定要是布林的 true）就馬上停止收音，最多晚 5 秒（下一次查詢）。App 的 `problem` 是 `revoked`，`sending` 是 `signed_out`，拿舊憑證的不再問、不再送。查詢、開始、送字、更正、結束、別場的固定查詢，哪一個先知道都一樣。登入後，舊憑證晚到的回覆不算。
 - 沒存的字（包括停下來的最後一句）照既有規則：加密留在那台電腦，同一個人重新登入就自動送；換了人就是「另一個帳號」的；滿 7 天刪掉。重新登入後 `problem` 清掉，不自己再收音。網站沒辦法遠端刪掉那台電腦上的檔案，畫面不能寫成有。
 - 正在收的那一場，另一台電腦馬上可以按「開始收音」，不用等 2 分鐘。
@@ -323,7 +352,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 
 ### 上線前清單
 正式給人用之前要做完，做完一項刪一項：
-- [ ] 網站的 CSP 把 `script-src 'unsafe-inline'` 改成 nonce。App 的視窗就是這個網站，頁面被塞進程式就叫得動上面那張表的指令。
+- [ ] 網站的 CSP 改用 nonce（見「網頁的安全規則」），`node tests/csp-verify.ts` 全過。App 的視窗就是這個網站，頁面被塞進程式就叫得動上面那張表的指令。
 
 ## 公司註冊（`db/0005_signup.sql`）
 不用先登入：填公司名稱、統編、公司 Email、姓名 → 寄 6 位數驗證碼 → 輸入正確才開通 → 用同一個 Email 以 Google 登入。網站身分只能走下面的函式，用 `{ me: null, tenant: null }` 呼叫，**一個函式一個交易**：
@@ -523,13 +552,28 @@ AI 不替人決定：不排名、不算總分或平均、不預選、不寫「�
 | `iv.pay_invoice_by_hand(trade_no, 狀態, 號碼, 開立時間, 理由, now)` | 營運 | 已經在後台自己開好（`issued`）、作廢（`void`）或折讓（`allowance`，兩個都要訂單已退款），排程不再做 | `pay_mismatch`、`not_found`、`invoice_busy`、`invoice_state`、`bad_reason` |
 
 - **退款**：綠界的付款時間起未滿 168 小時，而且那一筆買的場次完全沒用過，才能退，一律全額。用掉的（含進行中還沒扣的）先算贈送的，再照付款先後算買的。
-- **退款怎麼送**（文件 /2885/）：明細是「已授權」送 `N`；「要關帳」送 `E` 再 `N`；「已關帳」送 `R`；「操作取消」送 `N`；其他狀態不送。20:15 到 20:30 不送；`E` 要在授權隔天 06:00 之後（都是台灣時間）。沒到時間就停在 `refunding`，由排程接手。退刷後明細多一筆負的或正的金額都當作已經退了；認不出來就不再送。明細的授權單號前面可能補零，要當作同一筆。
-- **授權單號**（`gwsr`，退款要用）：下單帶 `NeedExtraPaidInfo=Y`。查詢訂單會不會回，文件說法不一（/2890/ 沒列、/5675/ 說會），有回就存。沒有的話，退款時用訂單編號查 `/1.0.0/CreditDetail/QueryTrade`（文件 /9088/，網域 `ecpayment`，用付款那一組金鑰加密），取 `TradeID`。還是要不到：照樣收下退款、停在 `refunding`，沒送過任何動作，排程每 10 分鐘再要一次，滿 1 小時列進 `auth`。
-- **授權單號是別筆的**：不管是綠界給的還是人補的，明細的授權時間（`authtime`）和這張訂單的付款時間差超過 1 天，就不看它的狀態、不送任何動作、不當成退完，停在 `refunding` 並馬上列進 `auth` 通知人。`authtime` 兩種格式都要認：24 小時制，和文件 /2894/ 範例的「2016/5/12 下午 07:09:17」（月、日不補零；下午 12 點是中午、上午 12 點是凌晨）。小時一位或兩位數都收，例如「下午 7:09:17」。沒有或看不懂就不猜：不送任何動作，停在 `refunding`，記錄寫 `auth_time_unreadable`，滿 24 小時列進 `refund`。
-- **人工補的授權單號**：明細若顯示已取消或已退，可能是同一天、同金額的別筆，不可當成退完：不送任何動作，停在 `refunding`，馬上列進 `auth`，記錄寫 `auth_by_hand`，由人到後台確認後用 `iv.pay_close_refund` 結案，或更正單號。我們自己送出退款、但沒收到回覆的也一樣停下來，因為分不出是不是這一筆。當下收到綠界回覆退款成功的，照常算退完。綠界自己給的單號（通知、查詢、用訂單編號查到的）照舊：顯示已退就是退完。
-- **下單前檢核**：先 `iv.pay_check`、提交，再問綠界。統編用 `GetCompanyNameByTaxID`（文件 /32089/，登記的也問），`RtnCode` 是 `1200125`（檢查碼錯）才擋，代碼 `tax_id_unknown`；`7`（查無資料）、`9000001`（財政部維護）照收，`2027000`（不是 8 碼）不會發生，前面已經驗過。手機條碼用 `CheckBarcode`（文件 /7886/），`RtnCode` 是 1 而且 `IsExist` 是 `N` 才擋，代碼 `barcode_unknown`。連不上、看不懂、暫停中，照格式收下。被擋的不成立訂單，填的內容留著。
-- **檢核的上限**：每家公司任意 1 小時最多 10 次（一次下單算一次，統編與條碼合計；內容不對、暫停中的不算），超過是 `check_limit`，說明稍後再試。收到 403 只停檢核 30 分鐘，退款與發票照送。
-- **手機條碼發票開不成**：第 3 次以後還是被明確拒絕，就再驗證一次條碼：確定存在代表是別的原因（例如字軌用完），不換、等人處理；不存在或問不到，改存綠界載具重開，頁面在那張訂單寫明已改存、寄到購買人的 Email（`orders()` 的 `moved`）。只是連不上不算被拒。
+- **綠界的回應以實測為準**：文件和測試環境不同的地方，照 2026-12-28 的實測（`docs/ecpay-stage.md`）。還沒實測的（已關帳的退刷、下午的授權時間、刷卡失敗）照文件，看不懂就停手。
+- **退款前看明細**：一律用訂單編號查 `/1.0.0/CreditDetail/QueryTrade`（文件 /9088/，網域 `ecpayment`，用付款那一組金鑰加密）。文件把它放在站內付 2.0 底下，但全方位金流的 /2894/ 也請特店用它查，實測一般信用卡付款查得到。不再用 /2894/，也不需要商家檢查碼。`RtnMsg` 不是空字串就是查不到：還沒付成或沒有這張是 `10000185`（文件寫 `error_nopay`），不可當成已退。沒有關帳紀錄時 `CloseData` 是空物件 `{}`，當成空清單；其他形狀一律停手。
+- **退款怎麼送**（文件 /2885/）：只認下面這些組合，字樣要完全一樣，每一筆都是全額，其他一律停手、記錄寫 `detail_missing`、`detail_unreadable` 或 `detail_unknown_state`。20:15 到 20:30 不送；`E` 要在授權隔天 06:00 之後（都是台灣時間；實測手動關帳的當天就能送，不能推翻文件，照舊等）。沒到時間就停在 `refunding`，由排程接手。
+
+  | 交易狀態 | 關帳紀錄 | 做什麼 |
+  |---|---|---|
+  | `Authorized` | 沒有 | 送 `N` |
+  | `To be captured` | 一筆正的 `To be captured` | 送 `E`，再看一次、送 `N` |
+  | `Operation canceled` | 一筆正的 `Operation canceled` | 送 `N` |
+  | `Captured` | 一筆正的 `Captured` | 送 `R` |
+  | `Cancelled`（實測）、`Canceled`（文件） | 沒有 | 已經退了 |
+  | `Captured` 或 `To be captured` | 一筆正的 `Captured`，再一筆負的 `To be captured` | 已經退了（結帳後的樣子還沒實測） |
+  | `Captured` | 一筆正的、一筆負的，都是 `Captured` | 已經退了（還沒實測） |
+
+  還沒關帳就被人在後台退刷，明細是一正一負兩筆 `To be captured`。我們不會這樣送，結帳後會變怎樣也還不知道，所以停手等人結案。
+- **授權單號**（`gwsr`）：下單帶 `NeedExtraPaidInfo=Y`，通知與查詢訂單都會回（實測），有回就存。沒有的話，退款看明細時補上 `TradeID`；先核對過金額與授權時間才補。查不到明細：照樣收下退款、停在 `refunding`，沒送過任何動作，排程每 10 分鐘再查一次；沒有單號的滿 1 小時列進 `auth`，有的滿 24 小時列進 `refund`。
+- **明細和訂單對不上**：授權單號（`TradeID`，和存的比，前面的零去掉）、金額（交易與每一筆關帳紀錄）、授權時間（`AuthTime`，和付款時間差超過 1 天）只要一項不對，就不看狀態、不送任何動作、不當成退完，停在 `refunding` 並馬上列進 `auth` 通知人。記錄分別寫 `auth_no_differs`、`amount_differs`、`auth_time_differs`。`AuthTime` 文件與實測（早上）都是 24 小時制；下午的還沒實測，所以舊明細（/2894/）範例的「2016/5/12 下午 07:09:17」也認（月、日不補零；下午 12 點是中午、上午 12 點是凌晨），小時一位或兩位數都收。沒有或看不懂就不猜：不送任何動作，停在 `refunding`，記錄寫 `auth_time_unreadable`，滿 24 小時列進 `refund`。
+- **人工補的授權單號**：改用訂單編號查明細後，查得到就會自己補，不必等人；查不到時人工補了也還是要等明細，錢已在後台退了就直接結案。這一套先留著：補錯（和明細的 `TradeID` 不同）照上一條停下，更正後排程接著退；補對了但明細顯示已經退了，照舊不自動當成退完，馬上列進 `auth`，記錄寫 `auth_by_hand`，由人到後台確認後用 `iv.pay_close_refund` 結案。我們自己送出、但沒收到回覆的也一樣。當下收到綠界回覆成功的，照常算退完。綠界自己給的單號：明細顯示已退就是退完。
+- **下單前檢核**：先 `iv.pay_check`、提交，再問綠界。統編用 `GetCompanyNameByTaxID`（文件 /32089/，登記的也問），`RtnCode` 是 `1200125`（檢查碼錯）才擋，代碼 `tax_id_unknown`；`7`（查無資料）、`9000001`（財政部維護）照收，`2027000`（不是 8 碼）不會發生，前面已經驗過。統編連不上、看不懂、暫停中，照格式收下。手機條碼用 `CheckBarcode`（文件 /7886/），一定要檢核過才放行：不存在的條碼，綠界照樣開得成發票（2026-12-28 實測），之後就擋不住了。`RtnCode` 是 1 而且 `IsExist` 是 `Y` 才收；是 `N` 擋，代碼 `barcode_unknown`；連不上、看不懂、暫停中也不收，代碼 `barcode_unchecked`，請他稍後再試或改選綠界載具。被擋的不成立訂單，填的內容留著。
+- **檢核的上限**：每家公司任意 1 小時最多 10 次（一次下單算一次，統編與條碼合計；內容不對、暫停中的不算），超過是 `check_limit`，說明稍後再試。選綠界載具時，超過次數就不問綠界、照格式收下統編（和連不上時一樣），下單本身的限制照舊；手機條碼超過次數照擋。收到 403 只停檢核 30 分鐘，退款與發票照送。
+- **手機條碼發票開不成**：不存在的條碼不會被拒（實測只有格式錯會，`5000032`），這是萬一遇到時的退路。第 3 次以後還是被明確拒絕，就再驗證一次條碼：確定存在代表是別的原因（例如字軌用完），不換、等人處理；不存在或問不到，改存綠界載具重開，頁面在那張訂單寫明已改存、寄到購買人的 Email（`orders()` 的 `moved`）。只是連不上不算被拒。
+- **折讓**：每次先查發票，送出後 `RtnCode` 是 1 才算做成。沒收到回覆再送時，綠界回 `2000035`（可折讓的金額已經是 0），而且先查到的剩餘可折讓金額明確是 0，才當成已經折讓；沒折讓過的剩餘是全額。其他代碼、查不到剩餘多少，都不算，下次再試。
 - **手機條碼用完就清**：發票開好而且付款滿 7 天，或退款與作廢／折讓都處理完，下一次排程就清掉；還沒處理完的留到處理完。沒付成的（`failed`、`expired`）下單滿 30 天清掉。統編與抬頭是公司作帳資料，保留；訂單沒有 Email 副本。
 - **發票抬頭**：公司有登記統編時就是公司名稱，不看填的。沒有登記統編時，統編與抬頭都要填。登記的公司名稱超過 60 字（綠界的上限）或有控制字元時，抬頭改成必填，由買的人自己決定怎麼縮短，程式不截斷；畫面要在這時顯示抬頭欄位。抬頭存進訂單後不能改，之後公司改名也不影響。
 - **排程**：`/pay/sweep` 照順序做退款 → 發票 → 待付款 → 失敗與逾時，各有自己的份：約 12、12、10、4 個綠界要求，最多 20、20、15、5 秒（做到一半的那筆做完）。所以待付款再多、或查待付款一直被 403，退款與發票都輪得到；綠界每次都拖到快 10 秒，整次也不超過 170 秒（`maxDuration` 是 180）。剩下的下次再做，也算跑完；個別訂單問不到綠界、金額對不起來、遇到 403 或暫停中也算。中間沒有資料庫錯誤才呼叫 `iv.pay_swept`。最後用 `iv.pay_stuck` 回報筆數與訂單編號。
@@ -555,7 +599,7 @@ AI 不替人決定：不排名、不算總分或平均、不預選、不寫「�
   - `PAY_SALES`：沒寫或 `on` 照賣；`off` 只停止下單（代碼 `sales_off`，頁面寫「暫停購買」，沒有「前往付款」），看紀錄、退款、通知、發票、排程照常。寫成別的先當作 `off`，也算寫錯，排程照做但 `done` 是 false。
   - 沒有任何 `ECPAY_`：還沒開放購買。還有待付款、退款中、發票沒處理完的，排程回 `done: false`；要停賣請用 `PAY_SALES=off`，不要拿掉金鑰。
   - 缺一部分、寫錯或混用：只關掉付款，網站照常啟動。啟動時與每次排程記一行 `[pay]` 與變數名稱（不含值），排程回 `done: false`。`paySetup(env)` 不丟錯，回 `{config, sales, wrong}`；`site()` 與 `checkPay()` 都用它。
-- `next.config.mjs` 只替 `/pay` 這一頁放行一個綠界網址（依 `ECPAY_MODE`，建置時決定）。進 `/pay` 的連結要用一般的 `<a href="/pay">`，用 `<Link>` 會沿用上一頁的規則，表單送不出去。
+- `proxy.ts` 只替 `/pay` 這一頁放行一個綠界網址（依 `ECPAY_MODE`，啟動時決定，換模式不用重新建置；見「網頁的安全規則」）。進 `/pay` 的連結要用一般的 `<a href="/pay">`，用 `<Link>` 會沿用上一頁的規則，表單送不出去。
 - 主選單的「購買場次」（`/pay`）只有公司管理員看得到，排在「成員」後面。
 
 **上線要做**
@@ -564,10 +608,10 @@ AI 不替人決定：不排名、不算總分或平均、不預選、不寫「�
 3. 設 `CRON_SECRET` 與排程（見「上線要做：排程」）：每 10 分鐘用 `Authorization: Bearer <CRON_SECRET>` 呼叫 `GET /pay/sweep`，間隔不能超過 30 分鐘。沒有排程就不能下單（`pay_stopped`）；上線後先跑一次，確認能下單。
 4. 有人看 `/pay/sweep`：不能只看狀態碼，回覆的 `stuck` 有東西、或記錄出現 `[pay]` 錯誤就要處理。綠界整個連不上時排程仍算跑完、照收新訂單，只有記錄看得出來。排程停了也要有人知道。
 5. 在綠界測試環境用含括號、`.`、`,` 的公司名稱開一張發票，確認收得下；被拒就先改抬頭規則再上線。
-6. 在綠界測試環境核對文件沒寫清楚的：查詢訂單有沒有回授權單號；用訂單編號查明細（/9088/）對一般信用卡付款有沒有用，`TradeID` 是不是同一個授權單號；明細的 `authtime` 是 24 小時制還是上午、下午（/2894/ 的說明和範例不同），和付款時間差多少；退刷在明細裡是負的還是正的金額；授權當天能不能送 `N`；`10200047` 是不是還沒到過付款頁；統編檢核的 `1200125`、`7`、`9000001`；手機條碼不存在時，開立是被拒還是照開但歸戶失敗；查無發票、自訂編號重複、超過可折讓金額各回什麼；查詢與退款的回覆有沒有編碼。
+6. 在綠界測試環境核對還沒驗到的（已驗的見 `docs/ecpay-stage.md`）：已關帳的退刷，明細的交易狀態與多出來那一筆長什麼樣子、再送一次會怎樣；還沒關帳就退刷的，結帳後變怎樣；下午付款的 `AuthTime` 是不是 24 小時制；刷卡失敗與取消 3D 驗證的查詢代碼；自動關帳的訂單當天能不能送 `E`；伺服器通知。
 7. 用正式金鑰小額實付、實退一次，看到發票開立與作廢，再公開。
 8. 預覽網站與本機不可以接正式資料庫：`DATABASE_URL`、`PAY_DATABASE_URL` 的正式值只放在正式環境。測試收款接到正式資料庫，會用假的錢加真的場次。
 
 ## 範圍
-`db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`scripts/`、`components/`、`next.config.mjs`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
+`db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`scripts/`、`components/`、`next.config.mjs`、`proxy.ts`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
 `ivw:jobs`→`app/jobs/`、`core/standards.ts`；`ivw:candidates`→`app/candidates/`、`app/c/`、`core/candidates.ts`；`ivw:live`→`app/api/desk/`、`app/interviews/`、`core/live.ts`；`ivw:desktop`→`desktop/`；`ivw:score`→`app/scores/`、`core/scores.ts`；`ivw:decide`→`app/compare/`、`core/decisions.ts`；`ivw:quota`→`core/quota.ts`；`ivw:pay`→`app/pay/`、`core/pay.ts`；`ivw:signup`→`app/signup/`、`core/signup.ts`；`ivw:closing`→`app/closing/`、`core/closing.ts`，以及首頁、應徵者名單與應徵者頁連到它的連結；`ivw:ops`→`app/ops/`、`core/ops.ts`。各自的測試是 `tests/<名稱>*.test.ts` 與 `tests/pages/<名稱>*.ts`，伺服器動作放在各自資料夾的 `actions.ts`。

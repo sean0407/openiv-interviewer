@@ -424,14 +424,15 @@ export async function walk(t: Pages, browser: Browser, engine: "chrome" | "webki
   return done;
 }
 
-export async function safari(): Promise<Browser | null> {
+/** what：沒有 WebKit 時，要說什麼沒有在上面測過。 */
+export async function safari(what = "註冊頁"): Promise<Browser | null> {
   const from = process.env.IV_WEBKIT_FROM;
   try {
     return await webkit.launch();
   } catch (e) {
     if (from) return await (createRequire(`${resolve(from)}/`)("playwright") as typeof import("playwright")).webkit.launch();
     if (process.env.IV_NEED_WEBKIT === "1") throw e;
-    console.log(`略過 WebKit（iPhone 的瀏覽器），註冊頁沒有在上面測過：${(e as Error).message.split("\n")[0]}`);
+    console.log(`略過 WebKit（iPhone 的瀏覽器），${what}沒有在上面測過：${(e as Error).message.split("\n")[0]}`);
     return null;
   }
 }

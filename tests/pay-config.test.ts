@@ -17,7 +17,7 @@ async function stops(env: Env, about: RegExp) {
   const { payConfig } = await payModule();
   assert.throws(() => payConfig(env), (e: Error) => { assert.match(e.message, about); clean("錯誤訊息", `${e.message}${e.stack}`); return true; }, String(about));
 }
-const KEYS = ["PUBLIC_BASE_URL", "ECPAY_MERCHANT_ID", "ECPAY_HASH_KEY", "ECPAY_HASH_IV", "ECPAY_CREDIT_CHECK", "ECPAY_INVOICE_MERCHANT_ID", "ECPAY_INVOICE_HASH_KEY", "ECPAY_INVOICE_HASH_IV"];
+const KEYS = ["PUBLIC_BASE_URL", "ECPAY_MERCHANT_ID", "ECPAY_HASH_KEY", "ECPAY_HASH_IV", "ECPAY_INVOICE_MERCHANT_ID", "ECPAY_INVOICE_HASH_KEY", "ECPAY_INVOICE_HASH_IV"];
 
 test("完全沒有設定：還沒開放購買，不是錯誤", async () => {
   const { payConfig } = await payModule();
@@ -34,6 +34,10 @@ test("測試：收款單位可以還沒有，其他缺了就拒絕", async () =>
   const { payConfig } = await payModule(), c = payConfig(ENV)!;
   assert.deepEqual([c.mode, c.seller, c.base], ["test", null, "https://pay.example.com"]);
   for (const k of KEYS) await stops({ ...ENV, [k]: undefined }, new RegExp(k));
+});
+test("不需要商家檢查碼：沒有也能用；舊的還留著、寫成什麼都不算錯", async () => {
+  const { payConfig } = await payModule();
+  for (const env of [ENV, LIVE]) for (const v of [undefined, "", "abc", "11223344"]) assert.deepEqual(payConfig({ ...env, ECPAY_CREDIT_CHECK: v }), payConfig(env));
 });
 test("模式沒寫、寫錯、只設了一部分：拒絕，不猜", async () => {
   for (const mode of [undefined, "", "production", "TEST", "live ", "stage"]) await stops({ ...ENV, ECPAY_MODE: mode }, /ECPAY_MODE/);
@@ -113,20 +117,4 @@ for (const live of [false, true])
     assert.ok(["/Cashier/QueryTradeInfo/V5", "/CreditDetail/DoAction", "/B2CInvoice/Issue", "/B2CInvoice/Invalid", "/B2CInvoice/CheckBarcode", "/B2CInvoice/GetCompanyNameByTaxID", "/1.0.0/CreditDetail/QueryTrade"].every((p) => seen.has(p)), [...seen].join());
   }, { live });
 
-test("網頁的安全規則：/pay 可以把表單送到綠界，而且只有綠界", async () => {
-  const load = async (mode: string) => {
-    const was = process.env.ECPAY_MODE;
-    process.env.ECPAY_MODE = mode;
-    try { return (await import(`../next.config.mjs?pay-${mode}`)).default as { headers: () => Promise<{ source: string; headers: { key: string; value: string }[] }[]> }; } finally { if (was === undefined) delete process.env.ECPAY_MODE; else process.env.ECPAY_MODE = was; }
-  };
-  const { getPathMatch } = await import("next/dist/shared/lib/router/utils/path-match.js");
-  for (const [mode, host] of [["test", "https://payment-stage.ecpay.com.tw"], ["live", "https://payment.ecpay.com.tw"]] as const) {
-    const rules = await (await load(mode)).headers();
-    const csp = rules.filter((r) => getPathMatch(r.source)("/pay")).flatMap((r) => r.headers).filter((h) => h.key === "Content-Security-Policy").at(-1)!.value;
-    for (const path of ["/", "/members", "/pay/notify"]) {
-      const other = rules.filter((r) => getPathMatch(r.source)(path)).flatMap((r) => r.headers).filter((h) => h.key === "Content-Security-Policy").at(-1)!.value;
-      assert.match(other, /form-action 'self'(;|$)/, `${path} 不用放行`);
-    }
-    assert.deepEqual(/form-action ([^;]*)/.exec(csp)![1]!.trim().split(/\s+/).sort(), ["'self'", host].sort(), mode);
-  }
-});
+// /pay 可以把表單送到綠界、而且只有綠界：在 csp.test.ts

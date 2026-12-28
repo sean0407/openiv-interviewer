@@ -1,7 +1,9 @@
+// 打開的每一頁也順便看安全規則（CSP）：標頭照約定、nonce 不重複、沒有東西被瀏覽器擋下來。新的頁面檢查不用另外寫。
 // tests/pages/ 每個檔都用 strict() 包起來匯出：過程中有伺服器錯誤或瀏覽器錯誤，這個檔就失敗，不管用什麼跑、有沒有人看最後的 problems。
 import assert from "node:assert/strict";
 import type { BrowserContext } from "playwright";
 import type { Pages } from "../scripts/pages-kit.ts";
+import { ECPAY, nonceOf, wrong } from "./csp-kit.ts";
 
 /** 刻意製造的錯誤：哪一種（看到的那一行要符合）、為什麼。沒有真的發生也算失敗，免得留著沒用的例外。 */
 export type Meant = { what: RegExp; why: string };
@@ -9,13 +11,21 @@ type Run = (t: Pages) => Promise<void>;
 
 /** 看到的寫成「500 POST /closing」「瀏覽器 /closing: …」。t.browser 以外自己開的瀏覽器不在這裡，由那個檔自己看。 */
 export const strict = (run: Run, meant: Meant[] = []): Run => async (t) => {
-  const seen: string[] = [];
+  const seen: string[] = [], nonces = new Map<string, string>();
   const path = (url: string) => { try { return new URL(url).pathname; } catch { return url; } };
   const listen = (ctx: BrowserContext) => {
-    ctx.on("response", (r) => { if (r.status() >= 500) seen.push(`${r.status()} ${r.request().method()} ${path(r.url())}`); });
+    ctx.on("response", (r) => {
+      if (r.status() >= 500) seen.push(`${r.status()} ${r.request().method()} ${path(r.url())}`);
+      if (r.request().resourceType() !== "document" || new URL(r.url()).origin !== new URL(t.base).origin) return;
+      const at = path(r.url()), csp = r.headers()["content-security-policy"], nonce = nonceOf(csp);
+      for (const w of wrong(csp, { dev: true, pay: at === "/pay" ? Object.values(ECPAY) : [] })) seen.push(`安全規則 ${at}: ${w}`);
+      if (nonce && nonces.has(nonce)) seen.push(`安全規則 ${at}: nonce 和 ${nonces.get(nonce)} 那次一樣`);
+      if (nonce) nonces.set(nonce, at);
+    });
     ctx.on("weberror", (e) => seen.push(`瀏覽器 ${path(e.page()?.url() ?? "?")}: ${String((e.error() as Error)?.message ?? e.error()).slice(0, 300)}`));
     // 404 是測試故意打開的（和 scripts/pages-kit.ts 一樣）
-    ctx.on("console", (m) => { if (m.type() === "error" && !/404/.test(m.text())) seen.push(`瀏覽器 ${path(m.page()?.url() ?? "?")}: ${m.text().slice(0, 300)}`); });
+    // 被 CSP 擋下來的訊息會印出 nonce，裡面可能剛好有 404，所以先看
+    ctx.on("console", (m) => { if (/Content Security Policy/i.test(m.text()) || (m.type() === "error" && !/404/.test(m.text()))) seen.push(`瀏覽器 ${path(m.page()?.url() ?? "?")}: ${m.text().slice(0, 300)}`); });
   };
   t.browser.contexts().forEach(listen);
   t.browser.on("context", listen);

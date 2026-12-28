@@ -128,21 +128,27 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
     return () => window.removeEventListener("keydown", press);
   }, [busy, send]);
 
+  // App 剛問過還能記錄：這一頁還沒重新拿到狀態之前，不能再說已經結案或沒有同意。拿到了就照公司的，之後結案、撤回、結束都要看得到。
+  // i 每次重新拿都是新的物件，所以記下 App 說的時候手上是哪一份
+  const still = own && live.problem === "still_open", [before, setBefore] = useState<typeof i | null>(null);
+  if (still !== (before !== null)) setBefore(still ? i : null);
+  const again = still && (before === null || before === i);
   // 結案時 App 只知道不能再記錄了，會說成沒有同意；這一頁重新拿過狀態，就知道是結案
-  const problem = own ? (live.problem === "no_consent" && !i.active ? "candidate_closed" : live.problem) : null;
-  // App 剛問過還能記錄：這一頁還沒重新拿到狀態之前，也不能再說已經結案或沒有同意
-  const again = problem === "still_open", active = i.active || again, agreed = again || (i.transcript && problem !== "no_consent");
+  const now = over ? "interview_ended" : !i.active ? "candidate_closed" : !i.transcript ? "no_consent" : "still_open";
+  const problem = !own ? null : still && !again ? now : live.problem === "no_consent" && !i.active ? "candidate_closed" : live.problem;
+  const active = i.active || again, agreed = again || (i.transcript && problem !== "no_consent");
   const canStart = i.mine && active && !over && i.mode !== "manual" && !running;
   const denied = canStart && agreed && check?.access === "denied";
   // 被登出是整台電腦的事，看別場的時候也不能說成過期
-  const signedOut = live?.sending === "signed_out", code = problem ?? (denied ? "no_permission" : signedOut ? (live.problem === "revoked" ? "revoked" : "signed_out") : null);
+  const revoked = live?.revoked ?? live?.problem === "revoked", signedOut = revoked || live?.sending === "signed_out", expired = revoked ? "revoked" : "signed_out";
+  const code = problem === "signed_out" ? expired : problem ?? (denied ? "no_permission" : signedOut ? expired : null);
   const said = code ? say(code, live?.dropped) : null;
   const settings = code === "no_permission", signIn = signedOut || code === "signed_out";
   const byHand = canStart && status === "planned" && (!agreed || denied || (problem !== null && STUCK.includes(problem)));
   // App 裡有這一場就由它結束；沒有的話（例如別台電腦開始的）直接跟公司說
   const end = i.mine && !over && (own || status === "live") && <End id={id} live={own && i.mode !== "manual" ? () => send("live_end") : undefined} />;
   const waiting = live && (own || !running) && live.waiting > 0 && (
-    own && !active ? `已經結案，還沒存的 ${live.waiting} 句不會再存，連上網路後就會從這台電腦刪掉。`
+    own && !active ? `已經結案，還沒存的 ${live.waiting} 句不會再存，${signedOut ? "重新登入、確認過之後" : "連上網路後"}就會從這台電腦刪掉。`
       : live.sending === "offline" ? `連不上公司網站，${live.waiting} 句還沒存。連上後會自動補送，先不要關掉 App。`
       : signedOut ? `${live.waiting} 句還沒存。` : busy ? `${live.waiting} 句等著存` : `${live.waiting} 句正在存，先不要關掉 App。`);
 
@@ -195,7 +201,7 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
     if (!i.mine) return <p>你沒有被指派這一場，只能看。要收音或改說話者，負責人要先在應徵者頁指派給你。</p>;
     if (over) return <p>這場面試已經結束。{waiting}</p>;
     if (i.mode === "manual" && status === "live") return <><p>這一場用手動記錄，不收音、不扣場數。</p><div className={css.buttons}>{end}</div></>;
-    if (!active) return <><p>這位應徵者已經結案或停用，不能再開始面試。</p><div className={css.buttons}>{end}</div></>;
+    if (!active) return <><p>這位應徵者已經結案或停用，不能再開始面試。</p>{waiting && <p>{waiting}</p>}<div className={css.buttons}>{end}</div></>;
     if (inApp === null) return null;
     if (!inApp) return <>
       <p>{status === "live" ? "這一場正在用 OpenSaid App 收音。要停止或繼續，請到那台電腦的 App 操作；還沒存的句子要在那裡送完，才不會漏掉。"

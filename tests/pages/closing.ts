@@ -33,7 +33,8 @@ import { closingKit, csv } from "../closing-kit.ts";
 import { openJob } from "./candidates.ts";
 import { strict } from "../pages-strict.ts";
 
-const NAME = "歐陽測試名字特別長的應徵者歐陽測試名字特別長的應徵者";
+// 只有這個檔用這個名字：下面會搜尋整個資料庫，別的頁面檢查留下同名的人會被當成沒刪乾淨
+const NAME = "歐陽結案名字特別長的應徵者歐陽結案名字特別長的應徵者";
 const LONG = "負責北區通路業務拓展與經銷商關係維護並兼任教育訓練規劃的資深業務專員（結案測試）";
 const PEER = "名字也很長的另一位面試官名字也很長";
 const button = (at: Page | Locator, name: string) => at.getByRole("button", { name: new RegExp(`^${name}`) });

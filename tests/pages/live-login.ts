@@ -222,6 +222,17 @@ async function liveLogin(t: Pages) {
       await page.evaluate("listening(false)");
       assert.equal(await stop.isVisible() || await on.isVisible(), false);
     }
+    // 授權頁很長：捲到中間、捲到底，都還看得到、按得到
+    await page.goto("https://app.example.com/licenses.html");
+    await page.evaluate("document.getElementById('mic').hidden = false");
+    for (const [width, height] of [[320, 560], [375, 667]] as const) for (const part of [0, 0.5, 1]) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate((x) => scrollTo(0, document.documentElement.scrollHeight * x), part);
+      const at = await stop.evaluate((e) => { const b = e.getBoundingClientRect(); return document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2) === e; });
+      assert.ok(at, `授權頁 ${width}：捲到 ${part * 100}% 按不到停止收音`);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `授權頁 ${width}：可以橫向捲動`);
+      await page.screenshot({ path: `shots/app-licenses-${width}-${part * 100}.png` });
+    }
     const asked = () => page.evaluate(() => (window as unknown as { asked: unknown[] }).asked);
     await page.goto(`${home}?unsent=12`);
     assert.match(await words(page), /12 句/);
