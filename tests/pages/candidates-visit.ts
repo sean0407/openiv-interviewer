@@ -18,7 +18,8 @@ const ITEMS = ["transcript", "ai_score", "keep"] as const;
 type Item = (typeof ITEMS)[number];
 const box = (page: Page, item: Item) => page.locator(`input[type=checkbox][name=${item}]`);
 const checked = (page: Page) => Promise.all(ITEMS.map((i) => box(page, i).isChecked()));
-const saved = (page: Page) => page.getByRole("status").filter({ hasText: /\S/ }).first().waitFor();
+/** 連點時會先出現「上一次還在儲存」，那時還沒存好，不能算。 */
+const saved = (page: Page) => page.getByRole("status").filter({ hasText: /\S/, hasNotText: "上一次還在儲存" }).first().waitFor();
 
 /** 應徵者會走的每一步。鍵盤與斷線只在 Chrome 測：WebKit 預設不會用 Tab 走到按鈕。 */
 async function walk(t: Pages, browser: Browser, engine: "chrome" | "webkit") {

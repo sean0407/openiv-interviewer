@@ -34,6 +34,8 @@ export async function crowd(t: Pages, email: string, n = 24) {
     const status = states[i % states.length]!, done = ["paid", "refunding", "refunded"].includes(status), no = `FAKE${randomUUID().replaceAll("-", "").slice(0, 16).toUpperCase()}`, big = i % 4 === 0, at = new Date(Date.now() - (i + 10) * DAY);
     const id = (await t.db(`insert into iv.pay_orders (tenant_id, trade_no, plan, credits, amount, status, tax_id, buyer_name, carrier, barcode, created_by, created_at, ecpay_no, paid_at, refunded_at)
       values ($1, $2, $3, $4, $5, $6, $7, '虛構買受人', 'mobile', '/AB+1-.9', $8, $9, $10, $11, $12) returning id`, [tenant_id, no, big ? "pack60" : "pack20", big ? 60 : 20, big ? 5990 : 2490, status, taxId(), account_id, at, done ? `T${no}`.slice(0, 20) : null, done ? at : null, status === "refunded" ? at : null]))[0]!.id;
+    // 付成的都加過場次；沒加過的是「公司刪了才收到的錢」，不能退的原因不同（iv.pay_refund_why）
+    if (status === "paid") await t.db("insert into iv.quota_ledger (tenant_id, kind, amount, order_id) values ($1, 'purchase', $2, $3)", [tenant_id, big ? 60 : 20, id]);
     if (done) await t.db("insert into iv.pay_invoices (order_id, tenant_id, relate_no, status, number, issued_at) values ($1, $2, $3, $4, $5, $6)", [id, tenant_id, `R${no}`, status === "refunded" ? "void" : "issued", `YY${String(10_000_000 + i)}`, at]);
     made.push({ no, status });
   }
@@ -227,7 +229,6 @@ export async function paused(t: Pages) {
   assert.doesNotMatch(await one(admin, waiting.no).innerText(), /綠界載具/);
   await t.look(admin, "pay-paused");
   // 有一筆還在 7 天內：停賣也退得了
-  await t.db("insert into iv.quota_ledger (tenant_id, kind, amount, order_id) select tenant_id, 'purchase', credits, id from iv.pay_orders where trade_no = $1", [paid.no]);
   await t.db("update iv.pay_orders set paid_at = now() where trade_no = $1", [paid.no]);
   await admin.reload();
   await one(admin, paid.no).getByRole("button", { name: "退款", exact: true }).waitFor();
