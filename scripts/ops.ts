@@ -43,6 +43,8 @@ stuck 的種類是 deleted 的：公司已經刪了才收到的錢。先到綠�
   close-deleted <訂單編號> refunded
   close-deleted <訂單編號> kept <發票號碼> <開立時間>
 收下之後才退款的不會列在 stuck：在後台退款並作廢那張發票，再用一次 close-deleted <訂單編號> refunded
+種類是 held 的：統編取消了，發票停著。先到綠界後台用訂單編號查；沒開過的自己開好，再用 invoice-hand 記。不處理的話，那家公司刪不掉
+還原之後要照工單重做的統編指令列在 stuck 最後面：從第一行開始，照順序原樣再打一次，理由用 restored；做完才能恢復註冊
 還原之後，或已經在綠界後台退過而這裡對不起來的退款；先在綠界後台看到結果。只改資料庫，不會送退款
   settle-refund <訂單編號> refunded［<綠界交易編號> <付款時間>，這裡還沒付款的才要］
   settle-refund <訂單編號> refunded-kept｜not-refunded
@@ -69,6 +71,7 @@ function cell(k: string, v: unknown): string {
   if (k === "status") return STATUS[v as string] ?? String(v);
   if (k === "refund_block") return MESSAGES[v as string] ?? String(v);
   if (k === "kind" && v === "deleted") return "deleted（公司已經刪了才收到的錢，用 close-deleted 處理）";
+  if (k === "kind" && v === "held") return "held（統編取消了，發票停著。先到綠界後台用訂單編號查，沒開過的自己開好，再用 invoice-hand 記；沒處理完，這家公司刪不掉）";
   return typeof v === "object" ? JSON.stringify(v) : String(v);
 }
 const show = (r: Row) => Object.entries(r).filter(([, v]) => v !== null).map(([k, v]) => `${LABEL[k] ?? k}：${cell(k, v)}`).join("｜").replaceAll("\n", " ");
@@ -107,6 +110,11 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
       return [];
     }
   });
+  /** 還原後重做時，公司可能是備份之後才註冊的。 */
+  const tax = (to: string) => async (q: Query, run: string) => {
+    const lines = await change("ops_tax", x, to)(q, run);
+    return lines.length ? lines : ["這家公司不在這個資料庫。還原之後輪到它重做時才能做：tax-release 只把還保留著的統編換成這個 Email，沒有保留就只記做過；tax-set 只記做過"];
+  };
   switch (what) {
     case "orders": return n !== 1 ? null : { action: reveal ? "orders.reveal" : "orders", target: x, go: async (q, run) => (await q("select * from iv.ops_orders($1, $2)", [run, x])).map(show) };
     case "company": return n !== 1 ? null : {
@@ -124,7 +132,9 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
     };
     case "stuck": return n ? null : { action: "stuck", target: null, go: async (q, run) => {
       const rows = await q("select kind, trade_no, since from iv.pay_stuck(now())"), gone = new Map((await q("select * from iv.ops_gone($1)", [run])).map((r) => [r.trade_no, r.early as boolean | null]));
-      return rows.map((r) => show(r.kind === "deleted" ? { ...r, early: GONE[String(gone.get(r.trade_no) ?? null)] } : r));
+      const left = await q("select * from iv.ops_tax_left($1)", [run]);
+      return [...rows.map((r) => show(r.kind === "deleted" ? { ...r, early: GONE[String(gone.get(r.trade_no) ?? null)] } : r)),
+        ...left.map((r) => `還原後照順序重做：tax-${r.kind}｜公司代號：${r.company}｜原本做的時間：${when(r.at)}`)];
     } };
     case "log": return n > 1 || (n === 1 && !(/^\d{1,3}$/.test(x) && Number(x) >= 1 && Number(x) <= 500)) ? null : {
       action: "log", target: null,
@@ -161,12 +171,12 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
     }
     case "tax-release": return n !== 3 || !COMPANY.test(x) || !TAX.test(y) || !/^\S+@\S+$/.test(z) ? null : {
       action: "tax.release", target: x,
-      look: change("ops_tax", x, "沒有統編，不能購買，其他照常；統編保留給你打的那個 Email 開通，別人都不行。已經保留的，是換成這個 Email"),
+      look: tax("沒有統編，不能購買，其他照常；統編保留給你打的那個 Email 開通，別人都不行。已經保留的，是換成這個 Email"),
       done: "統編已經保留。請對方用那個 Email 照一般流程註冊。",
       go: async (q, run) => { await q("select iv.ops_tax_release($1, $2, $3, $4)", [run, x, y, z]); return []; }
     };
     case "tax-set": return n !== 2 || !COMPANY.test(x) || !TAX.test(y) ? null : {
-      action: "tax.set", target: x, look: change("ops_tax", x, "登記你打的那個統編；原本的統編不保留，誰都能註冊"),
+      action: "tax.set", target: x, look: tax("登記你打的那個統編；原本的統編不保留，誰都能註冊"),
       go: async (q, run) => { await q("select iv.ops_tax_set($1, $2, $3)", [run, x, y]); return []; }
     };
     case "ai": case "signup": return n !== 1 || (x !== "stop" && x !== "start") ? null : {
