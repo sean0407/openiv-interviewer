@@ -183,6 +183,26 @@ try {
     for (const path of ["/", "/members", "/pay"]) assert.ok(pages.includes(path));
     for (const path of pages) assert.equal((await get(path, { headers: { cookie: `iv_session=${state.cookies[0]!.value}` } }, path === "/pay" ? [ECPAY.live] : [])).status, 200, path);
     ok(`登入後的 ${pages.length} 頁：標頭與原始碼`);
+    // 臨時：找出 WebKit 開評分頁為什麼會卡，查完就拿掉
+    if (webkit) {
+      const path = pages.find((x) => /^\/scores\/./.test(x))!, css = (cut: RegExp) => async (ctx: BrowserContext) => { await ctx.route(/\.css/, async (r) => { const got = await r.fetch(); await r.fulfill({ response: got, body: (await got.text()).replace(cut, "") }); }); };
+      const none = async () => {}, kinds: [string, object, (ctx: BrowserContext) => Promise<void>, boolean][] = [
+        ["照舊", {}, none, true], ["不加監聽", {}, none, false], ["沒有 JS", { javaScriptEnabled: false }, none, false], ["窄畫面", { viewport: { width: 700, height: 800 } }, none, true],
+        ["沒有任何樣式", {}, css(/[\s\S]+/), true], ["沒有 sticky", {}, css(/position:sticky/g), true], ["沒有 svh", {}, css(/max-height:[^;}]*svh[^;}]*/g), true], ["沒有自己捲", {}, css(/overflow-y:auto/g), true], ["沒有 has", {}, css(/[^{}]*:has\([^{}]*\{[^{}]*\}/g), true]
+      ];
+      for (const [name, more, set, listen] of kinds) for (let i = 0; i < 3; i++) {
+        const b = (await safari(""))!, ctx = await b.newContext({ storageState: state, ...more }), page = await ctx.newPage(), from = Date.now(), t = () => Date.now() - from, said: string[] = [], open = new Set<string>();
+        const soon = <T>(x: Promise<T>, ms: number) => Promise.race([x.then(String, (e) => `錯 ${String(e).split("\n")[0]!.slice(0, 80)}`), new Promise<string>((r) => setTimeout(r, ms, "沒回應"))]);
+        page.on("request", (r) => open.add(r.url())); for (const e of ["requestfinished", "requestfailed"] as const) page.on(e as "requestfinished", (r) => { open.delete(r.url()); });
+        page.on("domcontentloaded", () => said.push(`dom ${t()}`)); page.on("load", () => said.push(`load ${t()}`)); page.on("crash", () => said.push(`crash ${t()}`)); page.on("console", (m) => said.push(m.text().slice(0, 80)));
+        await set(ctx); if (listen) await ctx.addInitScript(LISTEN);
+        await soon(page.goto(base + path, { waitUntil: "commit" }), 6000);
+        if (name !== "沒有 JS") said.push(`活著 ${await soon(page.waitForFunction(ALIVE, undefined, { timeout: 6000 }).then(() => t()), 7000)}`);
+        said.push(`問得到 ${await soon(page.evaluate(() => `${document.readyState} ${document.querySelectorAll("*").length}`), 3000)}`, `沒結束 ${[...open].map((u) => u.replace(base, "")).join(" ") || "無"}`);
+        console.log(`  probe ${name} ${i + 1}：${said.join("；")}`);
+        await soon(b.close(), 5000);
+      }
+    }
     await each(async (browser, engine) => {
       const shown = new Set<string>();
       for (const path of pages) {

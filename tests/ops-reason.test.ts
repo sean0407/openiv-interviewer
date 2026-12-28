@@ -29,7 +29,8 @@ check("自由文字、人名、Email：每一種指令都不收，只記代碼�
   await assert.rejects(w.sean.tx((q) => q("select iv.ops_set_company($1, $2, false)", [stop.run, f.tenant])), /ops_run/);
   assert.deepEqual(await order(w, a.id), was);
   assert.equal((await w.sys("select status from iv.tenants where id = $1", [f.tenant]))[0]!.status, "active");
-  clean("操作紀錄", await log(w), ["王小明", "客服要求", "Wang", "ming@", "0912", "長長"]);
+  // 電話要比到第 7 碼：紀錄裡的隨機編號和時間偶爾也會有「0912」
+  clean("操作紀錄", await log(w), ["王小明", "客服要求", "Wang", "ming@", "0912-345", "0912345", "長長"]);
 });
 
 check("處理付款的函式直接叫也一樣：自由文字不收，訂單與發票都不變；收代碼，存的是固定的句子", async () => {
