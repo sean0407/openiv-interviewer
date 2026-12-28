@@ -23,7 +23,7 @@ async function run(db: Db, path: string) {
 }
 // 線上會議另外的同意也是提案時一起套用；它的規則在 tests/call-consent.test.ts
 const asked = readdirSync("db").some((f) => f.endsWith("_call_consent.sql"));
-const addConsent = async (db: Db) => { if (!asked) await db.tx((q) => script(q, "tests/proposed-call-consent.sql")); };
+const addConsent = async (db: Db) => { if (!asked) await db.tx((q) => script(q, "db/0016_call_consent.sql")); };
 process.env.OPENSAID_CALL = "on";
 let on: Db;
 before(async () => {
@@ -157,7 +157,7 @@ describe("真的 Postgres", () => {
   test("回復之後開始了就不能換，換過的資料還在；再套用一次也行；權限沒有變多", async () => {
     // 照順序回復：另外的同意比較晚套用，要先回復
     const later = readdirSync("db").find((f) => f.endsWith("_call_consent.sql"));
-    await pg.owner.tx((q) => script(q, later ? `db/rollback/${later}` : "tests/proposed-call-consent-rollback.sql"));
+    await pg.owner.tx((q) => script(q, later ? `db/rollback/${later}` : "db/rollback/0016_call_consent.sql"));
     const { id } = await c.planned([c.iv]), start = (m: string) => as(c.iv, go(id, m), pg.app).then(() => "好", codeOf);
     const acl = async () => (await c.sys("select proowner::regrole::text as o, coalesce(proacl::text, '') as a, prosecdef as s from pg_proc where proname = 'start_interview'"));
     const was = await acl();

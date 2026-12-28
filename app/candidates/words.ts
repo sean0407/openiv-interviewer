@@ -2,7 +2,7 @@
 export const STATUS = { active: "進行中", closed: "已結案", disabled: "已停用" } as const;
 /** 顏色沿用職缺狀態的樣式。 */
 export const TONE = { active: "open", closed: "closed", disabled: "closed" } as const;
-export const ITEM = { transcript: "逐字稿", ai_score: "AI 輔助", keep: "結束後留用資料" } as const;
+export const ITEM = { transcript: "逐字稿", ai_score: "AI 輔助", keep: "結束後留用資料", call: "線上面試轉成文字" } as const;
 
 /** 台灣時間。自己組字，不同瀏覽器才會一樣。 */
 export function when(at: Date, time = true) {

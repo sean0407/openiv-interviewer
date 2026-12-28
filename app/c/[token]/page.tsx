@@ -2,6 +2,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Form } from "../../../components/form.tsx";
+import { CALL_NOTICE } from "../../../core/call.ts";
 import { visit } from "../../../core/candidates.ts";
 import { as } from "../../../core/db.ts";
 import { mailto, noContact, when } from "../../candidates/words.ts";
@@ -18,14 +19,14 @@ export default async function Visit({ params }: { params: Promise<{ token: strin
   const { token } = await params;
   const v = await as({ me: null, tenant: null }, (q) => visit(q, token));
   if (!v) notFound();
-  const { notice } = v;
+  const { notice } = v, call = v.choices.call ? CALL_NOTICE : null, many = call ? "四件事" : "三件事";
   const contact = noContact(notice.contact_email) ? <>請聯絡當初傳連結給你的人</> : <a href={mailto(notice.contact_email)}>{notice.contact_email}</a>;
   const later = noContact(notice.contact_email) ? "連結到期或失效後，請聯絡當初傳連結給你的人。" : `連結到期或失效後，請寄信到 ${notice.contact_email}。`;
   return (
     <main className={css.visit}>
       <div>
         <h1>你的面試資料，由你決定</h1>
-        <p>{v.name}，你好。你應徵了{v.company}的「{v.job_title}」。這一頁說明公司會怎麼使用你的資料，再請你決定三件事。</p>
+        <p>{v.name}，你好。你應徵了{v.company}的「{v.job_title}」。這一頁說明公司會怎麼使用你的資料，再請你決定{many}。</p>
       </div>
 
       <section className="card">
@@ -49,10 +50,10 @@ export default async function Visit({ params }: { params: Promise<{ token: strin
 
       <section className="card stack" id="choices">
         <div>
-          <h2>三件事，由你決定</h2>
+          <h2>{many}，由你決定</h2>
           <p>每一項都可以分開選。不同意不會影響你參加面試，公司會改由人來記錄和評估。</p>
         </div>
-        <Choices token={token} choices={v.choices} later={later} />
+        <Choices token={token} choices={v.choices} later={later} call={call} />
         <p>想反悔時，取消勾選再送出，就是撤回。撤回後，公司會停止新的記錄或 AI 處理。之前已經存下的內容還會留著，想刪掉的話，請在下面提出要求。</p>
       </section>
 

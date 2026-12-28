@@ -2,7 +2,8 @@
 #[path = "../tests/kit/mod.rs"]
 mod kit;
 use crate::keep::FileKeep;
-use crate::{Ask, Keep, Lang, Phase, Refused, Sending, Speaker};
+use crate::{Ask, Event, Keep, Lang, Phase, Refused, Sending, Speaker, Way, Why};
+use interview_audio::Speaker::{Mine, Theirs};
 use kit::{OTHER, ROOM, World, about, me, them};
 
 fn talking(n: usize) -> World {
@@ -250,4 +251,82 @@ fn a_file_half_written_when_the_app_closed_does_not_stay() {
     assert!(!half.exists());
     FileKeep::new(&path, [7; 32]).clear();
     std::fs::remove_dir(&dir).unwrap();
+}
+
+// ───── 線上會議另外的同意；補 tests/call.rs 沒有的
+
+#[test]
+fn a_refusal_of_online_words_does_not_take_old_words_of_a_room_with_it() {
+    // 舊版 App 留下、沒寫怎麼收的，和線上會議的一起送而被拒絕：這一場是面對面，舊的還是要存
+    let mut w = World::new();
+    let item = |id: &str, text: &str, way: Option<&str>| serde_json::json!({ "interview": ROOM, "saved": false, "at": 1_800_000_000u64, "patch": false,
+        "line": { "client_id": id, "speaker": "unknown", "text": text, "start_ms": 0, "end_ms": 900, "way": way } });
+    let kept = [item("33333333-3333-4333-8333-333333333333", "沒寫的", None), item("44444444-4444-4444-8444-444444444444", "線上的", Some("call"))];
+    w.disk().bytes = Some(serde_json::json!({ "left": [{ "who": me(), "ends": [], "items": kept }] }).to_string().into_bytes());
+    { let mut s = w.server(); let r = s.room(ROOM); (r.status, r.started, r.way, r.no_call) = ("live".into(), Some(kit::epoch()), Some(Way::Room), true); }
+    // 重開後馬上整批送，比查詢先被拒絕
+    w.crash();
+    w.run(20.0);
+    assert_eq!((w.stored_texts(), w.desk.unsent()), (vec!["沒寫的".to_string()], 0));
+}
+
+#[test]
+fn what_was_said_before_both_sides_were_ready_is_dropped_even_if_it_is_settled_later() {
+    let mut w = World::new();
+    w.mic().wait = vec![Mine];
+    w.desk.start_call(ROOM, None, Lang::ZhTw);
+    w.run(40.0);
+    let t = w.t();
+    w.hear(Event::Ready(Mine));
+    w.settle();
+    assert_eq!(w.sides(), Some(("ok", "ok")), "有沒有聲音從兩路都好了才算起");
+    w.side_partial(Theirs, "太早說的", t - 3.0, t - 1.0);
+    w.settle();
+    assert!(w.page.partials.is_empty());
+    w.side_settled(Theirs, "太早說的", t - 3.0, t - 1.0);
+    w.side_says(Theirs, "開始之後", 1.0);
+    w.run(15.0);
+    assert_eq!(w.stored_texts(), ["開始之後"]);
+}
+
+#[test]
+fn stopping_before_both_sides_are_ready_misses_nothing() {
+    let mut w = World::new();
+    w.mic().wait = vec![Theirs];
+    w.mic().last_words = vec![Event::Lost { speaker: Theirs, why: Why::Failed("x".into()) }];
+    w.desk.start_call(ROOM, None, Lang::ZhTw);
+    w.run(2.0);
+    w.desk.stop();
+    w.run(2.0);
+    assert_eq!((w.page.phase, w.problem()), (Phase::Idle, None));
+}
+
+#[test]
+fn half_a_sentence_after_the_computer_went_silent_stays_unsure() {
+    let mut w = World::call();
+    w.run(2.0);
+    let t = w.t();
+    w.side_partial(Mine, "說到一半", t - 1.0, t - 0.5);
+    w.hear(Event::Lost { speaker: Theirs, why: Why::NoDevice });
+    w.settle();
+    assert_eq!(w.page.partials[0].speaker, Speaker::Unknown);
+    w.desk.stop();
+    w.run(15.0);
+    assert_eq!(w.stored_by(), [("說到一半".to_string(), Speaker::Unknown)], "畫面說不確定，存下來不能變成面試官");
+}
+
+#[test]
+fn words_that_may_still_be_void_wait_until_going_back_is_settled() {
+    let mut w = World::call();
+    w.side_says(Theirs, "還可能作廢", 2.0);
+    w.desk.set_lang(Lang::EnUs);
+    w.run(8.0);
+    w.hear(Event::LangFailed { speaker: Mine, lang: Lang::EnUs });
+    w.run(8.0);
+    assert!(w.stored().is_empty(), "兩路都還沒說換好，送出去就收不回來");
+    w.hear(Event::Lang { speaker: Theirs, lang: Lang::ZhTw, from: 0.0 });
+    w.hear(Event::Lang { speaker: Mine, lang: Lang::ZhTw, from: w.t() });
+    w.side_settled(Theirs, "重聽的", 0.5, 2.0);
+    w.run(15.0);
+    assert_eq!(w.stored_texts(), ["重聽的"]);
 }

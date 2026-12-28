@@ -14,6 +14,8 @@ const SAY: Record<string, Said> = {
   slept: { what: "電腦剛才睡著了，收音已經停止，那段時間的話沒有記到。", next: "要繼續的話，請再按「開始收音」。" },
   lang_failed: { what: "語言沒有換成功，現在還是用原本的語言辨識。", next: "收音沒有中斷。請再選一次要用的語言。" },
   no_consent: { what: "應徵者沒有同意逐字稿，或剛剛撤回了，收音已經停止。", next: "請先停止記錄對話。應徵者重新同意之後，才能再收音。" },
+  no_call_consent: { what: "這一場目前不能用線上會議收音。", next: "可以改用「面對面」，或自己做筆記，不影響應徵。" },
+  consent_unknown: { what: "已經 2 分鐘問不到能不能收音，線上會議停了。", next: "字留在這台電腦，連上後會自動補送。請確認網路或重新登入，再開始收音，或改用面對面。" },
   offline: { what: "連不上公司的網站，所以還沒開始收音。", next: "請確認網路後再按「開始收音」。" },
   signed_out: { what: "登入已經過期，新的句子先留在這台電腦上，還沒存到公司。", next: "請按「重新登入」，登入後會自動接著存。" },
   revoked: { what: "這台電腦已經被登出，所以沒有在收音。", next: "還沒存的句子先留在這台電腦上。請按「重新登入」，登入後會自動接著存；要繼續收音，請再按「開始收音」。" },
@@ -33,15 +35,15 @@ const OTHER: Said = { what: "發生沒有預期的狀況，收音可能已經停
 export function say(code: string, dropped = 0): Said {
   const said = Object.hasOwn(SAY, code) ? SAY[code]! : OTHER;
   if (code === "not_found" && dropped > 0) return { what: `這一場的資料已經不在了，這台電腦上沒送出的 ${dropped} 句也刪了。`, next: "可能是應徵者的資料已經刪除，或這一場不再指派給你。有疑問請聯絡這個職缺的負責人。" };
-  return (code === "no_consent" || code === "candidate_closed") && dropped > 0 ? { ...said, what: `${said.what}還沒存的 ${dropped} 句已經刪掉。` } : said;
+  return ["no_consent", "no_call_consent", "candidate_closed"].includes(code) && dropped > 0 ? { ...said, what: `${said.what}還沒存的 ${dropped} 句已經刪掉。` } : said;
 }
 
 const SIDE: Record<Side, Record<string, string>> = {
   candidate: {
     quiet: "有一陣子沒聽到應徵者。請確認會議有聲音、對方沒有靜音。",
-    no_permission: "應徵者的聲音停了：沒有收電腦聲音的權限。請停止收音，打開系統設定允許後再開始。",
-    no_device: "應徵者的聲音停了：找不到喇叭或耳機。請接好後停止收音，再重新開始。",
-    other: "應徵者的聲音停了，你的還在收。請停止收音，再重新開始。"
+    no_permission: "電腦的聲音斷了，之後的話分不出是誰說的，會標成「不確定」。沒有收電腦聲音的權限，請停止收音，打開系統設定允許後再開始。",
+    no_device: "電腦的聲音斷了，之後的話分不出是誰說的，會標成「不確定」。找不到喇叭或耳機，請接好後停止收音，再重新開始。",
+    other: "電腦的聲音斷了，之後的話分不出是誰說的，會標成「不確定」。請停止收音，再重新開始。"
   },
   interviewer: {
     quiet: "還沒聽到你說話。請確認麥克風選對了、沒有關掉。",

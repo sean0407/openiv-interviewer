@@ -24,6 +24,8 @@ const BATCH: usize = 50;
 /// 線上會議：一開始這麼久沒聽到那一路就提醒；應徵者說過話之後可以安靜久一點
 const FIRST: Duration = Duration::from_secs(30);
 const LATER: Duration = Duration::from_secs(180);
+/// 線上會議：這麼久問不到還有沒有同意就停
+const UNSURE: Duration = Duration::from_secs(120);
 /// 一句話有這麼多落在同一個選擇，才標那個人
 const SAME: f64 = 0.7;
 
@@ -106,26 +108,26 @@ impl Others {
 }
 
 type Side = interview_audio::Speaker;
-/// 換語言：什麼時候要的、換成哪一種、還在等哪幾路、有沒有哪一路換不成
-struct Change { at: SystemTime, to: Lang, left: Vec<Side>, failed: bool }
+/// 換語言：什麼時候要的、換成哪一種、還在等哪幾路、有沒有哪一路換不成、是不是換不成才自己換回來的
+struct Change { at: SystemTime, to: Lang, left: Vec<Side>, failed: bool, back: bool }
 /// 線上會議的一路
 struct Lane {
     side: Side,
-    who: Speaker,
     /// 從什麼時候開始聽、最後一次有字是什麼時候
     ready: Option<SystemTime>,
     last: Option<SystemTime>,
-    lost: Option<Why>,
+    /// 為什麼斷了、什麼時候斷的
+    lost: Option<(Why, SystemTime)>,
 }
 impl Lane {
     fn both() -> Vec<Lane> {
-        [(Side::Theirs, Speaker::Candidate), (Side::Mine, Speaker::Interviewer)].map(|(side, who)| Lane { side, who, ready: None, last: None, lost: None }).into()
+        [Side::Theirs, Side::Mine].map(|side| Lane { side, ready: None, last: None, lost: None }).into()
     }
     fn how(&self, now: SystemTime) -> &'static str {
         let over = |t: SystemTime, d| now.duration_since(t).is_ok_and(|x| x >= d);
         match (&self.lost, self.last, self.ready) {
-            (Some(why), ..) => code(why),
-            (_, Some(t), _) if self.who == Speaker::Candidate && over(t, LATER) => "quiet",
+            (Some((why, _)), ..) => code(why),
+            (_, Some(t), _) if self.side == Side::Theirs && over(t, LATER) => "quiet",
             (_, None, Some(t)) if over(t, FIRST) => "quiet",
             _ => "ok",
         }
@@ -162,6 +164,8 @@ pub struct Desk {
     terms: Vec<String>,
     /// 撤回了：之後的字都不要
     muted: bool,
+    /// 線上會議：最後一次問到還有同意是什麼時候
+    sure: SystemTime,
     /// 要求換語言，還沒全部換好
     changing: Option<Change>,
 
@@ -217,7 +221,7 @@ impl Desk {
         let mut d = Desk {
             ears, net, keep, clock, now,
             interview: None, ended: false, problem: None, dropped: 0, lang: Lang::ZhTw, way: Way::Room, partial: vec![], lanes: vec![], downloading: false, chosen: vec![],
-            mic: Mic::Off, want: None, opened: now, base: 0, last_ms: 0, terms: vec![], muted: false, changing: None,
+            mic: Mic::Off, want: None, opened: now, base: 0, last_ms: 0, terms: vec![], muted: false, sure: now, changing: None,
             me: None, next: None, items: vec![], ends: vec![], others, expired: 0, visits: vec![], visit_at: now,
             dead: HashSet::new(), doubt: vec![], ids: 0, before: 0, asking: None, sending: None, checking: vec![], look_at: now, sends: Waits::default(), checks: Waits::default(), lost: false, signed_out: false, revoked: false,
             stale: old, keep_at: now, unwritten: false, seq: 0, gone: vec![], told: None,
@@ -283,11 +287,16 @@ impl Desk {
     }
     pub fn set_lang(&mut self, lang: Lang) {
         if !matches!(self.mic, Mic::Opening | Mic::On) { return; }
-        self.ears.set_lang(lang);
+        self.change(lang, false);
+        if self.problem.as_deref() == Some("lang_failed") { self.problem = None; }
+    }
+    fn change(&mut self, to: Lang, back: bool) {
+        self.ears.set_lang(to);
         // 已經斷的那一路不用等
         let left = if self.way == Way::Room { vec![Side::Room] } else { self.lanes.iter().filter(|l| l.lost.is_none()).map(|l| l.side).collect() };
-        self.changing = Some(Change { at: self.clock.now(), to: lang, left, failed: false });
-        if self.problem.as_deref() == Some("lang_failed") { self.problem = None; }
+        // 上一次還沒換好就又換：那一次作廢的字也還沒說定，照早的算
+        let at = self.changing.as_ref().map_or_else(|| self.clock.now(), |c| c.at);
+        self.changing = Some(Change { at, to, left, failed: false, back });
     }
     /// 有新的憑證了。同一個人就接著送；換了人就停止收音，之前的都留給原本那個人。要和換憑證在同一把鎖裡
     pub fn signed_in(&mut self, who: Who) {
@@ -385,6 +394,11 @@ impl Desk {
             // 按了停止、已經沒人等的回覆也算：說的是現在這張憑證
             if revoked { self.revoke(); }
         }
+        // 線上會議不能一直不知道還有沒有同意；字留著等重送。面對面照舊一直收
+        if self.way == Way::Call && matches!(self.mic, Mic::Opening | Mic::On) && self.now.duration_since(self.sure).is_ok_and(|d| d >= UNSURE) {
+            self.problem = Some("consent_unknown".into());
+            self.close();
+        }
         self.switch();
         self.expire();
         self.look();
@@ -451,7 +465,7 @@ impl Desk {
     fn off(&mut self) {
         (self.mic, self.downloading, self.changing) = (Mic::Off, false, None);
         // 還沒定稿的字當作一句留下
-        for (side, text, span) in std::mem::take(&mut self.partial) { self.add(side, &text, span); }
+        for (side, text, span) in std::mem::take(&mut self.partial) { self.add(side, &text, span, false); }
         self.lanes.clear();
         for i in &mut self.items { i.heard = None; }
     }
@@ -467,19 +481,21 @@ impl Desk {
                 Event::Downloading => self.downloading = true,
                 Event::Ready(side) => {
                     self.downloading = false;
-                    let now = self.now;
+                    let (now, waiting) = (self.now, self.waiting());
                     if let Some(l) = self.lane(side) { l.ready.get_or_insert(now); }
+                    // 兩路都好了才算開始，有沒有聲音也從這時算起
+                    if waiting && !self.waiting() { for l in &mut self.lanes { (l.ready, l.last) = (Some(now), None); } }
                 }
                 Event::Partial { speaker, text, span } => {
                     self.partial.retain(|p| p.0 != speaker);
                     self.spoke(speaker, &text);
                     let text = fix(text.trim(), &self.terms);
-                    if !self.muted && !text.is_empty() { self.partial.push((speaker, text, span)); }
+                    if !self.muted && !self.early(span.end) && !text.is_empty() { self.partial.push((speaker, text, span)); }
                 }
                 Event::Final { speaker, text, span } => {
                     self.partial.retain(|p| p.0 != speaker);
                     self.spoke(speaker, &text);
-                    self.add(speaker, &text, span);
+                    self.add(speaker, &text, span, true);
                 }
                 Event::Lang { speaker, lang, from } => {
                     self.downloading = false;
@@ -491,23 +507,25 @@ impl Desk {
                     self.downloading = false;
                     self.changed(speaker, Some(lang), false);
                 }
+                // 兩路還沒都準備好就少一路：這次不算開始，兩路都關
+                Event::Lost { speaker, why } if self.active() && self.waiting() => {
+                    (self.muted, self.problem) = (true, Some(lost(speaker, &why).into()));
+                    self.close();
+                }
                 // 線上會議斷了一路：說到一半的留下，另一路照常
                 Event::Lost { speaker, why } if self.active() && self.lanes.iter().any(|l| l.side != speaker && l.lost.is_none()) => {
                     if let Some(n) = self.partial.iter().position(|p| p.0 == speaker) {
                         let (_, text, span) = self.partial.remove(n);
-                        self.add(speaker, &text, span);
+                        self.add(speaker, &text, span, false);
                     }
-                    if let Some(l) = self.lane(speaker) { l.lost = Some(why); }
+                    let now = self.now;
+                    if let Some(l) = self.lane(speaker) { l.lost = Some((why, now)); }
                     self.changed(speaker, None, true);
                 }
-                Event::Lost { speaker: Side::Theirs, why } if self.active() => {
-                    self.problem = Some(match why { Why::NoPermission => "no_sound_permission", Why::NoDevice => "no_sound_device", _ => code(&why) }.into());
-                    self.close();
-                }
-                Event::Lost { why, .. } => {
-                    if self.active() { self.problem = Some(code(&why).into()); self.close(); }
+                Event::Lost { speaker, why } => {
+                    if self.active() { self.problem = Some(lost(speaker, &why).into()); self.close(); }
                     // 停止時還有一段沒聽完
-                    else if self.problem.is_none() { self.problem = Some("missed".into()); }
+                    else if self.problem.is_none() && !self.waiting() { self.problem = Some("missed".into()); }
                 }
                 Event::Stopped => {
                     if self.active() { self.problem = Some("hearing_failed".into()); }
@@ -517,6 +535,17 @@ impl Desk {
         }
     }
 
+    /// 收音的第幾秒
+    fn at(&self, t: SystemTime) -> f64 { t.duration_since(self.opened).map_or(0.0, |d| d.as_secs_f64()) }
+    /// 線上會議還有一路沒準備好：還不算在收音
+    fn waiting(&self) -> bool { self.lanes.iter().any(|l| l.ready.is_none()) }
+    /// 兩路都準備好之前就說完的都不要；end 是第幾秒說完
+    fn early(&self, end: f64) -> bool { self.lanes.iter().any(|l| l.ready.is_none_or(|t| self.at(t) >= end)) }
+    /// 電腦的聲音斷了之後，喇叭放出來的應徵者會從麥克風進來，分不出是誰；斷之前就說完（done）的還分得出來
+    fn mine_is(&self, done: bool, end: f64) -> Speaker {
+        let cut = self.lanes.iter().find(|l| l.side == Side::Theirs).and_then(|l| l.lost.as_ref());
+        if cut.is_some_and(|(_, t)| !done || end > self.at(*t)) { Speaker::Unknown } else { Speaker::Interviewer }
+    }
     fn lane(&mut self, side: Side) -> Option<&mut Lane> { self.lanes.iter_mut().find(|l| l.side == side) }
     fn spoke(&mut self, side: Side, text: &str) {
         let now = self.now;
@@ -528,35 +557,39 @@ impl Desk {
         let Some(c) = self.changing.as_mut().filter(|c| to.is_none_or(|l| l == c.to)) else { return };
         c.left.retain(|s| *s != side);
         c.failed |= !ok;
-        let done = c.left.is_empty().then_some((c.to, c.failed));
-        if !ok && self.active() { self.problem = Some("lang_failed".into()); }
+        let (done, back) = (c.left.is_empty().then_some((c.to, c.failed)), c.back);
+        if !ok && self.active() {
+            self.problem = Some("lang_failed".into());
+            // 兩路不能一種一路：都換回原本的。換回來也不成就停在這裡，等人再選
+            if !back && self.lanes.iter().filter(|l| l.lost.is_none()).count() > 1 { return self.change(self.lang, true); }
+        }
         let Some((to, failed)) = done else { return };
         self.changing = None;
         if !failed { self.lang = to; }
     }
 
-    fn add(&mut self, side: Side, text: &str, span: Span) {
+    /// done：已經定稿；不是的話，是收音停下來時說到一半的
+    fn add(&mut self, side: Side, text: &str, span: Span, done: bool) {
         let (text, Some(interview)) = (fix(text.trim(), &self.terms), self.interview.clone()) else { return };
-        if self.muted || text.is_empty() { return; }
+        if self.muted || self.early(span.end) || text.is_empty() { return; }
         // 壞掉的數字不能讓 App 當掉
         let start = span.start.clamp(0.0, 1e6);
         let start = if start.is_nan() { 0.0 } else { start };
         let end = span.end.clamp(start, 1e6).max(start);
         let ms = |s: f64| self.base + (s * 1000.0).round() as i64;
-        let speaker = match side { Side::Theirs => Speaker::Candidate, Side::Mine => Speaker::Interviewer, Side::Room => self.who(start, end) };
-        let line = Line { client_id: Uuid::new_v4().to_string(), speaker, text, start_ms: ms(start), end_ms: ms(end) };
+        let speaker = match side { Side::Theirs => Speaker::Candidate, Side::Mine => self.mine_is(done, end), Side::Room => self.who(start, end) };
+        let line = Line { client_id: Uuid::new_v4().to_string(), speaker, text, start_ms: ms(start), end_ms: ms(end), way: Some(self.way) };
         let heard = Some((start, self.opened + Duration::from_secs_f64(start) + HOLD));
         self.items.push(Item { interview, line, at: secs(self.now), saved: false, patch: false, sent: false, alone: false, bad: false, heard, side: Some(side), told: None });
         self.stale = true;
     }
     /// 說這句話的時候選的是誰
     fn who(&self, start: f64, end: f64) -> Speaker {
-        let at = |t: SystemTime| t.duration_since(self.opened).map_or(0.0, |d| d.as_secs_f64());
         let whole = (end - start).max(0.001);
         [Speaker::Candidate, Speaker::Interviewer].into_iter().find(|who| {
             let same: f64 = self.chosen.iter().enumerate().filter(|(_, c)| c.1 == *who).map(|(i, c)| {
-                let until = self.chosen.get(i + 1).map_or(f64::INFINITY, |n| at(n.0));
-                (until.min(start + whole) - at(c.0).max(start)).max(0.0)
+                let until = self.chosen.get(i + 1).map_or(f64::INFINITY, |n| self.at(n.0));
+                (until.min(start + whole) - self.at(c.0).max(start)).max(0.0)
             }).sum();
             same >= whole * SAME
         }).unwrap_or(Speaker::Unknown)
@@ -596,9 +629,12 @@ impl Desk {
         let starting = matches!(self.mic, Mic::Look | Mic::Start);
         match r {
             Ok(Reply::Look(Look { transcript: false, .. })) => self.withdrawn(&interview),
+            Ok(Reply::Look(Look { call: false, .. })) if self.calling() => { self.no_call(&interview, false); }
             Ok(Reply::Look(Look { status, .. })) if status == "ended" => self.refused(&interview, "interview_ended"),
             Ok(Reply::Look(look)) => {
                 if was_lost { self.sends.clear(&interview); }
+                if !look.call { self.no_call(&interview, false); }
+                self.sure = self.now;
                 (self.terms, self.last_ms) = (look.terms, look.last_ms);
                 if self.mic == Mic::Look {
                     self.mic = Mic::Start;
@@ -616,6 +652,7 @@ impl Desk {
             // 另一台電腦在收，或中途接手過：這一台停下來，已經說的照樣送；人再按才開始
             Err(Refused::Code(c)) if elsewhere(&c) => { self.problem = Some(c); self.close(); }
             Err(Refused::Code(c)) if c == "candidate_closed" => self.closed(&interview),
+            Err(Refused::Code(c)) if c == "no_call_consent" && self.calling() => { self.no_call(&interview, false); }
             Err(Refused::Code(c)) => {
                 self.refused(&interview, &c);
                 if c == "not_found" { self.missing(&interview); }
@@ -634,7 +671,7 @@ impl Desk {
     fn revoke(&mut self) {
         (self.signed_out, self.revoked) = (true, true);
         // 刪了幾句的說明不能蓋掉
-        if !matches!(self.problem.as_deref(), Some("no_consent" | "not_found")) { self.problem = Some("revoked".into()); }
+        if !matches!(self.problem.as_deref(), Some("no_consent" | "no_call_consent" | "not_found")) { self.problem = Some("revoked".into()); }
         self.close();
     }
     /// 送字時說已經結案：馬上停。只憑這個不刪，馬上再查一次；問到之前這一場先不送
@@ -666,6 +703,26 @@ impl Desk {
         self.partial.clear();
         (self.muted, self.problem) = (true, Some("no_consent".into()));
         self.close();
+    }
+    /// 用線上會議收音中，或正在開關
+    fn calling(&self) -> bool { self.way == Way::Call && self.mic != Mic::Off }
+    /// 沒有線上會議的同意：線上會議馬上停，線上收的句子還沒存的刪掉、待送的更正不送；面對面的照舊。
+    /// unsaid：舊版 App 留下、沒寫怎麼收的也算。回傳有沒有東西可以丟
+    fn no_call(&mut self, interview: &str, unsaid: bool) -> bool {
+        let online = |i: &Item| i.interview == interview && (i.line.way == Some(Way::Call) || unsaid && i.line.way.is_none());
+        let n = self.remove(|i| online(i) && !i.saved);
+        let mut any = n > 0;
+        for i in self.items.iter_mut().filter(|i| i.patch && online(i)) { (i.patch, any) = (false, true); }
+        self.stale |= any;
+        if self.interview.as_deref() != Some(interview) { return any; }
+        self.dropped += n;
+        if any || self.calling() { self.problem = Some("no_call_consent".into()); }
+        if self.calling() {
+            self.partial.clear();
+            self.muted = true;
+            self.close();
+        }
+        any
     }
     /// 伺服器不再收這一場：停止收音、不再送，字留著
     fn refused(&mut self, interview: &str, code: &str) {
@@ -750,6 +807,10 @@ impl Desk {
             // 結束不刪任何字，也沒有東西要查：等一下再送
             (Job::End, Err(Refused::Code(c))) if c == "candidate_closed" => self.sends.later(interview, self.now, false),
             (_, Err(Refused::Code(c))) if c == "candidate_closed" => self.closed(interview),
+            // 先丟寫明是線上會議的再送一次；沒有那種了還被拒絕，才是沒寫的那些。都沒有就等一下再送，不要一直猛送
+            (Job::Save(_) | Job::Speaker(..), Err(Refused::Code(c))) if c == "no_call_consent" => {
+                if !self.no_call(interview, false) && !self.no_call(interview, true) { self.sends.later(interview, self.now, false); }
+            }
             // 改不了：畫面會標「還沒存」
             (Job::Speaker(id, _), Err(Refused::Code(c))) if c != "no_consent" && !elsewhere(&c) => {
                 for i in self.items.iter_mut().filter(|i| i.line.client_id == id) { i.bad = true; }
@@ -801,6 +862,7 @@ impl Desk {
         }
         match r {
             Ok(Reply::Look(Look { transcript: false, .. })) => self.withdrawn(interview),
+            Ok(Reply::Look(Look { call: false, .. })) => { self.no_call(interview, false); }
             Err(Refused::Code(c)) if c == "not_found" => self.missing(interview),
             _ => {}
         }
@@ -818,6 +880,7 @@ impl Desk {
             Err(Refused::Code(c)) if c == "not_found" && !self.doubt[n].1 => return self.doubt[n].1 = true,
             _ => { self.doubt.remove(n); }
         }
+        if matches!(&r, Ok(Reply::Look(Look { transcript: true, call: false, .. }))) { self.no_call(interview, false); }
         match r {
             Err(Refused::Code(c)) if c == "not_found" => self.gone(interview),
             Err(Refused::Code(c)) if !elsewhere(&c) => self.refused(interview, &c),
@@ -867,6 +930,7 @@ impl Desk {
             interview: self.interview.clone().filter(|_| !hide),
             phase: match self.mic {
                 Mic::Look | Mic::Start | Mic::Opening => Phase::Starting,
+                Mic::On if self.waiting() => Phase::Starting,
                 Mic::On => Phase::Listening,
                 Mic::Closing => Phase::Stopping,
                 Mic::Off if ending => Phase::Stopping,
@@ -892,10 +956,10 @@ impl Desk {
             way: self.way,
             partials: self.lanes.iter().filter(|_| !hide).filter_map(|l| {
                 let p = self.partial.iter().find(|p| p.0 == l.side)?;
-                Some(Saying { speaker: l.who, text: p.1.clone() })
+                Some(Saying { speaker: if l.side == Side::Theirs { Speaker::Candidate } else { self.mine_is(false, 0.0) }, text: p.1.clone() })
             }).collect(),
             sides: match &self.lanes[..] {
-                [theirs, mine] if self.mic == Mic::On && !hide => Some(Sides { candidate: theirs.how(self.now).into(), interviewer: mine.how(self.now).into() }),
+                [theirs, mine] if self.mic == Mic::On && !self.waiting() && !hide => Some(Sides { candidate: theirs.how(self.now).into(), interviewer: mine.how(self.now).into() }),
                 _ => None,
             },
         }
@@ -923,6 +987,10 @@ fn read(b: &[u8], now: u64) -> (Vec<Left>, bool) {
     let Ok((mut items, ends)) = serde_json::from_slice::<(Vec<Item>, Vec<String>)>(b) else { return (serde_json::from_slice::<Kept>(b).map_or(vec![], |k| k.left), false) };
     for i in &mut items { i.at = now; }
     (vec![Left { who: None, items, ends: ends.into_iter().map(|interview| End { interview, at: now }).collect() }], true)
+}
+/// 哪一路、為什麼不能用；電腦的聲音和麥克風的說法分開
+fn lost(side: Side, why: &Why) -> &'static str {
+    match (side, why) { (Side::Theirs, Why::NoPermission) => "no_sound_permission", (Side::Theirs, Why::NoDevice) => "no_sound_device", _ => code(why) }
 }
 /// 這一場還在，只是輪不到這台收
 fn elsewhere(code: &str) -> bool { matches!(code, "other_device" | "taken_over") }

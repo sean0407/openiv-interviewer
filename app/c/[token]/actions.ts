@@ -14,6 +14,8 @@ const WHY = new Map([
 export async function choose(f: FormData): Promise<Result<Choices>> {
   const token = f.get("token");
   const all = ITEMS.map((item): Answer => ({ item, granted: f.has(item), seen: String(f.get(`seen_${item}`) ?? "") || null }));
+  // 舊分頁沒有線上會議這一項，不能當成不同意
+  if (f.has("seen_call")) all.push({ item: "call", granted: f.has("call"), seen: String(f.get("seen_call")) || null, wording: Number(f.get("wording")) });
   // 不同意與撤回先存，自成一筆：新的同意就算被擋下（例如公司停用中），撤回也一定算數
   const no = all.filter((a) => !a.granted), yes = all.filter((a) => a.granted);
   const now = async () => (await actPublic("", async (q) => ({ ok: true, data: (await visit(q, token))?.choices }))).data;

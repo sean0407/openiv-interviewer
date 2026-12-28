@@ -2,6 +2,7 @@
 // 錯誤一律是 UserError（core/errors.ts 要有給人看的句子）或 AiOff，不能讓使用者只看到「暫時無法使用」。
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { AiOff, type Ai, type Schema } from "./ai.ts";
+import { CALL_NOTICE, callOpen } from "./call.ts";
 import { as, type Db, type Query, type Row } from "./db.ts";
 import { UserError } from "./errors.ts";
 import { unfair } from "./fair.ts";
@@ -28,12 +29,15 @@ const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 export type Staff = { me: string; tenant: string };
 export const ITEMS = ["transcript", "ai_score", "keep"] as const;
 export type Item = (typeof ITEMS)[number];
+/** 加上線上會議：另外的一項，網站開放了才問（core/call.ts） */
+export const WITH_CALL = [...ITEMS, "call"] as const;
+export type AnyItem = (typeof WITH_CALL)[number];
 /**
  * 應徵者最後一次的選擇。id 是那一筆紀錄，還沒回答過是 null；current 是「那一筆看的是發給他的最新告知版本」。
  * granted 和 current 都是 true 才算同意：不算數的不能預先打勾，也不能說成同意。
  */
 export type Choice = { granted: boolean; id: string | null; current: boolean };
-export type Choices = Record<Item, Choice>;
+export type Choices = Record<Item, Choice> & { call?: Choice };
 
 // ---- 應徵者與履歷（招募負責人；被指派的面試官只能看） ----
 export type Status = "active" | "closed" | "disabled";
@@ -50,7 +54,7 @@ export type Asked = { id: string; kind: Kind; body: string; created_at: Date; re
 /** invites 與 requests 只有負責人看得到，面試官拿到空的。 */
 export type Candidate = Listed & {
   resume: Resume;
-  consents: Record<Item, Consent>;
+  consents: Record<AnyItem, Consent>;
   interviewers: { account_id: string; name: string | null }[];
   invites: Invite[];
   requests: Asked[];
@@ -100,9 +104,9 @@ export async function candidate(q: Query, id: unknown): Promise<Candidate> {
   const base = (await q(`${LISTED} where c.id = $1`, at))[0] as Listed | undefined;
   if (!base) throw new UserError("not_found");
   const resume = await stored(q, at[0]!);
-  const said = await q(`select distinct on (s.item) s.item, s.granted, s.at, n.version as notice_version, iv.on_last_notice(s.candidate_id, s.notice_id) as current from iv.consents s
+  const said = await q(`select distinct on (s.item) s.item, s.granted, s.at, n.version as notice_version, iv.on_last_notice(s.candidate_id, s.notice_id) and (s.wording is null or s.wording = iv.call_wording()) as current from iv.consents s
     left join iv.notices n on n.id = s.notice_id where s.candidate_id = $1 order by s.item, s.seq desc`, at);
-  const consent = (item: Item): Consent => {
+  const consent = (item: AnyItem): Consent => {
     const x = said.find((r) => r.item === item);
     return { granted: x?.granted ?? null, at: x?.at ?? null, notice_version: x?.notice_version ?? null, current: x?.current ?? false };
   };
@@ -113,7 +117,7 @@ export async function candidate(q: Query, id: unknown): Promise<Candidate> {
       follow_ups: (resume?.follow_ups ?? []).map((f) => ({ ask: f.ask, quote: locate(resume!.body, f.quote) })),
       mark: markOf(resume)
     },
-    consents: { transcript: consent("transcript"), ai_score: consent("ai_score"), keep: consent("keep") },
+    consents: { transcript: consent("transcript"), ai_score: consent("ai_score"), keep: consent("keep"), call: consent("call") },
     interviewers: (await q(`select a.account_id, m.name from iv.assignments a
       left join iv.memberships m on m.tenant_id = a.tenant_id and m.account_id = a.account_id where a.candidate_id = $1 order by m.name, a.account_id`, at)) as Candidate["interviewers"],
     invites: (await q(`select id, created_at, expires_at, case when revoked_at is not null then 'revoked' when expires_at <= clock_timestamp() then 'expired' else 'active' end as state
@@ -339,11 +343,11 @@ export async function publishNotice(q: Query, who: Staff, body: unknown, backupD
 
 // ---- 應徵者連結與要求（負責人） ----
 /** 現在算數、但用最新的告知產生連結後就不算數的同意（應徵者看的是比較舊的版本）。 */
-export async function losing(q: Query, id: unknown): Promise<Item[]> {
-  const rows = await q(`select x.item from (select distinct on (s.item) s.item, s.granted, s.candidate_id, s.notice_id, n.version from iv.consents s
+export async function losing(q: Query, id: unknown): Promise<AnyItem[]> {
+  const rows = await q(`select x.item from (select distinct on (s.item) s.item, s.granted, s.wording, s.candidate_id, s.notice_id, n.version from iv.consents s
       join iv.notices n on n.id = s.notice_id where s.candidate_id = $1 order by s.item, s.seq desc) x
-    where x.granted and iv.on_last_notice(x.candidate_id, x.notice_id) and x.version < (select max(version) from iv.notices where published_at is not null)`, [uuid(id)]);
-  return ITEMS.filter((i) => rows.some((r) => r.item === i));
+    where x.granted and (x.wording is null or x.wording = iv.call_wording()) and iv.on_last_notice(x.candidate_id, x.notice_id) and x.version < (select max(version) from iv.notices where published_at is not null)`, [uuid(id)]);
+  return WITH_CALL.filter((i) => rows.some((r) => r.item === i));
 }
 /**
  * 用最新的已發布告知產生連結。token 只在這裡回傳這一次。沒發布過就丟 notice_not_published；最新一版沒有真的聯絡 Email 就丟 old_notice。
@@ -368,7 +372,7 @@ export async function revokeInvite(q: Query, inviteId: unknown): Promise<void> {
 }
 /** 代為登記撤回；沒有代為同意的路。 */
 export async function withdrawFor(q: Query, id: unknown, item: unknown): Promise<void> {
-  if (!ITEMS.includes(item as Item)) throw new UserError("bad_item");
+  if (!WITH_CALL.includes(item as AnyItem)) throw new UserError("bad_item");
   await q("select iv.withdraw_for($1, $2)", [uuid(id), item]);
 }
 /** 寫處理結果。seen 是畫面上看到的結果（還沒處理是 null），和現在不同就丟 changed，不蓋掉別人寫的。回傳存好的樣子。 */
@@ -411,30 +415,36 @@ export async function visit(q: Query, token: unknown): Promise<Visit | null> {
 const isUuid = (v: unknown) => typeof v === "string" && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(v);
 /** 奇怪的字元不送進資料庫，免得出現別種錯誤。 */
 const looksRight = (token: unknown): token is string => typeof token === "string" && /^[\w-]{20,100}$/.test(token);
+/** 線上會議這一項，不管網站有沒有開放；token 要先確認過有效。 */
+const onCall = async (q: Query, token: string) => (await q("select granted, id, current from iv.invite_call($1)", [token]))[0] as Choice;
 async function choices(q: Query, token: string) {
   const rows: Row[] = await q("select item, granted, id, current from iv.invite_consents($1)", [token]);
+  if (callOpen()) rows.push({ item: "call", ...(await onCall(q, token)) });
   return Object.fromEntries(rows.map((r) => [r.item, { granted: r.granted, id: r.id, current: r.current }])) as Choices;
 }
-/** seen：打開頁面時看到的那一筆（Choice.id）。 */
-export type Answer = { item: Item; granted: boolean; seen: string | null };
+/** seen：打開頁面時看到的那一筆（Choice.id）。wording：線上會議才有，看到的是第幾版說明。 */
+export type Answer = { item: AnyItem; granted: boolean; seen: string | null; wording?: number };
 /**
  * 已經是那個狀態的不再寫（重送、連點），但看舊版告知的同意不算數，再同意要寫新的一筆。撤回一律照做。
  * 要同意但最後一筆不是 seen，就丟 changed，舊分頁或晚到的重送才不會把撤回的又變回同意。
+ * 線上會議還沒開放、或看到的不是現在這一版說明，也是 changed；撤回一樣照做。
  * 不能新增同意的其他原因：old_notice（連結不是最新版告知的）、candidate_closed、company_suspended。連結無效一律 bad_invite。
  */
 export async function answer(q: Query, token: unknown, answers: Answer[]): Promise<void> {
   if (!looksRight(token)) throw new UserError("bad_invite");
   const ok = Array.isArray(answers) && new Set(answers.map((a) => a?.item)).size === answers.length
-    && answers.every((a) => ITEMS.includes(a?.item) && typeof a.granted === "boolean" && (a.seen === null || isUuid(a.seen)));
+    && answers.every((a) => WITH_CALL.includes(a?.item) && typeof a.granted === "boolean" && (a.seen === null || isUuid(a.seen)));
   if (!ok) throw new UserError("bad_item");
   // 同一個連結一次只處理一張表單，連點才看得到前一次寫的
   await q("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`iv.invites:${sha(token)}`]);
   if (!(await q("select 1 from iv.invite_view($1)", [token]))[0]) throw new UserError("bad_invite");
   const now = await choices(q, token);
-  for (const { item, granted, seen } of answers) {
-    const last = now[item];
+  for (const { item, granted, seen, wording } of answers) {
+    const call = item === "call", last = call ? await onCall(q, token) : now[item];
+    if (call && granted && (!callOpen() || wording !== CALL_NOTICE.version)) throw new UserError("changed");
     if (last.id !== null && last.granted === granted && (!granted || last.current)) continue;
-    await q("select iv.invite_consent($1, $2, $3, $4)", [token, item, granted, seen]);
+    if (call) await q("select iv.invite_call_consent($1, $2, $3, $4)", [token, granted, seen, granted ? wording : null]);
+    else await q("select iv.invite_consent($1, $2, $3, $4)", [token, item, granted, seen]);
   }
 }
 /** 回傳要求的 id。同樣的要求還沒處理時再送一次，資料庫會回傳原本那一筆。delete 可以不寫內容，也不受 20 筆上限。 */

@@ -242,7 +242,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 - 在會議 App 裡按靜音，這裡的麥克風照收，因為我們看不到它的靜音。開始前要說，請人改按「停止收音」。
 - 只收聲音：不錄影、不截圖、不存音檔，和面對面一樣。
 
-**同意**（檢查在 `tests/call-consent.test.ts`、`tests/pages/call-consent.ts`；資料庫的提案是 `tests/proposed-call-consent.sql`，回復檔 `tests/proposed-call-consent-rollback.sql`，放進 `db/` 時叫 `NNNN_call_consent.sql`）
+**同意**（檢查在 `tests/call-consent.test.ts`、`tests/pages/call-consent.ts`；資料庫的規則在 `db/0016_call_consent.sql`，回復檔 `db/rollback/0016_call_consent.sql`）
 - 線上會議要 `transcript` 與 `call` 兩項都同意；`call` 是另外的一項，以前的逐字稿同意不沿用。沒有 `call`：不能開始、不能從面對面換過去、`way` 是 `call` 的句子不收也不能改說話者，都是 `no_call_consent`。面對面完全不看這一項。兩項都沒有時先說 `no_consent`。
 - 說明文字與版本在 `core/call.ts` 的 `CALL_NOTICE`，現在是草稿第 1 版：「線上面試時，會把電腦播放的聲音和面試官的麥克風轉成文字；不錄影，也不存聲音檔。」文字改了就把 `version` 與資料庫的 `iv.call_wording()` 一起加 1，之前的同意不算數。換新版告知的連結也一樣要重選。
 - **開關**：網站的環境變數 `OPENSAID_CALL`，剛好是 `on` 才開放，每個要求重新看。**負責人核定文字之前不能打開**，也不發布打開線上會議的 App（編譯時的同名變數）。沒打開時告知頁不出現這一項、不能預收同意（`changed`）、查詢的 `call` 是 `false`、開始是 `no_call_consent`；撤回照樣寫得進。關掉開關對正在進行的線上會議等於撤回。

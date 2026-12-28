@@ -3,7 +3,8 @@ import { notFound } from "next/navigation";
 import { Form } from "../../../components/form.tsx";
 import { Shell } from "../../../components/shell.tsx";
 import { ai } from "../../../core/ai.ts";
-import { candidate, ITEMS, losing, notices, type Candidate, type Item } from "../../../core/candidates.ts";
+import { callOpen } from "../../../core/call.ts";
+import { candidate, ITEMS, losing, notices, WITH_CALL, type AnyItem, type Candidate } from "../../../core/candidates.ts";
 import { UserError } from "../../../core/errors.ts";
 import { people } from "../../../core/hiring.ts";
 import { context } from "../../../core/session.ts";
@@ -20,16 +21,22 @@ const KIND = { correct: "要求更正資料", review: "要求由人重新評估"
 const WITHOUT = {
   transcript: "沒有同意時，不能記錄逐字稿，請改用手動方式面試。",
   ai_score: "沒有同意時，不能把資料送給 AI，追問和評分都由人來做。",
-  keep: "沒有同意時，結案後不能為了以後的職缺留用資料。"
+  keep: "沒有同意時，結案後不能為了以後的職缺留用資料。",
+  call: "這一項和逐字稿都同意，才能用線上會議收音。現在請改用面對面或手動記錄，不影響應徵。"
 } as const;
-const said = ({ granted, at, current }: Candidate["consents"][Item]) =>
+const said = ({ granted, at, current }: Candidate["consents"][AnyItem]) =>
   granted === null ? "還沒回答" : `${!granted ? "不同意或已撤回" : current ? "同意" : "同意過舊的說明，現在不算數"}${at ? `（${when(at)}）` : ""}`;
 /** 這一項現在能不能用。先看應徵者的狀態，再看同意。 */
-function effect({ status, consents }: Candidate, i: Item) {
+function effect({ status, consents }: Candidate, i: AnyItem) {
   const { granted, current } = consents[i];
   if (status !== "active" && i !== "keep") return "這位應徵者已結案或停用，這一項現在不會再用到。";
   if (granted && current) return null;
   return granted ? `公司更新了告知，需要重新同意。${status === "active" ? "請本人用最新的連結重新選擇。" : ""}${WITHOUT[i]}` : WITHOUT[i];
+}
+/** 面試官看到的線上會議：只說能不能用，不說是誰不同意。 */
+function online({ status, consents: { transcript, call } }: Candidate) {
+  const ok = status === "active" && [transcript, call].every((c) => c.granted && c.current);
+  return ok ? "可以用線上會議收音。" : "目前不能用線上會議收音，可以改用面對面或手動記錄，不影響應徵。";
 }
 
 export default async function One({ params }: { params: Promise<{ id: string }> }) {
@@ -39,6 +46,7 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
     const c = await candidate(q, id);
     return c.lead ? { c, notice: (await notices(q))[0], staff: await people(q), lost: await losing(q, id) } : { c, notice: undefined, staff: [], lost: [] };
   }).catch((e) => { if (e instanceof UserError) notFound(); throw e; });
+  const open = callOpen();
   const head = (
     <div>
       <div className="head"><h1>{c.name}</h1><span className={`chip ${TONE[c.status]}`}>{STATUS[c.status]}</span></div>
@@ -60,7 +68,10 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
       <section className="card"><h2>履歷</h2><p className="long">{c.resume.body || "負責人還沒有貼上履歷。"}</p></section>
       <section className="card">
         <h2>應徵者同意了什麼</h2>
-        <ul className={css.facts}>{ITEMS.map((i) => <li key={i}><strong>{ITEM[i]}</strong><span>{said(c.consents[i])}。{effect(c, i)}</span></li>)}</ul>
+        <ul className={css.facts}>
+          {ITEMS.map((i) => <li key={i}><strong>{ITEM[i]}</strong><span>{said(c.consents[i])}。{effect(c, i)}</span></li>)}
+          {open && <li><strong>{ITEM.call}</strong><span>{online(c)}</span></li>}
+        </ul>
       </section>
     </Shell>
   );
@@ -110,7 +121,8 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
       <section className="card stack">
         <h2 className={css.tight}>應徵者同意了什麼</h2>
         <p>只有應徵者本人能同意。本人用別的方式（例如電話）告訴你要撤回時，請在這裡登記。</p>
-        {ITEMS.map((i) => (
+        {/* 還沒開放線上會議就不出現；以前回答過的仍然看得到，也撤回得了 */}
+        {(open || c.consents.call.at ? WITH_CALL : ITEMS).map((i) => (
           <fieldset key={i} className={css.item}>
             <legend>{ITEM[i]}</legend>
             <p>{said(c.consents[i])}</p>

@@ -63,7 +63,7 @@ export async function deleteCandidate(q: Query, id: unknown, name: unknown): Pro
 }
 
 // ---- 匯出 ----
-const ITEM: Record<string, string> = { transcript: "逐字稿", ai_score: "AI 輔助", keep: "結束後留用資料" };
+const ITEM: Record<string, string> = { transcript: "逐字稿", ai_score: "AI 輔助", keep: "結束後留用資料", call: "線上面試轉成文字" };
 const ASKED: Record<string, string> = { correct: "要求更正資料", review: "要求由人重新評估", delete: "要求刪除資料" };
 const CHOICE: Record<string, string> = { hire: "錄取", again: "再面試", no: "不錄取" };
 const MODE: Record<string, string> = { room: "面對面", call: "線上會議", manual: "手動" };
@@ -74,7 +74,7 @@ const list = (columns: Record<string, string>, from: string, order: string) =>
 /** 一次查詢讀完：交出草稿、回覆要求不會等匯出，分幾次讀就不是同一刻的內容。只讀交過的分數。 */
 const ALL = `select t.name as company, j.title as job, c.name, c.email, iv.owes_scores(c.id) as locked, (select body from iv.resumes where candidate_id = c.id) as resume,
   (select contact_email from iv.notices where published_at is not null order by version desc limit 1) as contact,
-  ${list({ item: "x.item", granted: "x.granted", at: time("x.at"), version: "n.version" }, "iv.consents x join iv.notices n on n.id = x.notice_id where x.candidate_id = c.id", "x.seq")} as consents,
+  ${list({ item: "x.item", granted: "x.granted", at: time("x.at"), version: "n.version", wording: "x.wording" }, "iv.consents x join iv.notices n on n.id = x.notice_id where x.candidate_id = c.id", "x.seq")} as consents,
   ${list({ kind: "x.kind", body: "x.body", at: time("x.created_at"), result: "x.result", by: "m.name" }, "iv.requests x left join iv.memberships m on m.tenant_id = x.tenant_id and m.account_id = x.handled_by where x.candidate_id = c.id", "x.created_at, x.id")} as requests,
   ${list({ id: "i.id", mode: "i.mode", version: "s.version", start: time("i.started_at"), end: time("i.ended_at") }, "iv.interviews i join iv.standards s on s.id = i.standard_id where i.candidate_id = c.id and i.started_at is not null", "i.started_at, i.id")} as interviews,
   ${list({ of: "x.interview_id", speaker: "x.speaker", text: "x.text", ms: "x.start_ms" }, "iv.lines x join iv.interviews i on i.id = x.interview_id where i.candidate_id = c.id", "x.start_ms, x.end_ms, x.created_at, x.id")} as lines,
@@ -88,7 +88,7 @@ const ALL = `select t.name as company, j.title as job, c.name, c.email, iv.owes_
 
 /** 第幾場、什麼時候、用哪一版標準；沒有內部編號。 */
 const label = (i: Row, n: number) => `第 ${n + 1} 場（${i.start}${i.end ? ` 到 ${i.end}` : "，還沒結束"}，${MODE[i.mode]}`;
-const consent = (x: Row) => `${x.granted ? "同意" : "不同意"}（第 ${x.version} 版告知）`;
+const consent = (x: Row) => `${x.granted ? "同意" : "不同意"}（第 ${x.version} 版告知${x.wording ? `、第 ${x.wording} 版線上面試說明` : ""}）`;
 
 function copy(x: Row): string {
   const who: Record<string, string> = { candidate: "你", interviewer: "面試官", unknown: "不確定" };

@@ -38,7 +38,12 @@ pub struct Sides { pub candidate: String, pub interviewer: String }
 
 /// 一句話；時間從伺服器的 started_at 算起
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Line { pub client_id: String, pub speaker: Speaker, pub text: String, pub start_ms: i64, pub end_ms: i64 }
+pub struct Line {
+    pub client_id: String, pub speaker: Speaker, pub text: String, pub start_ms: i64, pub end_ms: i64,
+    /// 這一句是怎麼收的；舊版 App 存在電腦裡的沒有寫，由公司照那一場的方式決定
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<Way>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -94,7 +99,13 @@ pub enum Ask {
     End { interview: String },
 }
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct Look { pub status: String, pub transcript: bool, pub terms: Vec<String>, pub last_ms: i64 }
+pub struct Look {
+    pub status: String, pub transcript: bool,
+    /// 能不能用線上會議收音；舊的網站沒有這一項，當作不能
+    #[serde(default)]
+    pub call: bool,
+    pub terms: Vec<String>, pub last_ms: i64,
+}
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reply { Look(Look), Started(SystemTime), Saved(Vec<String>), Done }
 /// Offline 是「留著再試」：連不上、伺服器一時不行、看不懂的回覆
