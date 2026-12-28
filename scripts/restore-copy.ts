@@ -1,9 +1,9 @@
 // 邏輯備份與還原（約定見 tests/ops/RESTORE.md）。平常靠 Neon 的時間點還原；這是另外一份，Neon 整個不能用時才靠它。
-// 目前只有演練的檢查在用。要排程執行時，由寫功能的人搬到 scripts/，連線用資料庫擁有者的帳號。
+// 由 scripts/restore.ts 的 backup 與 load 執行，連線用資料庫擁有者的帳號。
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Db, Query } from "../../core/db.ts";
+import type { Db, Query } from "../core/db.ts";
 
 export type Manifest = { at: string; shape: string; tables: Record<string, { rows: number; hash: string }> };
 const name = (s: string) => { if (!/^[a-z_]+$/.test(s)) throw new Error("bad name"); return s; };
@@ -45,8 +45,8 @@ export async function backup(on: Db, dir: string): Promise<Manifest> {
   });
 }
 
-/** 還原到剛套用同一版 db/*.sql 的空資料庫。全部在一個交易裡，有一點不對就整個取消。兩個開關一律停止，等人確認過再開。 */
-export async function restore(on: Db, dir: string): Promise<Manifest> {
+/** 還原到剛套用同一版 db/*.sql 的空資料庫。全部在一個交易裡，有一點不對就整個取消。最後在同一個交易裡關起來（shut），所以還原好的資料庫沒有一刻是開放的。 */
+export async function restore(on: Db, dir: string, shut: (q: Query) => Promise<void>): Promise<Manifest> {
   const m = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")) as Manifest;
   const data = Object.fromEntries(Object.entries(m.tables).map(([t, x]) => {
     const rows = JSON.parse(readFileSync(join(dir, `${name(t)}.json`), "utf8")) as string[];
@@ -84,43 +84,8 @@ export async function restore(on: Db, dir: string): Promise<Manifest> {
     for (const r of await q(`select s.oid::regclass::text as s, c.relname::text as t, a.attname::text as c from pg_class s join pg_depend d on d.objid = s.oid and d.classid = 'pg_class'::regclass and d.deptype in ('a', 'i') and d.refclassid = 'pg_class'::regclass
       join pg_class c on c.oid = d.refobjid join pg_attribute a on a.attrelid = c.oid and a.attnum = d.refobjsubid where s.relkind = 'S' and s.relnamespace = 'iv'::regnamespace`))
       await q(`select setval($1::regclass, coalesce(max(${name(r.c)}), 0) + 1, false) from iv.${name(r.t)}`, [r.s]);
-    await q("insert into iv.ops_switches (name, stopped, changed_at, changed_by) values ('ai', true, now(), 'restore'), ('signup', true, now(), 'restore') on conflict (name) do update set stopped = true, changed_at = now(), changed_by = 'restore'");
     if ((await shape(q)) !== m.shape) throw new Error("the schema changed while restoring");
+    await shut(q);
   });
   return m;
 }
-
-/** 備份之後才發生、還原會倒退回去的個資決定。從舊的資料庫（還讀得到的話）找，只有代號。 */
-export type Since = { deleted: string[]; withdrawn: { candidate: string; item: string }[]; invites: string[]; devices: string[];
-  /** 停用的成員與公司、被移出的職缺成員與面試官：不補做的話，離職的人又進得來 */
-  members: string[]; companies: string[]; jobs: string[]; assignments: string[] };
-export const since = (old: Db, at: string): Promise<Since> => old.tx(async (q) => {
-  const ids = async (sql: string) => (await q(sql, [at])).map((r) => r.id as string);
-  return {
-    // 稽核的對象第一段是應徵者代號
-    deleted: await ids("select distinct split_part(target, ':', 1) as id from iv.audit where action = 'candidates.delete' and at >= $1"),
-    // 只看最後一次的選擇：撤回之後又重新同意的不算
-    withdrawn: (await q("select candidate, item from (select distinct on (candidate_id, item) candidate_id::text as candidate, item, granted, at from iv.consents order by candidate_id, item, seq desc) c where not granted and at >= $1", [at])) as Since["withdrawn"],
-    members: (await q("select tenant_id || ':' || account_id as id from iv.memberships where not active")).map((r) => r.id as string),
-    companies: (await q("select id::text from iv.tenants where status = 'suspended'")).map((r) => r.id as string),
-    jobs: await ids("select distinct target as id from iv.audit where action = 'job_members.delete' and at >= $1 and not exists (select 1 from iv.job_members m where m.job_id || ':' || m.account_id = target)"),
-    assignments: await ids("select distinct target as id from iv.audit where action = 'assignments.delete' and at >= $1 and not exists (select 1 from iv.assignments m where m.candidate_id || ':' || m.account_id = target)"),
-    invites: await ids("select id::text from iv.invites where revoked_at >= $1"),
-    devices: await ids("select id::text from iv.devices where revoked_at >= $1")
-  };
-});
-/** 在還原好的資料庫補做：刪掉的再刪一次、撤回的再撤回一次、作廢的連結與裝置再作廢一次。重複執行沒有影響。 */
-export const redo = (on: Db, s: Since): Promise<void> => on.tx(async (q) => {
-  const list = (x: string[]) => [JSON.stringify(x)];
-  await q("delete from iv.candidates where id::text in (select jsonb_array_elements_text($1::jsonb))", list(s.deleted));
-  await q("update iv.invites set revoked_at = now() where revoked_at is null and id::text in (select jsonb_array_elements_text($1::jsonb))", list(s.invites));
-  await q("update iv.devices set revoked_at = now() where revoked_at is null and id::text in (select jsonb_array_elements_text($1::jsonb))", list(s.devices));
-  await q("update iv.tenants set status = 'suspended' where status <> 'suspended' and id::text in (select jsonb_array_elements_text($1::jsonb))", list(s.companies));
-  await q("update iv.memberships set active = false where active and tenant_id || ':' || account_id in (select jsonb_array_elements_text($1::jsonb))", list(s.members));
-  await q("delete from iv.job_members where job_id || ':' || account_id in (select jsonb_array_elements_text($1::jsonb))", list(s.jobs));
-  await q("delete from iv.assignments where candidate_id || ':' || account_id in (select jsonb_array_elements_text($1::jsonb))", list(s.assignments));
-  // 照上一次同意時看到的告知記；從來沒有同意過的，沒有東西要撤回
-  await q(`insert into iv.consents (tenant_id, candidate_id, item, granted, notice_id)
-    select c.tenant_id, c.candidate_id, c.item, false, c.notice_id from (select distinct on (candidate_id, item) * from iv.consents order by candidate_id, item, seq desc) c
-      join jsonb_to_recordset($1::jsonb) as w (candidate uuid, item text) on w.candidate = c.candidate_id and w.item = c.item where c.granted`, [JSON.stringify(s.withdrawn)]);
-});

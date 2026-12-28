@@ -551,25 +551,31 @@ idle(): Promise<void>;                                           // 所有還沒
 - `/pay/sweep` 與 `/closing/sweep` 每次最後叫 `flush()`，不管有沒有開放付款、有沒有做成；回覆不變，沒有密碼的不能觸發。
 - `/pay/sweep` 的 `maxDuration` 要夠：排程最多 170 秒，加上通知全部卡住時多等的，還要留 10 秒。現在的 `flush()` 最多 15 秒，所以至少 195 秒；平台的方案不給這麼久，就縮短 `flush()`。
 - 通知同時最多占用一條資料庫連線。逾時的那一筆沒有真的結束前也算占用，不能再開；其他的先記在記憶體，資料庫有空再一起補記（同一個交易、一筆一次），次數與訂單編號不能少。排隊的不算 `db_down`，真的連不上或卡住才算。
-- **已知限制：回應之後的背景工作可能不會做完**。`tell` 不等，平台在回應後停掉程序時，連 `alert_add` 都可能沒寫進資料庫，那一次就漏記。只有兩個排程會等：它們最後的 `flush()` 會等同一個程序裡還沒做完的 `tell`。所以：
-  - 不會漏的：`pay_stuck` 每次排程都從資料庫重新算；排程裡發生的 `pay_error`、`pay_config`。
-  - 可能漏的：網頁與 AI 要求裡的 `db_down`、`db_error`、`page_error`、`ai_failed`、`ai_usage_lost`、`mail_failed`、`sweep_stopped`、`pay_error`。其中 `ai_failed` 與 `sweep_stopped` 連平台記錄都沒有。
-  - 部署在會停掉背景工作的平台之前要改好：請求裡的 `tell` 用 `next/server` 的 `after()` 登記，讓平台等它；寫進資料庫排第一，寄信在後，沒寄成的由排程補。`after()` 也不保證（超過 `maxDuration` 或程序被停就沒了），所以每種錯誤都要另外印一行只有代碼的記錄，當作最後的依據。現在還沒有做。
+- **回應送出之後也要寫完**（`tests/ops-after.test.ts`）：在要求裡叫的 `tell`，每一次都用 `next/server` 的 `after()` 交給平台等；`onRequestError` 裡不能用 `after()`，改交給它底下的 `waitUntil`。使用者不等通知：回應先送出，通知才寫。寫進資料庫排第一，寄信在後；寄送卡住時平台最多等到 `wait` 到期，沒寄成的由排程補。排程腳本裡兩個都沒有，照常執行、不出錯。
+- `after()` 也不保證：超過 `maxDuration` 或程序被強制停掉就沒了。所以 `ai_failed`、`sweep_stopped` 發生時，另外在平台的記錄印剛好一行 `[ai] ai_failed`、`[pay] sweep_stopped`，只有固定的字，通知寫不進資料庫時也要有；其他代碼原本就有自己的一行。檢查用的是平台的替身，真的平台要做「上線要做」第 3 項才算數。
 - 整個網站掛掉、排程完全沒跑而又沒有人下單時，這裡不會響：要在部署平台或外部另外設一個檢查。
 
 ### 備份與還原
-步驟、時間與還原後一定要補做的事見 `tests/ops/RESTORE.md`；`tests/ops-restore.test.ts` 在本機 Postgres 從頭演練一次。真的 Neon 演練在上線前做。
+總表（哪些決定會倒退、怎麼補、資料從哪裡來）、步驟與時間見 `tests/ops/RESTORE.md`。`tests/ops-restore.test.ts` 查備份與還原；`tests/ops-restore-redo.test.ts` 真的走一次：備份、做完總表每一件事、還原、補做、開放，再用每個人的身分比對，看得到的與算數的同意都不能比出事前多。真的 Neon 演練在上線前做。
+
+- **還原出來的一定是關著的**：收回 `iv_app`、`iv_pay`、`iv_job` 對 `iv` 的使用權，網址換過來也讀不到任何東西。`load` 在同一個交易裡關；Neon 的分支要自己 `close`，漏了這一步沒有別的東西擋得住。
+- **開放的條件**：最後一次 `close` 之後補做過，而且沒有問題；有問題的，要有人加 `--confirm` 並寫理由。沒補做過，寫理由也不能開。誰在什麼問題下開放的，留在 `iv_restore.log`。
+- **紀錄檔**不隨資料庫還原，只有種類、編號、時間。每次都從現在的狀態重新算，不是照稽核接著讀，所以晚提交的交易不會漏。讀不到、壞了、斷了一段、對不上網站，都是問題，不能當成沒有要補的。還原出來、還沒開放的資料庫不能記，不然中間那一段會被蓋掉。
+- 補做只收緊、不放寬、可以重複執行，全部在一個交易裡；不呼叫綠界，也不寄信。
+- 新增一種「收緊」的決定時（新的撤回、停用、作廢），要同時加進 `scripts/restore.sql` 的 `iv_restore.facts()`、`scripts/restore.ts` 的補做、`RESTORE.md` 的總表與那個檢查。
+- `scripts/restore.sql` 在自己的 schema `iv_restore`，不占 `db/` 的編號，也不改 `iv` 的表；`iv_journal` 只執行得了三個只回編號與時間的函式。改了 `iv` 裡它用到的欄位，要重新 `install`。
 
 **上線要做**
 1. 套用 0011，再上新版。替每位營運人員開一個 `NOINHERIT`、只屬於 `iv_ops` 的登入帳號；密碼不經過聊天，也不進網站環境。
 2. 用那個帳號跑 `status`、`stuck`、`log`，再實際停一次 AI 與登記、看到畫面寫暫停、恢復。
 3. 選寄送服務，寫一個 `Sender` 接上，設 `ALERT_TO`；在正式平台上故意讓一個錯誤發生，之後不再送任何要求，確認 `iv.alerts` 有那一筆（背景工作沒有被停掉）、信收得到、內容只有代碼。
 4. 部署平台另外設網站與 `/pay/sweep` 的存活檢查。
-5. 照 `RESTORE.md` 在 Neon 還原一次，記下實際花的時間。
+5. 執行 `scripts/restore.ts install`，開只屬於 `iv_journal` 的登入帳號，排好 `journal`（建議每 5 分鐘）；故意讓它失敗一次，確認有人會知道。
+6. 照 `RESTORE.md` 在 Neon 還原一次，從 `stop` 做到 `open`，記下實際花的時間。
 
-**要 Sean 決定**：用哪個寄送服務、通知寄到哪個信箱；Neon 方案的保留天數；要不要另存一份邏輯備份、放哪裡、留幾天（不能比各公司告知裡最短的備份天數長，有公司填 0 時怎麼辦）；只剩舊備份、不知道誰刪過資料時怎麼通知各公司；除了 Sean 還有誰能有營運帳號。
+**要 Sean 決定**：紀錄檔放哪一台電腦或服務、多久記一次、留多久；用哪個寄送服務、通知寄到哪個信箱；Neon 方案的保留天數；要不要另存一份邏輯備份、放哪裡、留幾天（不能比各公司告知裡最短的備份天數長，有公司填 0 時怎麼辦）；只剩舊備份、不知道誰刪過資料時怎麼通知各公司；除了 Sean 還有誰能有營運帳號。
 驗收：`node tests/ops-verify.ts`，全過才印 `VERIFY cases=N`。
 
 ## 範圍
 `db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`scripts/`、`components/`、`next.config.mjs`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
-`ivw:jobs`→`app/jobs/`、`core/standards.ts`；`ivw:candidates`→`app/candidates/`、`app/c/`、`core/candidates.ts`；`ivw:live`→`app/api/desk/`、`app/interviews/`、`core/live.ts`；`ivw:desktop`→`desktop/`；`ivw:score`→`app/scores/`、`core/scores.ts`；`ivw:decide`→`app/compare/`、`core/decisions.ts`；`ivw:quota`→`core/quota.ts`；`ivw:pay`→`app/pay/`、`core/pay.ts`；`ivw:signup`→`app/signup/`、`core/signup.ts`；`ivw:closing`→`app/closing/`、`core/closing.ts`，以及首頁、應徵者名單與應徵者頁連到它的連結；`ivw:ops`→`scripts/ops.ts`、`core/alert.ts`（沒有 `app/ops/`）。各自的測試是 `tests/<名稱>*.test.ts` 與 `tests/pages/<名稱>*.ts`，伺服器動作放在各自資料夾的 `actions.ts`。
+`ivw:jobs`→`app/jobs/`、`core/standards.ts`；`ivw:candidates`→`app/candidates/`、`app/c/`、`core/candidates.ts`；`ivw:live`→`app/api/desk/`、`app/interviews/`、`core/live.ts`；`ivw:desktop`→`desktop/`；`ivw:score`→`app/scores/`、`core/scores.ts`；`ivw:decide`→`app/compare/`、`core/decisions.ts`；`ivw:quota`→`core/quota.ts`；`ivw:pay`→`app/pay/`、`core/pay.ts`；`ivw:signup`→`app/signup/`、`core/signup.ts`；`ivw:closing`→`app/closing/`、`core/closing.ts`，以及首頁、應徵者名單與應徵者頁連到它的連結；`ivw:ops`→`scripts/ops.ts`、`scripts/restore*`、`core/alert.ts`（沒有 `app/ops/`）。各自的測試是 `tests/<名稱>*.test.ts` 與 `tests/pages/<名稱>*.ts`，伺服器動作放在各自資料夾的 `actions.ts`。
