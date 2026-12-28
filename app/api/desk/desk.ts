@@ -53,12 +53,15 @@ const OVER = ["candidate_closed", "no_consent", "no_call_consent", "not_live"];
 /** 其他規則擋下來的（內容不對、沒有這一句）同意之後再說；不是規則擋的，例如連不上資料庫，照原樣丟 */
 const later = (e: unknown) => { const code = e instanceof UserError ? e.code : (e as Error)?.message; return Object.hasOwn(MESSAGES, code) && !OVER.includes(code); };
 
+/** 試著做一次時用的內容：每一句的字換成一個記號。取消了，資料庫的底層紀錄還是會留，所以原來的字不能送進去 */
+const masked = (body: Record<string, unknown>) => ({ ...body, ...(Array.isArray(body.lines) && { lines: body.lines.map((l) => (l && typeof l.text === "string" && l.text.trim() ? { ...l, text: "…" } : l)) }) });
+
 /** 每個路徑的變數不同；沒有變數時 Next 給的 params 是 undefined */
 type At<P> = { params: Promise<P> };
 /** auth：這次帶來的裝置憑證，只用來問是哪一台。listening：App 說麥克風正開著（?listening=1），其他值都不算 */
 type Asked = { q: Query; who: Staff; auth: string | null; listening: boolean; id: string; line: string; body: Record<string, unknown> };
 /** 先核對憑證再讀內容，再看同意了說明與條款沒有（進行中的那一場例外，見 core/legal.ts 的 blocked）；f 在一個交易裡執行，回傳要給 App 的內容。after 在交易外整理回覆。
- * over：只差同意時，先問這一場是不是已經不能再記錄（CONTRACT.md「不能再記錄的先說」）：是就丟 OVER 裡的代碼，或直接回要說的內容；不是就回 null。true 是照做一次 f 再取消，規則才和平常同一套。 */
+ * over：只差同意時，先問這一場是不是已經不能再記錄（CONTRACT.md「不能再記錄的先說」）：是就丟 OVER 裡的代碼，或直接回要說的內容；不是就回 null。true 是照做一次 f 再取消，規則才和平常同一套，字先換掉。 */
 export const desk = <R extends object, P extends { id?: string; line?: string } = object>(f: (a: Asked) => Promise<R>, after: (r: R) => object = (r) => r, over?: true | ((a: Asked) => Promise<object | null>)) => (request: Request, at: At<P>) =>
   reply(async () => {
     const auth = request.headers.get("authorization"), who = await deviceOwner(auth), listening = new URL(request.url).searchParams.get("listening") === "1";
@@ -68,7 +71,7 @@ export const desk = <R extends object, P extends { id?: string; line?: string } 
       if (!why) return { did: await f(a) };
       // 不是我的那一場照樣說找不到；名單沒有 id
       if (id) await assigned(q, id);
-      const said = id && over ? await (over === true ? f(a).then(() => null) : over(a)).catch((e) => { if (later(e)) return null; throw e; }) : null;
+      const said = id && over ? await (over === true ? f({ ...a, body: masked(body) }).then(() => null) : over(a)).catch((e) => { if (later(e)) return null; throw e; }) : null;
       // 丟錯，試著寫的也一起取消
       if (!said) throw new UserError(why);
       return { said };

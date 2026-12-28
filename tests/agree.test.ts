@@ -320,6 +320,22 @@ describe("沒有同意之前，伺服器全部擋下，一個字都不存", () =
     assert.deepEqual(await words(live.id), ["先前的一句"]);
     assert.equal(await desk(token, "DELETE", "app/api/desk/session"), "好");
   });
+
+  test("還沒同意就送來的字，連試著寫再取消也不行：資料庫一次都沒有看到", async () => {
+    const c = await firm(), live = await meet(c, "live"), token = await app(c.iv);
+    // 一看到這句就丟一個不認得的錯，不會被當成同意的代碼
+    await sys("create function iv.saw() returns trigger language plpgsql as $$ begin if new.text like '%不能進資料庫%' then raise exception 'saw_it'; end if; return new; end $$");
+    await sys("create trigger a_saw before insert on iv.lines for each row execute function iv.saw()");
+    try {
+      assert.equal(await desk(token, "POST", `${ROOM}/lines`, { id: live.id }, { lines: [line("不能進資料庫")] }), "409 agree_first");
+      // 規則照樣查得到
+      await sys("update iv.interviews set status = 'ended' where id = $1", [live.id]);
+      assert.equal(await desk(token, "POST", `${ROOM}/lines`, { id: live.id }, { lines: [line("不能進資料庫")] }), "409 not_live");
+    } finally {
+      await sys("drop trigger a_saw on iv.lines");
+      await sys("drop function iv.saw()");
+    }
+  });
 });
 
 // ---- 不用同意就能做的 ----
