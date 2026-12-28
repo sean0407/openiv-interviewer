@@ -44,7 +44,7 @@ export const SAY: Record<string, string> = {
   leave_gap: "這家公司在等待刪除，但有一段沒有記到：那段時間可能取消了，也可能已經刪完。先問這家公司，問到之前不要重開 /leave/sweep",
   leave_mark: "沒有 LEAVE_MARK_KEY，這家公司的統編沒有留下比對值，之後同一個統編回來會再送一次試用。設好和網站同一把再從還原那一步重來，或確認過就算了",
   gone_by_hand: "公司刪除之後收到過這筆錢，但資料庫裡沒有這張訂單，或狀態對不起來：到綠界後台核對，由人決定退款或開發票",
-  tax_by_hand: "備份之後對這家公司做過的統編指令，紀錄檔不記號碼與 Email：redo --yes 之後，照工單用 scripts/ops.ts tax-release（release）或 tax-set（set）原樣重做，理由 restored，照這裡列的順序一行一行做，再 redo 一次。做完之前不能恢復註冊，這家公司也不能刪",
+  tax_by_hand: "備份之後對這家公司做過的統編指令，紀錄檔不記號碼與 Email：redo --yes 之後，照工單用 scripts/ops.ts tax-release（release）或 tax-set（set）原樣重做，理由 restored，照這裡列的順序一行一行做，每一次加上 stuck 列出來的 --redo 編號，再 redo 一次。做完之前不能恢復註冊，這家公司也不能刪",
   not_booked: "紀錄檔裡沒有這一次補做（可能提交後、換上紀錄檔之前斷電），或 JOURNAL_FILE 沒有設、指到別的檔。同一行 redo --yes 再執行一次，再開放",
   journal_exists: "紀錄檔已經在了，不能加 --new", journal_busy: "另一個 journal 正在執行，或紀錄檔剛剛變了，再執行一次",
   site_closed: "這個資料庫正在還原、還沒開放，不能記", database_went_back: "資料庫比紀錄檔舊，可能還原過卻沒有補做。先不要記，也不要換新檔",
@@ -214,7 +214,7 @@ async function again(on: Db, file: string, j: Journal | null, { stopped, damaged
       await q("update iv.pay_invoices set tries = 1 where status = 'todo' and tries = 0");
       if (j) { await refunds(q, j, damaged, problems, done); await gone(q, j, problems, done); }
       await remains(q, kept, !!window, (key ?? "").length >= 32, (was?.detail.problems ?? []) as Redone["problems"], problems);
-      for (const x of await q("select company::text as id, kind as state from iv.tax_redo where done_run is null order by at, run")) problems.push({ code: "tax_by_hand", id: x.id, state: x.state });
+      for (const x of await q("select company::text as id, kind as state from iv.tax_redo where done_at is null order by at, run")) problems.push({ code: "tax_by_hand", id: x.id, state: x.state });
       const touched = JSON.stringify(all.filter((x) => ["member", "member_ops", "not_admin"].includes(x.kind)).map((x) => x.id.split(":")[0]));
       for (const t of await q("select t.id::text as id from iv.tenants t where t.status = 'active' and t.id::text in (select jsonb_array_elements_text($1::jsonb)) and not exists (select 1 from iv.memberships m where m.tenant_id = t.id and m.is_admin and m.active) order by 1", [touched])) problems.push({ code: "no_admin", id: t.id });
 

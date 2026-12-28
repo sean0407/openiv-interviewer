@@ -44,7 +44,7 @@ stuck 的種類是 deleted 的：公司已經刪了才收到的錢。先到綠�
   close-deleted <訂單編號> kept <發票號碼> <開立時間>
 收下之後才退款的不會列在 stuck：在後台退款並作廢那張發票，再用一次 close-deleted <訂單編號> refunded
 種類是 held 的：統編取消了，發票停著。先到綠界後台用訂單編號查；沒開過的自己開好，再用 invoice-hand 記。不處理的話，那家公司刪不掉
-還原之後要照工單重做的統編指令列在 stuck 最後面：從第一行開始，照順序原樣再打一次，理由用 restored；做完才能恢復註冊
+還原之後要照工單重做的統編指令列在 stuck 最後面：從第一行開始，照順序原樣再打一次，理由用 restored，加上那一行的 --redo <編號>；打錯了，用同一個編號再打一次對的。做完才能恢復註冊
 還原之後，或已經在綠界後台退過而這裡對不起來的退款；先在綠界後台看到結果。只改資料庫，不會送退款
   settle-refund <訂單編號> refunded［<綠界交易編號> <付款時間>，這裡還沒付款的才要］
   settle-refund <訂單編號> refunded-kept｜not-refunded
@@ -94,7 +94,7 @@ const COMPANY = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i, TAX = /^\d{8}$/;
 type Plan = { action: string; target: string | null; look?: (q: Query, run: string) => Promise<string[]>; done?: string; go: (q: Query, run: string, reason: string | null) => Promise<string[]> };
 
 /** 看不懂就是 null。 */
-function plan([what, ...a]: string[], reveal: boolean): Plan | null {
+function plan([what, ...a]: string[], reveal: boolean, redo: string | null): Plan | null {
   const [x = "", y = "", z = "", v = ""] = a, n = a.length;
   /** 找不到就沒有東西好說，原因由 go 說。 */
   const change = (from: string, key: string, to: string) => async (q: Query, run: string) => {
@@ -110,11 +110,9 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
       return [];
     }
   });
-  /** 還原後重做時，公司可能是備份之後才註冊的。 */
-  const tax = (to: string) => async (q: Query, run: string) => {
-    const lines = await change("ops_tax", x, to)(q, run);
-    return lines.length ? lines : ["這家公司不在這個資料庫。還原之後輪到它重做時才能做：tax-release 只把還保留著的統編換成這個 Email，沒有保留就只記做過；tax-set 只記做過"];
-  };
+  /** 還原後重做時，公司可能是備份之後才註冊的，不在這個資料庫。 */
+  const away = async (q: Query, run: string) => !(await q("select 1 from iv.ops_tax($1, $2)", [run, x])).length;
+  const fix = redo && `打錯的話，做下一項之前（最後一項是恢復註冊之前），用同一個 --redo ${redo} 把對的再打一次，就會改過來。`;
   switch (what) {
     case "orders": return n !== 1 ? null : { action: reveal ? "orders.reveal" : "orders", target: x, go: async (q, run) => (await q("select * from iv.ops_orders($1, $2)", [run, x])).map(show) };
     case "company": return n !== 1 ? null : {
@@ -134,7 +132,7 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
       const rows = await q("select kind, trade_no, since from iv.pay_stuck(now())"), gone = new Map((await q("select * from iv.ops_gone($1)", [run])).map((r) => [r.trade_no, r.early as boolean | null]));
       const left = await q("select * from iv.ops_tax_left($1)", [run]);
       return [...rows.map((r) => show(r.kind === "deleted" ? { ...r, early: GONE[String(gone.get(r.trade_no) ?? null)] } : r)),
-        ...left.map((r) => `還原後照順序重做：tax-${r.kind}｜公司代號：${r.company}｜原本做的時間：${when(r.at)}`)];
+        ...left.map((r) => `還原後照順序重做：tax-${r.kind}｜公司代號：${r.company}｜原本做的時間：${when(r.at)}｜加上 --redo ${r.run}`)];
     } };
     case "log": return n > 1 || (n === 1 && !(/^\d{1,3}$/.test(x) && Number(x) >= 1 && Number(x) <= 500)) ? null : {
       action: "log", target: null,
@@ -171,13 +169,21 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
     }
     case "tax-release": return n !== 3 || !COMPANY.test(x) || !TAX.test(y) || !/^\S+@\S+$/.test(z) ? null : {
       action: "tax.release", target: x,
-      look: tax("沒有統編，不能購買，其他照常；統編保留給你打的那個 Email 開通，別人都不行。已經保留的，是換成這個 Email"),
-      done: "統編已經保留。請對方用那個 Email 照一般流程註冊。",
-      go: async (q, run) => { await q("select iv.ops_tax_release($1, $2, $3, $4)", [run, x, y, z]); return []; }
+      look: change("ops_tax", x, "沒有統編，不能購買，其他照常；統編保留給你打的那個 Email 開通，別人都不行。已經保留的，是換成這個 Email"),
+      done: fix ?? "統編已經保留。請對方用那個 Email 照一般流程註冊。",
+      go: async (q, run) => {
+        const gone = await away(q, run), [r] = await q("select iv.ops_tax_release($1, $2, $3, $4, $5) as holder", [run, x, y, z, redo]);
+        return !gone ? [] : [`這家公司不在這個資料庫。${r!.holder ? `會改到的是公司代號 ${r!.holder} 的保留，換成你打的 Email。和工單對一下，它是不是這個統編原本的公司；不是，就是統編打錯了` : "這個統編沒有公司保留著，不會改任何資料，只記這一項做過。和工單對一下統編有沒有打錯"}`];
+      }
     };
     case "tax-set": return n !== 2 || !COMPANY.test(x) || !TAX.test(y) ? null : {
-      action: "tax.set", target: x, look: tax("登記你打的那個統編；原本的統編不保留，誰都能註冊"),
-      go: async (q, run) => { await q("select iv.ops_tax_set($1, $2, $3)", [run, x, y]); return []; }
+      action: "tax.set", target: x, look: change("ops_tax", x, "登記你打的那個統編；原本的統編不保留，誰都能註冊"),
+      ...(fix && { done: fix }),
+      go: async (q, run) => {
+        const gone = await away(q, run);
+        await q("select iv.ops_tax_set($1, $2, $3, $4)", [run, x, y, redo]);
+        return gone ? ["這家公司不在這個資料庫。不會改任何資料，只記這一項做過"] : [];
+      }
     };
     case "ai": case "signup": return n !== 1 || (x !== "stop" && x !== "start") ? null : {
       action: `${what}.${x}`, target: what,
@@ -217,19 +223,19 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
 /** 打錯是 null：認不得、重複或少了值的參數，都不猜意思。 */
 function read(args: string[]): { p: Plan; yes: boolean; reason: string | null; ticket: string | null } | null {
   const rest: string[] = [], seen = new Set<string>();
-  let reason: string | null = null, ticket: string | null = null;
+  let reason: string | null = null, ticket: string | null = null, redo: string | null = null;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (!a.startsWith("-")) { rest.push(a); continue; }
-    if (!["--yes", "--reveal", "--reason", "--ticket"].includes(a) || seen.has(a)) return null;
+    if (!["--yes", "--reveal", "--reason", "--ticket", "--redo"].includes(a) || seen.has(a)) return null;
     seen.add(a);
-    if (a !== "--reason" && a !== "--ticket") continue;
+    if (a === "--yes" || a === "--reveal") continue;
     const next = args[++i];
     if (next === undefined || next.startsWith("--")) return null;
-    if (a === "--reason") reason = next; else ticket = next;
+    if (a === "--reason") reason = next; else if (a === "--ticket") ticket = next; else redo = next;
   }
-  const yes = seen.has("--yes"), reveal = seen.has("--reveal"), p = rest.includes("") ? null : plan(rest, reveal);
-  if (!p || (yes && !p.look) || (reveal && !p.action.endsWith(".reveal"))) return null;
+  const yes = seen.has("--yes"), reveal = seen.has("--reveal"), p = rest.includes("") ? null : plan(rest, reveal, redo);
+  if (!p || (yes && !p.look) || (reveal && !p.action.endsWith(".reveal")) || (redo !== null && !(p.action.startsWith("tax.") && COMPANY.test(redo)))) return null;
   return { p, yes, reason, ticket };
 }
 
@@ -268,7 +274,10 @@ export async function ops(args: string[], { on, say: print }: { on: Db; say: (li
 
   if (!write) {
     try {
-      const lines = await on.tx((q) => (p.look ?? p.go)(q, run, reason)), block = p.look ? await blocked(() => on.tx(async (q) => { await p.go(q, run, reason); throw UNDO; })) : null;
+      const lines = await on.tx((q) => (p.look ?? p.go)(q, run, reason)), more: string[] = [];
+      // 試做時 go 說的，做得到才印
+      const block = p.look ? await blocked(() => on.tx(async (q) => { more.push(...(await p.go(q, run, reason))); throw UNDO; })) : null;
+      lines.push(...more);
       // 先記到結果才印：看過什麼一定查得到
       await end(block ?? (p.look ? "preview" : "done"));
       for (const l of lines.length || block ? lines : ["沒有資料。"]) say(l);
