@@ -27,6 +27,20 @@ fn the_stop_link_stops_and_stays_on_the_page() {
     }
 }
 
+/// 別的網站交給瀏覽器；測試時只記下來，不真的打開（以前每跑一次就在開發的電腦上跳出好幾個分頁）
+#[test]
+fn another_site_goes_to_the_browser_and_a_test_opens_nothing() {
+    let (app, _) = busy("http://127.0.0.1:9", false);
+    let opened = |what: &str| system::OPENED.lock().unwrap().iter().filter(|o| *o == what).count();
+    let (other, ours, bad) = ("https://example.org/only-in-this-test", "https://opensaid.example.com/only-in-this-test", "http://example.org/only-in-this-test");
+    assert!(!may(app.handle(), &other.parse().unwrap()), "不能在視窗裡打開");
+    assert!(may(app.handle(), &ours.parse().unwrap()));
+    assert!(!may(app.handle(), &bad.parse().unwrap()));
+    assert_eq!((opened(other), opened(ours), opened(bad)), (1, 0, 0));
+    desk_settings();
+    assert!(opened("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") > 0);
+}
+
 #[test]
 fn a_failed_sign_in_stays_on_the_local_page_and_keeps_listening() {
     // 代碼過期、伺服器壞了、連不上
