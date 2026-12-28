@@ -14,6 +14,8 @@ button:focus-visible, .button:focus-visible { outline: 3px solid #8db0ff; outlin
 #licenses { align-self: center; display: inline-flex; align-items: center; min-height: 44px; color: inherit; opacity: .7; font-size: .8125rem; }
 /* 授權清單：從頭排起、整頁往下捲；長網址與長行都要折，不能橫向捲 */
 .licenses main { justify-content: flex-start; max-width: 40rem; padding: 1rem; overflow-wrap: anywhere; }
+/* 這一頁很長：捲到哪裡都看得到正在收音，也停得掉 */
+.licenses #mic { position: sticky; top: 0; background: Canvas; }
 .licenses a { color: light-dark(#1f5eff, #8db0ff); }
 .licenses a.button { color: #fff; }
 .licenses h1 { font-size: 1.375rem; }

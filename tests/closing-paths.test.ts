@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import fs, { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, join, relative } from "node:path";
+import { join, relative } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { claudeAi } from "../core/claude.ts";
 import { localDb, type Db } from "../core/db.ts";
@@ -162,6 +162,11 @@ describe("每天的排程", () => {
     process.env.JOB_CRON_SECRET = " ";
     assert.equal((await call("Bearer ")).status, 401);
     process.env.JOB_CRON_SECRET = key;
+    for (const other of ["CRON_SECRET", "SIGNUP_CRON_SECRET"]) {
+      const was = process.env[other];
+      process.env[other] = key;
+      try { assert.equal((await call(`Bearer ${key}`)).status, 401, `和 ${other} 一樣就不能用`); } finally { if (was === undefined) delete process.env[other]; else process.env[other] = was; }
+    }
     for (const auth of [undefined, "", "Bearer ", key, `Bearer ${key}x`, `bearer ${key}`]) assert.equal((await call(auth)).status, 401, auth);
     assert.equal(await k.status(r), "closed");
     const res = await call(`Bearer ${key}`), text = await res.text();
@@ -214,9 +219,8 @@ describe("驗收 IV15", () => {
   });
 
   test("桌面 App 只有 keep.rs 寫檔案，寫的是鎖過的字；沒有存聲音，沒有 AI 金鑰，安裝檔只多帶授權說明", () => {
-    const rust = readdirSync(join(root, "desktop"), { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => relative(root, join(f.parentPath, f.name))).filter((f) => /^desktop\/(?:app|live)\/(?:src\/.*\.rs|ui\/.*\.(?:js|html))$/.test(f))
-      // 宣告成只在測試時編譯的檔（#[cfg(test)] 緊接著 mod 名稱;）不會裝進 App
-      .filter((f) => !/\/src\/[^/]+\.rs$/.test(f) || !new RegExp(`#\\[cfg\\(test\\)\\]\\s*mod ${basename(f, ".rs")};`).test(readFileSync(join(root, f, "../lib.rs"), "utf8"))).sort();
+    const rust = readdirSync(join(root, "desktop"), { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => relative(root, join(f.parentPath, f.name))).filter((f) => /^desktop\/(?:app|live)\/(?:src\/.*\.rs|ui\/.*\.(?:js|html))$/.test(f) && f !== "desktop/live/src/races.rs").sort();
+    assert.match(readFileSync(join(root, "desktop/live/src/lib.rs"), "utf8"), /^#\[cfg\(test\)\]\nmod races;$/m, "races.rs 只在測試時編譯、不會裝進 App，才可以不查");
     assert.ok(rust.length >= 12, "桌面 App 的程式不在預期的位置");
     assert.deepEqual(having(/\bFile::(?:create|options)|OpenOptions|\bfs::(?:write|copy)|\bfs::\{[^}]*(?:write|File)|localStorage|indexedDB/, rust), ["desktop/live/src/keep.rs"]);
     assert.match(code("desktop/live/src/keep.rs"), /encrypt/);
