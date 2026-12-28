@@ -447,6 +447,25 @@ test("重做時打錯，改到別家的保留，改不回來：不能就這樣�
   });
 });
 
+test("備份之後改了號碼又刪掉的公司，還占著後來那家的號碼：再補做一次把它刪掉就走得下去，步驟文件要寫", { timeout: 170_000 }, async () => {
+  const f = await firm(w), dir = path("copy"), file = path("journal"), [a, b] = [mailTo(), mailTo()], tax = taxId();
+  await journal(reader, file, "new"); await backup(w.owner, dir);
+  const set = ["tax-set", f.tenant, tax]; await t.go(set); const first = await lastRun();
+  await k.asks(f); await k.due(f); while ((await k.once()).more); assert.equal(await k.status(f), "deleted");
+  assert.equal(await t.signUp(tax, a), false, "同一個統編試用過了，照樣開通"); // 不送 3 場
+  const args = ["tax-release", (await t.holder(tax))!, tax, b]; await t.go(args); const second = await lastRun(); await journal(reader, file);
+  await there(dir, file, async (r) => {
+    assert.ok((await r.redo()).problems.some((p) => p.code === "leave_left" && p.id === f.tenant));
+    await ok(r, set, first);
+    await refused(r, [...args, "--redo", second], "tax_id_held");
+    await r.redo();
+    assert.equal(await r.kit.status(f), "deleted");
+    await ok(r, args, second);
+    assert.deepEqual([await left(r), (await r.redo()).problems.filter((p) => /^(tax|leave)_/.test(p.code))], [[], []]);
+  });
+  assert.match(text("tests/ops/RESTORE.md"), /^ *- .*(tax_id_held|另一家公司登記).*刪.*`redo/m, "RESTORE.md 沒有寫 tax_id_held 要再 redo 一次");
+});
+
 test("紀錄：預覽、失敗的不記；舊的 install 還裝著時說 old_install；紀錄檔只有公司代號、哪一次、哪一種", { timeout: 60_000 }, async () => {
   const f = await firm(w), file = path("journal"), now = text("scripts/restore.sql"), old = now.split("\n").filter((l) => !l.includes("'tax_op'")).join("\n");
   assert.notEqual(old, now, "scripts/restore.sql 還沒有 tax_op");
