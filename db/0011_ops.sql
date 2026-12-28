@@ -14,7 +14,7 @@ create table iv.ops_log (
   in_tx xid8 not null default pg_current_xact_id(),
   action text not null check (action in ('orders', 'orders.reveal', 'company', 'company.reveal', 'ai-cost', 'status', 'stuck', 'log',
     'refund', 'company.stop', 'company.start', 'member.stop', 'member.start', 'ai.stop', 'ai.start', 'signup.stop', 'signup.start',
-    'close-refund', 'set-auth', 'invoice-ecpay', 'invoice-hand')),
+    'close-refund', 'set-auth', 'invoice-ecpay', 'invoice-hand', 'settle-refund')),
   -- 訂單編號、公司代號、公司代號/帳號代號、日期範圍、開關名稱；對不到的寫 unknown，不留原文
   target text check (target ~ '^[A-Za-z0-9./-]{1,80}$'),
   reason text check (length(reason) <= 500),
@@ -191,7 +191,7 @@ create function iv.ops_orders(p_run uuid, p_key text) returns table (trade_no te
   created_at timestamptz, paid_at timestamptz, refund_at timestamptz, refunded_at timestamptz, invoice text, invoice_number text, refund_block text, closings jsonb)
 language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 #variable_conflict use_column
-declare l iv.ops_log := iv.ops_use(p_run, array['orders', 'orders.reveal', 'refund', 'close-refund', 'set-auth', 'invoice-ecpay', 'invoice-hand'], p_key); v_full boolean := l.action = 'orders.reveal';
+declare l iv.ops_log := iv.ops_use(p_run, array['orders', 'orders.reveal', 'refund', 'close-refund', 'set-auth', 'invoice-ecpay', 'invoice-hand', 'settle-refund'], p_key); v_full boolean := l.action = 'orders.reveal';
 begin
   return query select o.trade_no, o.tenant_id, case when v_full then t.name else iv.ops_mask(t.name) end, case when v_full then o.tax_id else iv.ops_mask(o.tax_id) end,
     case when v_full then o.buyer_name else iv.ops_mask(o.buyer_name) end, case when v_full then m.email else iv.ops_mask(m.email) end,
@@ -252,6 +252,41 @@ begin
   perform iv.pay_note(o.id, 'refund', l.reason, now());
   perform iv.ops_end(p_run, 'done');
   return o.status;
+end $$;
+-- 人先到綠界後台看過這一筆，照結果記。只改資料庫，不會排進佇列，所以不會送退款。回傳場次動了多少
+--   refunded       錢退了。沒加過場次的（待付款、失敗、逾時）直接記成退完，要給綠界的交易編號與付款時間，之後補查就不會再加場次；已付款的收回這一包，不夠收回就 refund_used
+--   refunded-kept  錢退了，但場次已經用掉、收不回來：只記退款，場次不動。夠收回的不能用
+--   not-refunded   錢沒退：維持現在的樣子，只留紀錄
+create function iv.ops_settle_refund(p_run uuid, p_trade_no text, p_how text, p_ecpay_no text, p_paid_at timestamptz) returns integer language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare l iv.ops_log := iv.ops_use(p_run, array['settle-refund'], p_trade_no); o iv.pay_orders; v_paid boolean; v_moved integer := 0;
+begin
+  -- 和退款、扣場、收款同一個順序鎖
+  perform 1 from iv.tenants where id = (select tenant_id from iv.pay_orders where trade_no = p_trade_no) for no key update;
+  select * into o from iv.pay_orders where trade_no = p_trade_no for no key update;
+  if not found then raise exception 'not_found'; end if;
+  v_paid := o.status = 'paid';
+  -- 還在退的用 close-refund；退完的不用再記
+  if o.status in ('refunding', 'refunded') or p_how is null or p_how not in ('refunded', 'refunded-kept', 'not-refunded') or (p_how = 'refunded-kept' and not v_paid) then raise exception 'refund_state'; end if;
+  if p_how = 'refunded' and not v_paid then
+    if (p_ecpay_no ~ '^[A-Za-z0-9]{1,20}$' and p_paid_at between o.created_at - interval '1 day' and now()) is not true or (o.ecpay_no is not null and o.ecpay_no <> p_ecpay_no)
+      or exists (select 1 from iv.pay_orders x where x.ecpay_no = p_ecpay_no and x.id <> o.id) then raise exception 'pay_mismatch'; end if;
+  elsif p_ecpay_no is not null or p_paid_at is not null then raise exception 'pay_mismatch';
+  end if;
+  perform iv.pay_note(o.id, 'settled_' || replace(p_how, '-', '_'), l.reason, now());
+  if p_how = 'refunded' and not v_paid then
+    update iv.pay_orders set status = 'refunded', ecpay_no = p_ecpay_no, paid_at = p_paid_at, refund_at = now(), refunded_at = now(), tried_at = null where id = o.id;
+  elsif v_paid and p_how <> 'not-refunded' then
+    if iv.balance(o.tenant_id) - iv.pending(o.tenant_id) >= o.credits then
+      if p_how = 'refunded-kept' then raise exception 'refund_state'; end if;
+      v_moved := -o.credits;
+    elsif p_how = 'refunded' then raise exception 'refund_used';
+    end if;
+    update iv.pay_orders set status = 'refunding', refund_at = now(), auth_bad_at = null, tries = tries + 1 where id = o.id;
+    if v_moved <> 0 then insert into iv.quota_ledger (tenant_id, kind, amount, order_id) values (o.tenant_id, 'refund', v_moved, o.id); end if;
+    perform iv.pay_refunded(o.id, now());
+  end if;
+  perform iv.ops_end(p_run, 'done');
+  return v_moved;
 end $$;
 -- 停用與恢復公司。資料不動；停用一提交，每一個成員的下一次查詢就被擋
 create function iv.ops_set_company(p_run uuid, p_key text, p_active boolean) returns void language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
@@ -333,9 +368,9 @@ create function iv.alert_sent(p_code text, p_count integer, p_orders text[], p_n
 
 revoke all on function iv.switch_on(text), iv.ai_state(), iv.check_signup_switch(), iv.keep_stopped(), iv.pay_refund_why(uuid, timestamptz), iv.pay_refund_go(uuid, uuid, timestamptz, boolean), iv.ops_mask(text), iv.ops_company_of(text),
   iv.ops_target(text), iv.ops_begin(text, text, text), iv.ops_use(uuid, text[], text), iv.ops_end(uuid, text), iv.ops_orders(uuid, text), iv.ops_company(uuid, text), iv.ops_people(uuid, text), iv.ops_ai_cost(uuid, date, date),
-  iv.ops_status(uuid), iv.ops_history(uuid, integer), iv.ops_refund(uuid, text), iv.ops_set_company(uuid, text, boolean), iv.ops_set_member(uuid, text, boolean), iv.ops_switch(uuid, text, boolean),
+  iv.ops_status(uuid), iv.ops_history(uuid, integer), iv.ops_refund(uuid, text), iv.ops_settle_refund(uuid, text, text, text, timestamptz), iv.ops_set_company(uuid, text, boolean), iv.ops_set_member(uuid, text, boolean), iv.ops_switch(uuid, text, boolean),
   iv.alert_due(iv.alerts, timestamptz), iv.alert_add(text, text, timestamptz), iv.alert_take(timestamptz), iv.alert_sent(text, integer, text[], timestamptz) from public;
 grant execute on function iv.switch_on(text), iv.ai_state(), iv.alert_add(text, text, timestamptz), iv.alert_take(timestamptz), iv.alert_sent(text, integer, text[], timestamptz) to iv_app;
 grant execute on function iv.ops_begin(text, text, text), iv.ops_end(uuid, text), iv.ops_orders(uuid, text), iv.ops_company(uuid, text), iv.ops_people(uuid, text), iv.ops_ai_cost(uuid, date, date),
-  iv.ops_status(uuid), iv.ops_history(uuid, integer), iv.ops_refund(uuid, text), iv.ops_set_company(uuid, text, boolean), iv.ops_set_member(uuid, text, boolean), iv.ops_switch(uuid, text, boolean) to iv_ops;
+  iv.ops_status(uuid), iv.ops_history(uuid, integer), iv.ops_refund(uuid, text), iv.ops_settle_refund(uuid, text, text, text, timestamptz), iv.ops_set_company(uuid, text, boolean), iv.ops_set_member(uuid, text, boolean), iv.ops_switch(uuid, text, boolean) to iv_ops;
 reset role;
