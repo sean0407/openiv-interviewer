@@ -14,6 +14,7 @@ const ON = ["resolved", "maintenance", "our_error", "restored", "other"], HAND =
 export const REASONS: Record<string, string[]> = {
   "orders.reveal": LOOK, "company.reveal": LOOK, refund: ["customer_request", "duplicate", "our_error", "legal", "other"], "company.stop": STOP, "member.stop": STOP, "company.start": START, "member.start": START,
   "member.unbind": ["customer_request", "our_error", "security", "restored", "legal", "other"],
+  "tax.release": ["customer_request", "abuse", "our_error", "restored", "legal", "other"], "tax.set": ["customer_request", "our_error", "restored", "legal", "other"],
   "ai.stop": ["maintenance", "cost", "abuse", "security", "legal", "other"], "signup.stop": ["maintenance", "abuse", "security", "legal", "other"], "ai.start": ON, "signup.start": ON,
   "invoice-ecpay": ["barcode_invalid", "ecpay_checked", "customer_request", "our_error", "other"], "close-refund": HAND, "set-auth": HAND, "invoice-hand": HAND, "settle-refund": HAND, "close-deleted": HAND
 };
@@ -29,6 +30,8 @@ const HELP = `用法：node scripts/ops.ts <指令>
   company-stop｜company-start <訂單編號｜統編｜公司代號>
   member-stop｜member-start <訂單編號｜統編｜公司代號> <帳號代號>
   member-unbind <訂單編號｜統編｜公司代號> <帳號代號> [all]　　解除 Google 綁定；這個人也在別家公司時要加 all
+  tax-release <公司代號> <統編> <真正公司的 Email>　　統編被別人先註冊：拿掉，保留給那個 Email 開通；Email 打錯，用對的再做一次
+  tax-set <公司代號> <統編>　　改正填錯的統編，或把拿掉的還回去
   ai stop｜start　　signup stop｜start
 處理 stuck 列出的，也要 --reason 與 --yes
   close-refund <訂單編號> refunded｜not-refunded
@@ -52,6 +55,7 @@ const LABEL: Record<string, string> = {
   trade_no: "訂單", company: "公司代號", company_name: "公司", tax_id: "統編", buyer_name: "抬頭", email: "Email", plan: "方案", credits: "場次", amount: "金額", status: "狀態",
   created_at: "建立", paid_at: "付款", refund_at: "開始退款", refunded_at: "退款完成", invoice: "發票", invoice_number: "發票號碼", refund_block: "現在不能退款，因為", closings: "處理紀錄",
   name: "名稱", interviews_left: "剩餘場次", ai_limit_micro_usd: "每月 AI 上限（百萬分之一美元）", account: "帳號代號", is_admin: "管理員", can_hire: "可招募", active: "啟用", stopped: "營運停用",
+  orders_paid: "已付款的訂單", orders_pending: "還沒付款的訂單", invoices_todo: "還沒開的發票", leaving: "正在等刪除",
   kind: "種類", since: "從", early: "先後", at: "時間", who: "誰", action: "動作", target: "對象", reason: "理由", ticket: "內部單號", code: "結果"
 };
 /** 公司刪了才收到的錢，付款在刪除的前面還是後面。 */
@@ -81,6 +85,8 @@ function moment(s: string): Date | null {
 
 /** 退款與處理卡住的只認訂單編號：同一個統編可能有好幾張訂單。 */
 const ORDER = /^IV[0-9A-F]{18}$/;
+/** 統編的指令只收公司代號：真正的公司開通之後，用統編或訂單編號會找到別家。 */
+const COMPANY = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i, TAX = /^\d{8}$/;
 /** look 有的才是會改資料的：先說會改什麼，做不做得到由 go 說；done 是做完要說的。go 在一個交易裡做，只碰資料庫，回傳查到的。 */
 type Plan = { action: string; target: string | null; look?: (q: Query, run: string) => Promise<string[]>; done?: string; go: (q: Query, run: string, reason: string | null) => Promise<string[]> };
 
@@ -153,6 +159,16 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
         go: async (q, run) => { await q("select iv.ops_unbind($1, $2, $3)", [run, key, all]); return []; }
       };
     }
+    case "tax-release": return n !== 3 || !COMPANY.test(x) || !TAX.test(y) || !/^\S+@\S+$/.test(z) ? null : {
+      action: "tax.release", target: x,
+      look: change("ops_tax", x, "沒有統編，不能購買，其他照常；統編保留給你打的那個 Email 開通，別人都不行。已經保留的，是換成這個 Email"),
+      done: "統編已經保留。請對方用那個 Email 照一般流程註冊。",
+      go: async (q, run) => { await q("select iv.ops_tax_release($1, $2, $3, $4)", [run, x, y, z]); return []; }
+    };
+    case "tax-set": return n !== 2 || !COMPANY.test(x) || !TAX.test(y) ? null : {
+      action: "tax.set", target: x, look: change("ops_tax", x, "登記你打的那個統編；原本的統編不保留，誰都能註冊"),
+      go: async (q, run) => { await q("select iv.ops_tax_set($1, $2, $3)", [run, x, y]); return []; }
+    };
     case "ai": case "signup": return n !== 1 || (x !== "stop" && x !== "start") ? null : {
       action: `${what}.${x}`, target: what,
       look: async (q, run) => [...(await q("select * from iv.ops_status($1)", [run])).filter((r) => r.name === what).map((r) => `${what} 現在：${switched(r.stopped)}`), `會改成：${switched(x === "stop")}`],
