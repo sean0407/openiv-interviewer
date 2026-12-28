@@ -422,6 +422,31 @@ test("第一項打成第二項的 Email，第二項說已經是這樣：要說�
   assert.match(text("tests/ops/RESTORE.md"), /^ *- .*(ops_same|已經是這個狀態).*(上|前)一項.*--redo/m, "RESTORE.md 沒有寫怎麼走出來");
 });
 
+test("重做時打錯，改到別家的保留，改不回來：不能就這樣恢復註冊；本來就對的，多打錯一次不能卡住", { timeout: 170_000 }, async () => {
+  const f = await firm(w), g = await firm(w), h = await firm(w), dir = path("copy"), file = path("journal"), [a, b, mine] = [mailTo(), mailTo(), mailTo()];
+  await t.release(f.tenant, f.tax, a); await t.release(g.tenant, g.tax, mine);
+  await journal(reader, file, "new"); await backup(w.owner, dir);
+  assert.equal(await t.signUp(f.tax, a), true);
+  const gone = (await t.holder(f.tax))!, args = ["tax-release", gone, f.tax, b], wrong = ["tax-release", gone, g.tax, b], next = ["tax-set", h.tenant, taxId()], only = path("only");
+  await t.go(args); const run = await lastRun(); await journal(reader, file); copyFileSync(file, only);
+  await t.go(next); const then = await lastRun(); await journal(reader, file);
+  // 最後一項；和後面還有一項，沒理會就接著做完的
+  for (const [list, more] of [[only, false], [file, true]] as const) await there(dir, list, async (r) => {
+    await r.redo();
+    await ok(r, wrong, run); await refused(r, [...args, "--redo", run], "tax_redo_start");
+    if (more) await ok(r, next, then);
+    assert.deepEqual([await left(r), await r.probe(g.tax, b), await r.probe(g.tax, mine)], [[], true, "tax_id_taken"], "這個案例沒有把別家的保留改錯");
+    await refused(r, ["signup", "start"], "tax_redo_start", more ? "後面還有一項" : "最後一項");
+    assert.equal(await stopped(r), true);
+  });
+  await there(dir, only, async (r) => {
+    await r.redo();
+    await ok(r, args, run); await refused(r, [...wrong, "--redo", run], "tax_redo_start"); await refused(r, [...args, "--redo", run], "ops_same");
+    assert.equal((await r.run(START)).exit, 0, "本來就對，照工單再打一次也說已經是這樣，就要能恢復");
+    assert.deepEqual([await r.probe(f.tax, b), await r.probe(g.tax, mine)], [true, true]);
+  });
+});
+
 test("紀錄：預覽、失敗的不記；舊的 install 還裝著時說 old_install；紀錄檔只有公司代號、哪一次、哪一種", { timeout: 60_000 }, async () => {
   const f = await firm(w), file = path("journal"), now = text("scripts/restore.sql"), old = now.split("\n").filter((l) => !l.includes("'tax_op'")).join("\n");
   assert.notEqual(old, now, "scripts/restore.sql 還沒有 tax_op");
