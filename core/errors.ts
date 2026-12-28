@@ -115,7 +115,7 @@ export const MESSAGES: Record<string, string> = {
   ops_run: "這個動作沒有先留下紀錄、已經用過，或超過 10 分鐘，所以沒有做。請重新執行指令。",
   ops_same: "現在已經是這個狀態，沒有更動。",
   bad_range: "日期範圍不正確：開始不能比結束晚，一次最多查 92 天。",
-  reason_private: "理由裡不能有 Email、電話或統編，請改寫。"
+  reason_private: "理由裡不能有 Email、電話、統編或 8 碼以上的號碼，請改寫：金額寫成「2,490 元」，日期寫成「2027-03-03」。"
 };
 
 export class UserError extends Error {

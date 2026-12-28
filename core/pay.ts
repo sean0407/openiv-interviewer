@@ -246,7 +246,10 @@ export async function buy(d: Deps, who: Staff, input: Record<string, unknown>): 
     };
   } catch (e) {
     const code = codeOf(e);
-    if (code === "pay_stopped") void alarm("sweep_stopped");
+    if (code === "pay_stopped") {
+      console.error("[pay]", "sweep_stopped");
+      void alarm("sweep_stopped");
+    }
     return no(code);
   }
 }

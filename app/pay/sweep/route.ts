@@ -4,7 +4,7 @@ import { flush } from "../../../core/alert.ts";
 import { site, sweep } from "../../../core/pay.ts";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 180;
+export const maxDuration = 200; // 排程最多 170 秒，通知最多 15 秒，再留一點
 const hash = (s: string) => createHash("sha256").update(s).digest();
 
 export async function GET(req: Request) {

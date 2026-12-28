@@ -105,6 +105,7 @@ export function aiWith(send: Send, on?: Db): Ai {
         if (good) return good.value;
         signal?.throwIfAborted();
       }
+      console.error("[ai] ai_failed");
       void tell("ai_failed");
       throw new AiOff("failed");
     }

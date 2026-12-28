@@ -49,20 +49,23 @@ function moment(s: string): Date | null {
   return date && day(date) && !Number.isNaN(at.getTime()) ? at : null;
 }
 
-type Look = { lines: string[]; /** 看得出做不到的原因 */ block?: string | null };
-/** look 有的才是會改資料的：先說會改什麼；done 是做完要說的。go 在一個交易裡做，回傳查到的。 */
-type Plan = { action: string; target: string | null; look?: (q: Query, run: string) => Promise<Look>; done?: string; go: (q: Query, run: string, reason: string | null) => Promise<string[]> };
+/** 退款與處理卡住的只認訂單編號：同一個統編可能有好幾張訂單。 */
+const ORDER = /^IV[0-9A-F]{18}$/;
+/** look 有的才是會改資料的：先說會改什麼，做不做得到由 go 說；done 是做完要說的。go 在一個交易裡做，只碰資料庫，回傳查到的。 */
+type Plan = { action: string; target: string | null; look?: (q: Query, run: string) => Promise<string[]>; done?: string; go: (q: Query, run: string, reason: string | null) => Promise<string[]> };
 
 /** 看不懂就是 null。 */
 function plan([what, ...a]: string[], reveal: boolean): Plan | null {
   const [x = "", y = "", z = "", v = ""] = a, n = a.length;
-  const order = (block: (o: Row) => string | null | false, to: string) => async (q: Query, run: string): Promise<Look> => {
-    const [o] = await q("select * from iv.ops_orders($1, $2)", [run, x]);
-    return o ? { lines: [show(o), `會改成：${to}`], block: block(o) || null } : { lines: [], block: "not_found" };
+  /** 找不到就沒有東西好說，原因由 go 說。 */
+  const change = (from: string, key: string, to: string) => async (q: Query, run: string) => {
+    const [r] = await q(`select * from iv.${from}($1, $2)`, [run, key]);
+    return r ? [show(r), `會改成：${to}`] : [];
   };
+  const order = (to: string) => change("ops_orders", x, to);
   /** 0006 的人工處理不會自己記結果，所以在同一個交易記；記不到就整個取消。 */
-  const hand = (action: string, look: Plan["look"], call: string, params: unknown[]): Plan => ({
-    action, target: x, look, go: async (q, run, reason) => {
+  const hand = (action: string, to: string, call: string, params: unknown[]): Plan => ({
+    action, target: x, look: order(to), go: async (q, run, reason) => {
       await q(`select iv.${call}`, [x, ...params, reason]);
       if ((await q("select iv.ops_end($1, 'done') as ok", [run]))[0]!.ok !== true) throw new Error("already ended");
       return [];
@@ -88,8 +91,8 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
       action: "log", target: null,
       go: async (q, run) => (await q("select * from iv.ops_history($1, $2)", [run, n ? Number(x) : 50])).map((r) => show({ ...r, code: r.code ?? "沒有結果，要去查有沒有做完" }))
     };
-    case "refund": return n !== 1 ? null : {
-      action: "refund", target: x, look: order((o) => o.refund_block, "退款處理中：先收回場次，再由排程送到綠界退款"),
+    case "refund": return n !== 1 || !ORDER.test(x) ? null : {
+      action: "refund", target: x, look: order("退款處理中：先收回場次，再由排程送到綠界退款"),
       done: "場次已收回，退款排進佇列，由排程送到綠界。錢還沒有退，之後用 orders 查結果。",
       go: async (q, run) => { await q("select iv.ops_refund($1, $2)", [run, x]); return []; }
     };
@@ -97,10 +100,7 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
       const active = what === "company-start";
       return n !== 1 ? null : {
         action: active ? "company.start" : "company.stop", target: x,
-        look: async (q, run) => {
-          const [c] = await q("select * from iv.ops_company($1, $2)", [run, x]);
-          return c ? { lines: [show(c), `會改成：${active ? "使用中" : "停用中，每位成員馬上不能用，資料不刪"}`], block: (c.status === "active") === active ? "ops_same" : null } : { lines: [], block: "not_found" };
-        },
+        look: change("ops_company", x, active ? "使用中" : "停用中，每位成員馬上不能用，資料不刪"),
         go: async (q, run) => { await q("select iv.ops_set_company($1, $2, $3)", [run, x, active]); return []; }
       };
     }
@@ -108,30 +108,27 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
       const active = what === "member-start", key = `${x}/${y}`;
       return n !== 2 ? null : {
         action: active ? "member.start" : "member.stop", target: key,
-        look: async (q, run) => {
-          const [m] = await q("select * from iv.ops_people($1, $2)", [run, key]);
-          return m ? { lines: [show(m), `會改成：${active ? "回到停用前的樣子" : "停用，只停這家公司的這個人"}`], block: m.stopped !== active ? "ops_same" : null } : { lines: [], block: "not_found" };
-        },
+        look: change("ops_people", key, active ? "回到停用前的樣子" : "停用，只停這家公司的這個人"),
         go: async (q, run) => { await q("select iv.ops_set_member($1, $2, $3)", [run, key, active]); return []; }
       };
     }
     case "ai": case "signup": return n !== 1 || (x !== "stop" && x !== "start") ? null : {
       action: `${what}.${x}`, target: what,
-      look: async (q, run) => ({ lines: [...(await q("select * from iv.ops_status($1)", [run])).filter((r) => r.name === what).map((r) => `${what} 現在：${switched(r.stopped)}`), `會改成：${switched(x === "stop")}`] }),
+      look: async (q, run) => [...(await q("select * from iv.ops_status($1)", [run])).filter((r) => r.name === what).map((r) => `${what} 現在：${switched(r.stopped)}`), `會改成：${switched(x === "stop")}`],
       done: `${what}：${switched(x === "stop")}`,
       go: async (q, run) => { await q("select iv.ops_switch($1, $2, $3)", [run, what, x === "stop"]); return []; }
     };
-    case "close-refund": return n !== 2 || (y !== "refunded" && y !== "not-refunded") ? null
-      : hand("close-refund", order((o) => o.status !== "refunding" && "refund_state", y === "refunded" ? "退款完成（你已經在綠界後台確認錢退了）" : "已付款，場次加回來（你已經在綠界後台確認錢沒有退）"), "pay_close_refund($1, $2, $3, now())", [y === "refunded"]);
-    case "set-auth": return n !== 2 || !/^\d{1,12}$/.test(y) ? null
-      : hand("set-auth", order((o) => !["paid", "refunding"].includes(o.status) && "auth_state", `授權單號 ${y}`), "pay_set_auth($1, $2, $3, now())", [y]);
-    case "invoice-ecpay": return n !== 1 ? null
-      : hand("invoice-ecpay", order((o) => (o.status !== "paid" || o.invoice !== "todo") && "invoice_state", "發票改存綠界載具，由排程開立"), "pay_invoice_ecpay($1, $2, now())", []);
+    case "close-refund": return n !== 2 || !ORDER.test(x) || (y !== "refunded" && y !== "not-refunded") ? null
+      : hand("close-refund", y === "refunded" ? "退款完成（你已經在綠界後台確認錢退了）" : "已付款，場次加回來（你已經在綠界後台確認錢沒有退）", "pay_close_refund($1, $2, $3, now())", [y === "refunded"]);
+    case "set-auth": return n !== 2 || !ORDER.test(x) || !/^\d{1,12}$/.test(y) ? null
+      : hand("set-auth", `授權單號 ${y}`, "pay_set_auth($1, $2, $3, now())", [y]);
+    case "invoice-ecpay": return n !== 1 || !ORDER.test(x) ? null
+      : hand("invoice-ecpay", "發票改存綠界載具，由排程開立", "pay_invoice_ecpay($1, $2, now())", []);
     case "invoice-hand": {
       const at = moment(v);
-      if (!(y === "issued" ? n === 4 && /^[A-Z]{2}\d{8}$/.test(z) && at : n === 2 && (y === "void" || y === "allowance"))) return null;
-      return hand("invoice-hand", order((o) => (y === "issued" ? o.invoice !== "todo" : o.invoice !== "issued" || o.status !== "refunded") && "invoice_state",
-        y === "issued" ? `發票已開立，號碼 ${z}，${when(at!)}` : y === "void" ? "發票已作廢" : "發票已開折讓"), "pay_invoice_by_hand($1, $2, $3, $4, $5, now())", y === "issued" ? [y, z, at] : [y, null, null]);
+      if (!ORDER.test(x) || !(y === "issued" ? n === 4 && /^[A-Z]{2}\d{8}$/.test(z) && at : n === 2 && (y === "void" || y === "allowance"))) return null;
+      return hand("invoice-hand", y === "issued" ? `發票已開立，號碼 ${z}，${when(at!)}` : y === "void" ? "發票已作廢" : "發票已開折讓",
+        "pay_invoice_by_hand($1, $2, $3, $4, $5, now())", y === "issued" ? [y, z, at] : [y, null, null]);
     }
   }
   return null;
@@ -159,6 +156,16 @@ function read(args: string[]): { p: Plan; yes: boolean; reason: string | null } 
 /** 只認得出自己丟的代碼；其他錯誤的內容一律不印。 */
 const codeIn = (e: unknown) => ((e as { code?: unknown })?.code === "P0001" && Object.hasOwn(MESSAGES, (e as Error).message) ? (e as Error).message : null);
 
+const UNDO = new Error("undo");
+/** 做不到的原因。attempt 在一個交易裡真的做一次，再丟 UNDO 全部取消。 */
+async function blocked(attempt: () => Promise<never>): Promise<string | null> {
+  try { return await attempt(); } catch (e) {
+    const code = codeIn(e);
+    if (e !== UNDO && !code) throw e;
+    return code;
+  }
+}
+
 export async function ops(args: string[], { on, say: print }: { on: Db; say: (line: string) => void }): Promise<number> {
   // 公司名稱是使用者填的：控制字元會改到終端機的畫面，換成空白
   const say = (line: string) => print(line.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, " "));
@@ -182,7 +189,7 @@ export async function ops(args: string[], { on, say: print }: { on: Db; say: (li
 
   if (!write) {
     try {
-      const { lines, block } = p.look ? await on.tx((q) => p.look!(q, run)) : { lines: await on.tx((q) => p.go(q, run, reason)), block: null };
+      const lines = await on.tx((q) => (p.look ?? p.go)(q, run, reason)), block = p.look ? await blocked(() => on.tx(async (q) => { await p.go(q, run, reason); throw UNDO; })) : null;
       // 先記到結果才印：看過什麼一定查得到
       await end(block ?? (p.look ? "preview" : "done"));
       for (const l of lines.length || block ? lines : ["沒有資料。"]) say(l);
