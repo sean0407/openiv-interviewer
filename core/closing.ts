@@ -66,7 +66,7 @@ export async function deleteCandidate(q: Query, id: unknown, name: unknown): Pro
 const ITEM: Record<string, string> = { transcript: "逐字稿", ai_score: "AI 輔助", keep: "結束後留用資料" };
 const ASKED: Record<string, string> = { correct: "要求更正資料", review: "要求由人重新評估", delete: "要求刪除資料" };
 const CHOICE: Record<string, string> = { hire: "錄取", again: "再面試", no: "不錄取" };
-const MODE: Record<string, string> = { room: "面對面", call: "通話", manual: "手動" };
+const MODE: Record<string, string> = { room: "面對面", call: "線上會議", manual: "手動" };
 const clock = (ms: number) => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
 const time = (at: string) => `to_char(${at} at time zone 'Asia/Taipei', 'YYYY-MM-DD HH24:MI:SS')`;
 const list = (columns: Record<string, string>, from: string, order: string) =>

@@ -41,4 +41,7 @@
 .buttons > select { flex: 0 1 100px; width: auto; }
 .sure { flex: 1 0 100%; display: grid; gap: var(--s2); }
 .setup { display: grid; grid-template-columns: minmax(0, 1fr) 96px; gap: var(--s2); }
+.way { grid-column: 1 / -1; }
+.side { padding-left: var(--s3); border-left: 3px solid var(--warn); font-size: var(--fs-sm); }
+.before { display: grid; gap: var(--s2); margin-top: var(--s2); padding-left: var(--s4); list-style: disc; }
 @media (max-width: 520px) { .panel button { padding-inline: var(--s3); } .kept button { padding-inline: var(--s2); } }

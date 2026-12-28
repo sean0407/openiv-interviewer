@@ -5,25 +5,27 @@ use std::time::Duration;
 
 use interview_audio::{Device, Engine, Input, Session};
 
-use crate::{Access, Ears, Event, Lang, Sound, Why};
+use crate::{Access, Ears, Event, Lang, Sound, Way, Why};
 
 enum Do { Lang(Lang), Close }
-type Pick = fn(Option<String>) -> Input;
+type Pick = fn(Way, Option<String>) -> Input;
+/// 只有線上會議才收電腦播放的聲音
+pub fn input(way: Way, mic: Option<String>) -> Input { match way { Way::Room => Input::Room { mic }, Way::Call => Input::Call { mic } } }
 
 pub struct Listener { engine: Arc<dyn Engine>, input: Pick, tell: Option<Sender<Do>>, sounds: Option<Receiver<Sound>>, opened: bool }
 
 impl Listener {
-    /// 一支麥克風，不收電腦播放的聲音
-    pub fn new(engine: Arc<dyn Engine>) -> Listener { Listener::with(engine, |mic| Input::Room { mic }) }
+    pub fn new(engine: Arc<dyn Engine>) -> Listener { Listener::with(engine, input) }
     pub fn with(engine: Arc<dyn Engine>, input: Pick) -> Listener { Listener { engine, input, tell: None, sounds: None, opened: false } }
 }
 
 impl Ears for Listener {
     fn access(&self) -> Access { interview_audio::access(Device::Microphone) }
-    fn open(&mut self, mic: Option<String>, lang: Lang) {
+    fn sound(&self) -> Access { interview_audio::access(Device::SystemSound) }
+    fn open(&mut self, way: Way, mic: Option<String>, lang: Lang) {
         let ((tell, told), (out, sounds)) = (channel(), channel());
         let (engine, input) = (self.engine.clone(), self.input);
-        std::thread::spawn(move || listen(mic, lang, engine, input, &told, &out));
+        std::thread::spawn(move || listen(input(way, mic.clone()), mic, lang, engine, &told, &out));
         (self.tell, self.sounds, self.opened) = (Some(tell), Some(sounds), false);
     }
     fn poll(&mut self) -> Vec<Sound> {
@@ -46,8 +48,8 @@ impl Ears for Listener {
     fn close(&mut self) { if let Some(t) = &self.tell { let _ = t.send(Do::Close); } }
 }
 
-fn listen(mic: Option<String>, lang: Lang, engine: Arc<dyn Engine>, input: Pick, told: &Receiver<Do>, out: &Sender<Sound>) {
-    let session = match Session::start(input(mic.clone()), lang, engine) {
+fn listen(input: Input, mic: Option<String>, lang: Lang, engine: Arc<dyn Engine>, told: &Receiver<Do>, out: &Sender<Sound>) {
+    let session = match Session::start(input, lang, engine) {
         Ok(s) => s,
         Err(e) => return drop(out.send(Sound::NotOpened(why(mic, format!("{e:#}"))))),
     };

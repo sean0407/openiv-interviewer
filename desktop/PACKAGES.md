@@ -25,4 +25,6 @@
 全部會包進 App 的套件與授權全文在 `app/ui/licenses.html`，App 的登入頁打得開。改了 `Cargo.lock` 後執行 `python3 desktop/licenses.py` 重新產生；沒重新產生或出現沒看過的授權，`cargo test` 會失敗。包進 App 的 MPL-2.0 套件只有 `option-ext`（沒改過它）；`cssparser`、`selectors` 等其他 MPL-2.0 套件只在編譯時用。圖示是暫代的，自己畫的。
 
 ## 打包
+`OPENSAID_CALL=on` 才有線上會議（會收到電腦播放的所有聲音）；沒給就沒有，網頁上也選不到。
+
 `OPENSAID_SITE` 一定要給：正式版只收 `https://` 開頭、後面沒有路徑的網址。辨識的小程式從 `target/release/` 放進 App；打包開發版（只有開發版能連本機網站）時，要另外用設定把 `tauri.conf.json` 的 `bundle.macOS.files` 指到 `target/debug/`。還沒實際打包過。

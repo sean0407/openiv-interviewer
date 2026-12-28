@@ -1,11 +1,13 @@
 // 收音時每一種狀況的說法：發生什麼、接下來怎麼做。不直接用 core/errors.ts：那邊寫的是「這次沒有儲存」，這裡的句子都還在 App 裡。
-import type { Live } from "./state.ts";
+import type { Live, Side } from "./state.ts";
 
 type Said = { what: string; next: string };
 
 const SAY: Record<string, Said> = {
   no_permission: { what: "OpenSaid 沒有使用麥克風的權限，所以沒有收音。", next: "請打開系統設定，在「隱私權與安全性」的「麥克風」允許 OpenSaid，再回來按「開始收音」。" },
   no_device: { what: "找不到麥克風，或麥克風被拔掉了，收音已經停止。", next: "請接上麥克風，或改選另一支麥克風，再按「開始收音」。" },
+  no_sound_permission: { what: "OpenSaid 沒有收電腦聲音的權限，所以沒有收音。", next: "請按「打開系統設定」，在「螢幕錄製與系統錄音」允許 OpenSaid。OpenSaid 只收聲音，不會錄畫面。改好後可能要關掉 OpenSaid 再打開。也可以改選「面對面」或用手動記錄。" },
+  no_sound_device: { what: "收不到電腦播放的聲音，收音已經停止。", next: "請確認電腦的喇叭或耳機接好、選對了，再按「開始收音」。" },
   no_model: { what: "這台電腦的語音辨識還沒準備好，沒有開始收音。", next: "請確認網路正常後再按一次「開始收音」，第一次要下載語音資料。" },
   hearing_failed: { what: "語音辨識中途停住了，收音已經停止。", next: "前面的字都還在。請再按「開始收音」接著記錄。" },
   missed: { what: "停止收音時，最後一小段話可能沒有記到。", next: "請看一下最後幾句，漏掉的重點先自己記下來。" },
@@ -33,6 +35,24 @@ export function say(code: string, dropped = 0): Said {
   if (code === "not_found" && dropped > 0) return { what: `這一場的資料已經不在了，這台電腦上沒送出的 ${dropped} 句也刪了。`, next: "可能是應徵者的資料已經刪除，或這一場不再指派給你。有疑問請聯絡這個職缺的負責人。" };
   return (code === "no_consent" || code === "candidate_closed") && dropped > 0 ? { ...said, what: `${said.what}還沒存的 ${dropped} 句已經刪掉。` } : said;
 }
+
+const SIDE: Record<Side, Record<string, string>> = {
+  candidate: {
+    quiet: "有一陣子沒聽到應徵者。請確認會議有聲音、對方沒有靜音。",
+    no_permission: "應徵者的聲音停了：沒有收電腦聲音的權限。請停止收音，打開系統設定允許後再開始。",
+    no_device: "應徵者的聲音停了：找不到喇叭或耳機。請接好後停止收音，再重新開始。",
+    other: "應徵者的聲音停了，你的還在收。請停止收音，再重新開始。"
+  },
+  interviewer: {
+    quiet: "還沒聽到你說話。請確認麥克風選對了、沒有關掉。",
+    no_permission: "你的聲音停了：沒有使用麥克風的權限。請停止收音，打開系統設定允許後再開始。",
+    no_device: "你的聲音停了：麥克風不見了。請接好後停止收音，再重新開始。",
+    other: "你的聲音停了，應徵者的還在收。請停止收音，再重新開始。"
+  }
+};
+/** 線上會議收音中，其中一路要告訴人的事；正常就是 null。 */
+export const saySide = (side: Side, code: string): string | null => code === "ok" ? null : Object.hasOwn(SIDE[side], code) ? SIDE[side][code]! : SIDE[side].other!;
+export const WAY = { room: "面對面", call: "線上會議" } as const;
 
 /** 整台電腦的事，不分哪一場，也不說是誰、什麼內容。others 是別的帳號或公司留下的，要問怎麼處理；notes 只是告訴人。 */
 export function onThisComputer(l: Pick<Live, "others" | "others_ending" | "unkept" | "expiring" | "expired">): { others: string[]; notes: string[] } {
