@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { Db, Query } from "../core/db.ts";
 import { MESSAGES } from "../core/errors.ts";
-import { decide, install, open, redo, SAY, shut } from "../scripts/restore.ts";
+import { decide, install, main, open, redo, SAY, shut } from "../scripts/restore.ts";
 import { backup, restore } from "../scripts/restore-copy.ts";
 import { journal, readJournal } from "../scripts/restore-journal.ts";
 import { KEY, leaveKit } from "./leave-kit.ts";
@@ -74,6 +74,23 @@ async function refused(r: There, args: string[], code: string, name = "") {
     assert.doesNotMatch(no.text.replace(MESSAGES[code]!, ""), /--yes|公司不在/, "做不到就不要提示加 --yes，也不要說得像做得到");
   }
   assert.deepEqual(await state(), was, `${name} ${args[0]}：說不行卻改了東西`);
+}
+/** 註冊現在是不是停著。 */
+const stopped = async (r: There) => (await r.sys("select stopped from iv.ops_switches where name = 'signup'"))[0]!.stopped as boolean;
+/** 真的打 scripts/restore.ts 的指令，回傳印出來的。redo 有問題要處理時結束碼是 1，照樣做完。 */
+async function tool(r: There, args: string[]) {
+  const env = { RESTORE_DATABASE_URL: "postgres://x@new.db.test/x", JOURNAL_FILE: r.file, LEAVE_MARK_KEY: KEY }, was = Object.keys(env).map((k) => [k, process.env[k]] as const), out: string[] = [];
+  Object.assign(process.env, env);
+  try { const exit = await main([...args, "--yes", "new.db.test"], (l) => { out.push(l); }, async () => ({ end: async () => {}, tx: (run) => r.owner.tx(run) })); return { exit, text: out.join("\n") }; }
+  finally { for (const [k, v] of was) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+}
+const again = (r: There) => tool(r, ["redo", "--stopped", new Date(Date.now() - 120_000).toISOString(), "--damaged", "none"]);
+/** 補做完：註冊停著、有說這次把它停了、恢復不了。 */
+async function halted(r: There, text: string, when: string) {
+  assert.equal(await stopped(r), true, `${when}：清單還沒做完，註冊卻開著`);
+  assert.ok(text.split("\n").some((l) => !l.startsWith("問題 ") && /(註冊|登記).*停/.test(l)), `${when}：沒有說註冊停了\n${text}`);
+  await refused(r, ["signup", "start"], "tax_by_hand", when);
+  assert.equal(await stopped(r), true, when);
 }
 async function ok(r: There, args: string[], run: string) {
   const did = await r.run([...args, "--redo", run, ...RESTORED]);
@@ -342,6 +359,43 @@ test("備份之後才註冊的公司：預覽說會改到哪一家的保留；�
     // 清單做完之後做過新的，就不能回頭改
     await r.release(held.tenant, held.tax, a);
     await refused(r, [...args, "--redo", run], "tax_redo_other", "回頭改會蓋掉後來做的");
+  });
+});
+
+test("清單還沒做完，註冊一定停著：補做之前就恢復的、做完恢復之後又多出來的，補做都要停掉並說出來；做完才恢復得了，之後再補做也不會停", { timeout: 170_000 }, async () => {
+  const f = await firm(w), g = await firm(w), [typo, real, late] = [mailTo(), mailTo(), mailTo()], dir = path("copy"), file = path("journal"), early = path("early");
+  await t.release(f.tenant, f.tax, typo); // 備份裡是打錯的 Email：註冊開著，它就開通得了
+  await journal(reader, file, "new"); await backup(w.owner, dir);
+  const one = ["tax-release", f.tenant, f.tax, real], two = ["tax-release", g.tenant, g.tax, late];
+  await t.go(one); const first = await lastRun(); await journal(reader, file); copyFileSync(file, early);
+  await t.go(two); const second = await lastRun(); await journal(reader, file);
+  const signUp = async (r: There, tax: string, email: string) => r.open(await r.applied(tax, email)).then((x) => x, (e: Error) => e.message);
+  // 補做之前就恢復：那時還沒有清單。要先擋下來也可以，不管哪一種，補做之後都要停著
+  await there(dir, early, async (r) => {
+    await r.run(START);
+    await halted(r, (await again(r)).text, "補做之前就恢復");
+    await tool(r, ["open", "--confirm", "--reason", "verified"]);
+    assert.equal(await signUp(r, f.tax, typo), "signup_stopped", "開放之後，打錯的 Email 把統編開通走了");
+    await refused(r, ["signup", "start"], "tax_by_hand", "開放之後");
+    await ok(r, one, first);
+    assert.equal((await r.run(START)).exit, 0);
+    assert.deepEqual([await stopped(r), await signUp(r, f.tax, typo), await signUp(r, f.tax, real)], [false, "tax_id_taken", true]);
+  });
+  // 做完、恢復了，再用比較新的紀錄檔補做
+  await there(dir, early, async (r) => {
+    await again(r); await ok(r, one, first);
+    assert.equal((await r.run(START)).exit, 0);
+    await again(r);
+    assert.equal(await stopped(r), false, "沒有要重做的，補做不能把註冊停掉");
+    copyFileSync(file, r.file);
+    const more = await again(r);
+    assert.deepEqual((await left(r)).map((x) => x[2]), [second]);
+    await halted(r, more.text, "又多出來");
+    await ok(r, two, second);
+    assert.equal((await r.run(START)).exit, 0);
+    assert.doesNotMatch((await again(r)).text, /tax_by_hand/);
+    assert.equal((await tool(r, ["open"])).exit, 0);
+    assert.deepEqual([await stopped(r), await signUp(r, g.tax, late)], [false, true], "做完、恢復了，開放之後要開著");
   });
 });
 
