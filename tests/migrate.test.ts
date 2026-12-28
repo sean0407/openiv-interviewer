@@ -213,9 +213,10 @@ test("送出那一句時斷線（EPIPE 也是五個字，但不是資料庫說�
     const d = await empty(), dir = folder({ [A]: SMALL[A]! }), port = Number(new URL(d.url).port);
     await d.sql.unsafe("select 1");
     let hit = false;
+    // 先停止收，機器忙的時候資料庫的回覆才不會搶在斷線之前被讀到
     Socket.prototype.write = function (this: Socket, data: any, ...more: any[]) {
       const sent = (write as any).call(this, data, ...more);
-      if (!hit && this.remotePort === port && what.test(Buffer.from(data).toString("latin1"))) { hit = true; setImmediate(() => this.destroy(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }))); }
+      if (!hit && this.remotePort === port && what.test(Buffer.from(data).toString("latin1"))) { hit = true; this.pause(); setImmediate(() => this.destroy(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }))); }
       return sent;
     } as typeof write;
     let r;
