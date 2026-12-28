@@ -48,7 +48,7 @@ impl Ears for Busy {
 impl Net for Busy {
     fn send(&mut self, id: u64, ask: Ask) {
         let r = match ask {
-            Ask::Look { .. } => Ok(Reply::Look(Look { status: "live".into(), transcript: true, terms: vec![], last_ms: 0 })),
+            Ask::Look { .. } => Ok(Reply::Look(Look { status: "live".into(), transcript: true, call: true, terms: vec![], last_ms: 0 })),
             Ask::Start { .. } => Ok(Reply::Started(SystemTime::now())),
             Ask::Save { lines, .. } if self.takes => Ok(Reply::Saved(lines.into_iter().map(|l| l.client_id).collect())),
             _ => Err(Refused::Offline),

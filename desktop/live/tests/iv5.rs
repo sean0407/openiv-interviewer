@@ -106,7 +106,7 @@ fn the_script_has_40_lines_two_people_and_every_term_twice() {
 #[test]
 fn the_ruler_measures_what_it_says() {
     let truth = |who, text: &str, term: &str, start: f64, end: f64| Truth { who, text: text.into(), term: term.into(), start, end };
-    let line = |speaker, text: &str, start: f64, end: f64| Line { client_id: String::new(), speaker, text: text.into(), start_ms: (start * 1000.0) as i64, end_ms: (end * 1000.0) as i64 };
+    let line = |speaker, text: &str, start: f64, end: f64| Line { client_id: String::new(), speaker, text: text.into(), start_ms: (start * 1000.0) as i64, end_ms: (end * 1000.0) as i64, way: None };
     use Speaker::*;
     let script = [truth(Interviewer, "你為什麼選 Kafka？", "Kafka", 0.0, 3.0), truth(Candidate, "因為訊息太多，Kafka 撐得住。", "Kafka", 2.5, 6.0), truth(Interviewer, "後來 Redis 呢？", "Redis", 30.0, 32.0)];
     let good = [line(Interviewer, "你為什麼選Kafka", 0.2, 3.1), line(Candidate, "因為訊息太多，Kafka撐得住", 2.6, 6.2), line(Interviewer, "後來 Redis 呢", 30.0, 32.0)];

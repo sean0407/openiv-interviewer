@@ -50,7 +50,7 @@ fn face_to_face_is_as_before_and_needs_nothing_new() {
 
 #[test]
 fn nothing_opens_without_consent_or_when_the_server_says_no() {
-    for (code, set) in [("no_consent", (|s| s.room(ROOM).no_consent = true) as fn(&mut kit::Server)), ("offline", |s| s.offline = true), ("no_interviews_left", |s| s.no_interviews_left = true), ("other_device", |s| s.taken = true)] {
+    for (code, set) in [("no_consent", (|s| s.room(ROOM).no_consent = true) as fn(&mut kit::Server)), ("no_call_consent", |s| s.room(ROOM).no_call = true), ("offline", |s| s.offline = true), ("no_interviews_left", |s| s.no_interviews_left = true), ("other_device", |s| s.taken = true)] {
         let mut w = World::new();
         set(&mut w.server());
         w.desk.start_call(ROOM, None, Lang::ZhTw);
@@ -208,17 +208,46 @@ fn one_side_lost_is_told_and_the_other_goes_on() {
         w.side_says(stays, "另一路接著說", 2.0);
         w.run(100.0);
         assert_eq!(w.sides(), Some(want), "過了多久都要看得到是哪一路、為什麼；不能變成只是沒聲音");
+        let said = if gone == Theirs { Candidate } else { Interviewer };
         // 停掉的那一路說到一半的字不能丟，也不能一直掛在「正在說」
         assert!(saying(&w).is_empty());
-        assert_eq!(w.stored_by().into_iter().filter(|l| l.1 != name).map(|l| l.0).collect::<Vec<_>>(), ["斷掉之前說的", "說到一半"]);
-        assert!(w.stored_by().contains(&("另一路接著說".into(), name)));
+        assert_eq!(w.stored_by().into_iter().filter(|l| l.0 != "另一路接著說").collect::<Vec<_>>(), by(&[("斷掉之前說的", said), ("說到一半", said)]));
+        // 電腦的聲音斷了，喇叭放出來的應徵者會從麥克風進來：分不出是誰。麥克風斷了則不影響
+        assert!(w.stored_by().contains(&("另一路接著說".into(), if gone == Theirs { Unknown } else { name })));
         // 停止再開始就重新接兩路
         w.desk.stop();
         w.run(2.0);
         w.desk.start_call(ROOM, None, Lang::ZhTw);
         w.run(2.0);
         assert_eq!((w.sides(), w.problem()), (Some(("ok", "ok")), None));
+        w.side_says(Mine, "接回來之後", 1.0);
+        w.side_partial(Mine, "正在問", w.t(), w.t() + 0.2);
+        w.settle();
+        assert_eq!((shown_by(&w).last().unwrap().1, saying(&w)[0].0), (Interviewer, Interviewer), "恢復後照常標面試官");
     }
+}
+
+#[test]
+fn once_the_computer_goes_silent_the_microphone_may_be_anyone() {
+    let mut w = World::call();
+    w.side_says(Mine, "斷掉前就說完", 2.0);
+    w.run(1.0);
+    let t = w.t();
+    w.side_partial(Mine, "說到一半時斷的", t - 0.3, t);
+    w.settle();
+    assert_eq!(saying(&w), [(Interviewer, "說到一半時斷的")]);
+    w.hear(Event::Lost { speaker: Theirs, why: Why::NoDevice });
+    w.settle();
+    assert_eq!(saying(&w), [(Unknown, "說到一半時斷的")], "正在說的也要馬上改，不能先寫面試官再變");
+    // 斷掉之前就說完、只是晚一點才定稿的，還分得出來
+    w.side_settled(Mine, "晚定稿的", t - 0.9, t - 0.4);
+    w.run(1.0);
+    w.side_settled(Mine, "說到一半時斷的話", t - 0.3, t + 1.0);
+    w.settle();
+    w.side_says(Mine, "喇叭放出來的回答", 2.0);
+    w.desk.fix(&w.id("喇叭放出來的回答"), Candidate);
+    w.run(15.0);
+    assert_eq!(w.stored_by(), by(&[("斷掉前就說完", Interviewer), ("晚定稿的", Interviewer), ("說到一半時斷的話", Unknown), ("喇叭放出來的回答", Candidate)]), "斷掉之前的不改，之後的標不確定，還是能自己改");
 }
 
 #[test]
@@ -245,12 +274,60 @@ fn both_lost_stops_and_says_so() {
 }
 
 #[test]
-fn a_side_that_is_dead_from_the_beginning_is_told_at_once() {
-    let mut w = World::new();
-    w.mic().dead = vec![(Theirs, Why::NoPermission)];
-    w.desk.start_call(ROOM, None, Lang::ZhTw);
-    w.until(3.0, "說出電腦的聲音不能用", |w| w.sides() == Some(("no_permission", "ok")));
-    assert_eq!(w.page.phase, Phase::Listening);
+fn a_side_that_never_opens_means_the_call_did_not_start() {
+    for (side, why, code) in [
+        (Theirs, Why::NoPermission, "no_sound_permission"), (Theirs, Why::NoDevice, "no_sound_device"), (Theirs, Why::Failed("x".into()), "hearing_failed"),
+        (Mine, Why::NoPermission, "no_permission"), (Mine, Why::NoDevice, "no_device"),
+    ] {
+        let mut w = World::new();
+        w.mic().dead = vec![(side, why.clone())];
+        w.mic().last_words = vec![Event::Final { speaker: if side == Mine { Theirs } else { Mine }, text: "關掉時才定稿".into(), span: kit::span(0.0, 0.1) }];
+        w.desk.start_call(ROOM, None, Lang::ZhTw);
+        for _ in 0..30 { w.step(); assert_ne!(w.page.phase, Phase::Listening, "{side:?} {why:?}：只有一路，不能說在收音"); }
+        assert_eq!((w.mic().on, w.page.phase, w.problem(), w.sides()), (false, Phase::Idle, Some(code), None), "{side:?} {why:?}：兩路都要關");
+        assert_eq!((w.page.lines.len(), w.desk.unsent(), w.stored().len()), (0, 0, 0), "沒有開始就沒有字");
+        // 公司那邊已經開始了：改用面對面接著同一場，時間不重來
+        w.mic().dead.clear();
+        let began = w.server().rooms[ROOM].started;
+        assert!(began.is_some());
+        w.desk.start(ROOM, None, Lang::ZhTw);
+        w.run(1.0);
+        assert_eq!((w.page.phase, w.problem(), w.page.way), (Phase::Listening, None, Way::Room));
+        w.say("改用面對面", 1.0);
+        w.run(15.0);
+        assert_eq!(w.stored_texts(), ["改用面對面"]);
+        assert_eq!(w.server().rooms[ROOM].started, began);
+    }
+}
+
+#[test]
+fn it_is_starting_until_both_sides_are_ready() {
+    for (late, first) in [(Theirs, Mine), (Mine, Theirs)] {
+        let mut w = World::new();
+        w.mic().wait = vec![late];
+        w.desk.start_call(ROOM, None, Lang::ZhTw);
+        w.run(2.0);
+        w.side_partial(first, "太早", 0.5, 1.0);
+        w.settle();
+        assert_eq!((w.page.phase, w.sides(), saying(&w).len()), (Phase::Starting, None, 0), "還有一路沒準備好");
+        w.side_settled(first, "太早說的", 0.5, 1.0);
+        w.run(20.0);
+        assert!(w.page.lines.is_empty() && w.stored().is_empty(), "還沒開始就不留字");
+        w.hear(Event::Ready(late));
+        w.settle();
+        assert_eq!((w.page.phase, w.sides()), (Phase::Listening, Some(("ok", "ok"))));
+        w.side_says(first, "開始之後", 1.0);
+        w.run(15.0);
+        assert_eq!(w.stored_texts(), ["開始之後"]);
+        // 等到一半才說不行，也一樣不算開始
+        w.desk.stop();
+        w.run(1.0);
+        w.desk.start_call(ROOM, None, Lang::ZhTw);
+        w.run(3.0);
+        w.hear(Event::Lost { speaker: late, why: Why::NoModel });
+        w.run(1.0);
+        assert_eq!((w.mic().on, w.page.phase, w.problem()), (false, Phase::Idle, Some("no_model")));
+    }
 }
 
 #[test]
@@ -320,24 +397,63 @@ fn each_side_changes_the_language_for_its_own_words_only() {
 }
 
 #[test]
-fn if_one_side_cannot_change_it_says_so_and_can_be_tried_again() {
+fn if_one_side_cannot_change_both_go_back_and_any_choice_still_works() {
+    for (ok, bad) in [(Theirs, Mine), (Mine, Theirs)] {
+        for first in [true, false] {
+            let mut w = World::call();
+            w.desk.set_lang(Lang::EnUs);
+            w.run(1.0);
+            let good = Event::Lang { speaker: ok, lang: Lang::EnUs, from: w.t() };
+            if first { w.hear(good.clone()); w.settle(); }
+            w.hear(Event::LangFailed { speaker: bad, lang: Lang::EnUs });
+            if !first { w.hear(good); }
+            w.settle();
+            assert_eq!(w.mic().langs, [Lang::EnUs, Lang::ZhTw], "不能一路英文、一路中文：自己要求兩路都換回來");
+            for s in [ok, bad] { w.hear(Event::Lang { speaker: s, lang: Lang::ZhTw, from: w.t() }); }
+            w.run(1.0);
+            assert_eq!((w.problem(), w.page.lang, w.page.phase, w.mic().on), (Some("lang_failed"), "zh-TW", Phase::Listening, true), "換回來了還是要說沒換成；收音不停");
+            assert_eq!(w.mic().langs.len(), 2, "不能自己一直換");
+            w.side_says(ok, "照常", 2.0);
+            w.run(15.0);
+            assert_eq!(w.stored_texts(), ["照常"]);
+            // 再選一次原本的、再選一次新的，都要送出去，提醒也要收掉
+            for (n, (lang, name)) in [(Lang::ZhTw, "zh-TW"), (Lang::EnUs, "en-US")].into_iter().enumerate() {
+                w.desk.set_lang(lang);
+                w.settle();
+                assert_eq!(w.mic().langs.len(), 3 + n);
+                assert_eq!(w.problem(), None);
+                for s in [Theirs, Mine] { w.hear(Event::Lang { speaker: s, lang, from: w.t() }); }
+                w.settle();
+                assert_eq!((w.problem(), w.page.lang), (None, name));
+            }
+        }
+    }
+}
+
+#[test]
+fn going_back_that_fails_or_is_overtaken_does_not_go_round_in_circles() {
     let mut w = World::call();
     w.desk.set_lang(Lang::EnUs);
-    w.run(1.0);
-    let t = w.t();
-    w.hear(Event::LangFailed { speaker: Mine, lang: Lang::EnUs });
-    w.hear(Event::Lang { speaker: Theirs, lang: Lang::EnUs, from: t });
-    w.run(1.0);
-    assert_eq!((w.problem(), w.page.lang, w.page.phase), (Some("lang_failed"), "zh-TW", Phase::Listening), "一路沒換成，不能說已經換好");
-    w.side_says(Theirs, "hello", 2.0);
+    w.settle();
+    for lang in [Lang::EnUs, Lang::ZhTw] { for s in [Theirs, Mine] { w.hear(Event::LangFailed { speaker: s, lang }); } w.settle(); }
+    w.run(5.0);
+    assert_eq!(w.mic().langs.len(), 2, "換回來也不成就停在這裡，等人再選");
+    assert_eq!((w.problem(), w.page.lang), (Some("lang_failed"), "zh-TW"));
+    w.side_says(Mine, "字還是要送", 1.0);
     w.run(15.0);
-    assert_eq!(w.stored_texts(), ["hello"], "換完了，字要照常送");
+    assert_eq!(w.stored_texts(), ["字還是要送"]);
+    // 正在換回來時又選了新的：以人選的為準
     w.desk.set_lang(Lang::EnUs);
     w.settle();
-    let t = w.t();
-    for s in [Theirs, Mine] { w.hear(Event::Lang { speaker: s, lang: Lang::EnUs, from: t }); }
+    w.hear(Event::LangFailed { speaker: Mine, lang: Lang::EnUs });
+    w.settle();
+    w.desk.set_lang(Lang::EnUs);
+    w.settle();
+    w.hear(Event::Lang { speaker: Theirs, lang: Lang::ZhTw, from: w.t() });
+    for s in [Theirs, Mine] { w.hear(Event::Lang { speaker: s, lang: Lang::EnUs, from: w.t() }); }
     w.settle();
     assert_eq!((w.problem(), w.page.lang), (None, "en-US"));
+    assert_eq!(w.mic().langs.len(), 5);
 }
 
 #[test]
@@ -400,6 +516,136 @@ fn a_withdrawal_closes_both_sides_and_drops_what_was_not_stored() {
     w.run(20.0);
     assert_eq!(w.stored_texts(), ["存過的"]);
     assert!(w.disk().bytes.is_none());
+}
+
+// ───── 線上會議另外同意
+
+#[test]
+fn withdrawing_only_the_call_stops_it_within_seconds_and_face_to_face_goes_on() {
+    let mut w = World::live();
+    w.say("面對面先說的", 1.0);
+    w.desk.stop();
+    w.run(1.0);
+    w.desk.start_call(ROOM, None, Lang::ZhTw);
+    w.run(1.0);
+    w.side_says(Theirs, "線上存過的", 1.0);
+    w.run(15.0);
+    w.side_says(Theirs, "線上還沒存", 1.0);
+    w.side_partial(Mine, "正在說", w.t() - 0.5, w.t());
+    w.mic().last_words = vec![Event::Final { speaker: Theirs, text: "關掉時才定稿".into(), span: kit::span(17.0, 18.0) }];
+    w.settle();
+    w.server().room(ROOM).no_call = true;
+    w.until(10.0, "停止收音", |w| !w.mic().on);
+    w.run(1.0);
+    assert_eq!((w.page.phase, w.problem(), w.page.dropped, saying(&w).len()), (Phase::Idle, Some("no_call_consent"), 1, 0));
+    assert_eq!(w.shown(), ["面對面先說的", "線上存過的"], "存過的還看得到");
+    // 不能再開線上會議，面對面照常
+    w.desk.start_call(ROOM, None, Lang::ZhTw);
+    w.run(3.0);
+    assert_eq!((w.page.phase, w.problem()), (Phase::Idle, Some("no_call_consent")));
+    assert_eq!(w.mic().opens.len(), 2);
+    w.desk.start(ROOM, None, Lang::ZhTw);
+    w.run(1.0);
+    w.say("改用面對面", 1.0);
+    w.run(20.0);
+    assert_eq!((w.page.phase, w.problem()), (Phase::Listening, None), "面對面不受這項同意影響");
+    assert_eq!(w.stored_texts(), ["面對面先說的", "線上存過的", "改用面對面"]);
+    assert!(w.disk().bytes.is_none());
+    w.page_is_true();
+}
+
+#[test]
+fn every_line_says_how_it_was_heard_also_after_a_restart() {
+    let mut w = World::call();
+    w.server().offline = true;
+    w.side_says(Theirs, "線上", 1.0);
+    w.desk.stop();
+    w.run(1.0);
+    w.crash();
+    w.server().offline = false;
+    w.desk.start(ROOM, None, Lang::ZhTw);
+    w.run(1.0);
+    w.say("面對面", 1.0);
+    w.run(20.0);
+    assert_eq!(w.stored().iter().map(|l| (l.text.as_str(), l.way)).collect::<Vec<_>>(), [("線上", Some(Way::Call)), ("面對面", Some(Way::Room))]);
+}
+
+#[test]
+fn whoever_learns_it_first_only_what_was_heard_online_is_dropped() {
+    // 送字或改說話者先被拒絕、或重開之後才查到：線上的刪、面對面的送、不能一直猛送
+    for how in ["save", "speaker", "crash", "room"] {
+        let mut w = World::call();
+        w.side_says(Theirs, "線上存過的", 1.0);
+        w.run(14.0);
+        w.server().offline = true;
+        w.side_says(Mine, "線上還沒存", 1.0);
+        w.desk.stop();
+        w.run(1.0);
+        if how == "speaker" { w.desk.fix(&w.id("線上存過的"), Unknown); }
+        w.server().room(ROOM).no_call = true;
+        if how == "crash" { w.crash(); }
+        w.server().offline = false;
+        let before = w.server().asks.len();
+        if how == "room" {
+            w.desk.start(ROOM, None, Lang::ZhTw);
+            w.run(1.0);
+            w.say("面對面", 1.0);
+        }
+        w.run(20.0);
+        if how == "room" { assert_eq!((w.page.phase, w.page.dropped), (Phase::Listening, 1), "丟掉幾句要說，面對面不停"); }
+        let mut want = vec![("線上存過的", Candidate)];
+        if how == "room" { want.push(("面對面", Unknown)); }
+        assert_eq!(w.stored_by(), by(&want), "{how}");
+        assert_eq!((w.desk.unsent(), w.disk().bytes.is_none()), (0, true), "{how}：電腦上的檔案也要刪");
+        assert!(w.server().asks.len() - before < 12, "{how}：一直猛送");
+    }
+}
+
+#[test]
+fn words_kept_by_an_older_app_follow_the_way_of_the_interview() {
+    for (way, kept) in [(Way::Call, 0), (Way::Room, 1)] {
+        let mut w = World::new();
+        let old = serde_json::json!({ "left": [{ "who": me(), "ends": [], "items": [
+            { "interview": ROOM, "line": { "client_id": "33333333-3333-4333-8333-333333333333", "speaker": "unknown", "text": "升級前", "start_ms": 0, "end_ms": 900 }, "saved": false, "at": 1_800_000_000u64, "patch": false }] }] });
+        w.disk().bytes = Some(old.to_string().into_bytes());
+        { let mut s = w.server(); let r = s.room(ROOM); (r.status, r.started, r.way, r.no_call) = ("live".into(), Some(kit::epoch()), Some(way), true); }
+        w.crash();
+        w.run(20.0);
+        assert_eq!((w.stored().len(), w.desk.unsent()), (kept, 0), "{way:?}");
+    }
+}
+
+#[test]
+fn two_minutes_without_an_answer_about_consent_stop_the_call_but_not_face_to_face() {
+    for how in ["offline", "signed_out", "lose_replies"] {
+        let set = |w: &World, on: bool| { let mut s = w.server(); match how { "offline" => s.offline = on, "signed_out" => s.signed_out = on, _ => s.lose_replies = on } };
+        let mut w = World::call();
+        w.run(10.0);
+        set(&w, true);
+        w.run(100.0);
+        assert!(w.mic().on, "{how}：還沒兩分鐘");
+        set(&w, false);
+        if how == "signed_out" { w.desk.signed_in(me()); }
+        w.run(8.0);
+        set(&w, true);
+        w.run(100.0);
+        assert!(w.mic().on, "{how}：中間問到過就要重新算");
+        w.side_says(Theirs, "斷線時說的", 1.0);
+        w.until(25.0, "停止收音", |w| !w.mic().on);
+        w.run(1.0);
+        assert_eq!((w.page.phase, w.problem(), w.page.dropped, w.page.waiting), (Phase::Idle, Some("consent_unknown"), 0, 1), "{how}：字留著");
+        set(&w, false);
+        w.crash();
+        w.run(20.0);
+        assert_eq!(w.stored_texts(), ["斷線時說的"], "{how}：連上就補送");
+        assert!(!w.mic().on, "{how}：不自己再收音");
+
+        let mut w = World::live();
+        set(&w, true);
+        w.run(400.0);
+        assert!(w.mic().on, "{how}：面對面照舊一直收");
+        assert_eq!((w.page.phase, w.problem()), (Phase::Listening, None));
+    }
 }
 
 #[test]
@@ -551,7 +797,12 @@ fn words_left_by_the_app_before_this_one_are_sent_as_they_were() {
 fn half_an_hour_of_two_people_with_everything_going_wrong() {
     for seed in [7, 77, 777] {
         let (mut w, mut dice, mut want) = (World::call(), Dice(seed), vec![]);
+        let mut bad: Option<f64> = None;
         for i in 0..240 {
+            // 線上會議問不到同意兩分鐘就會停（另外檢查），這裡在那之前恢復
+            if bad.is_some_and(|t| w.now() - t > 90.0) { w.server().well(); }
+            let off = { let s = w.server(); s.offline || s.lose_replies };
+            bad = if off { bad.or(Some(w.now())) } else { None };
             let who = if dice.roll(2) == 0 { Theirs } else { Mine };
             let (text, secs) = (format!("第 {i} 句"), 1.0 + dice.roll(40) as f64 / 10.0);
             let name = if who == Theirs { Candidate } else { Interviewer };

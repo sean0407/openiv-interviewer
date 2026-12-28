@@ -9,7 +9,7 @@ import { codeOf } from "../core/errors.ts";
 import { mine, page } from "../core/live.ts";
 import { endInterview, startInterview } from "../core/quota.ts";
 import { sha } from "./candidates-kit.ts";
-import { closingKit, csv } from "./closing-kit.ts";
+import { closingKit, csv, script } from "./closing-kit.ts";
 import { company, openPostgres, type Company, type Step } from "./quota-kit.ts";
 import { LIMIT, TALK } from "./scores-kit.ts";
 
@@ -21,11 +21,16 @@ async function run(db: Db, path: string) {
   const [head, body, tail] = readFileSync(path, "utf8").replace(/^--.*$/gm, "").split("$$"), before = head!.split(";"), create = before.pop()!, [end, ...rest] = tail!.split(";");
   await db.tx(async (q) => { for (const s of [...before, `${create}$$${body}$$${end}`, ...rest]) if (s.trim()) await q(s); });
 }
+// 線上會議另外的同意也是提案時一起套用；它的規則在 tests/call-consent.test.ts
+const asked = readdirSync("db").some((f) => f.endsWith("_call_consent.sql"));
+const addConsent = async (db: Db) => { if (!asked) await db.tx((q) => script(q, "tests/proposed-call-consent.sql")); };
+process.env.OPENSAID_CALL = "on";
 let on: Db;
 before(async () => {
   on = await localDb();
   (globalThis as unknown as { ivDb?: Promise<Db> }).ivDb = Promise.resolve(on);
   if (!added) await run(on, UP);
+  await addConsent(on);
 });
 after(() => on?.end());
 
@@ -48,7 +53,7 @@ const mode = async (id: string) => (await k.sys("select mode from iv.interviews 
 async function planned(consent = true) {
   const c = await k.company();
   await k.f.add("quota_ledger", { tenant_id: c.tenant, kind: "trial", amount: 5 });
-  const r = await k.interview(c, { status: "planned", ...(!consent && { consent: [] }) });
+  const r = await k.interview(c, { status: "planned", consent: consent ? ["transcript", "ai_score", "call"] : [] });
   return { ...r, token: await device(c.iv) };
 }
 const said = (speaker: string, text: string, i: number) => ({ client_id: randomUUID(), speaker, text, start_ms: i * 1000, end_ms: i * 1000 + 1500 });
@@ -136,7 +141,7 @@ test("手動和收音之間還是不能換；亂填的方式不行；結案後�
 
 describe("真的 Postgres", () => {
   let pg: Awaited<ReturnType<typeof openPostgres>>, c: Company;
-  before(async () => { pg = await openPostgres(); if (!added) await run(pg.owner, UP); c = await company(pg.owner, 9); });
+  before(async () => { pg = await openPostgres(); if (!added) await run(pg.owner, UP); await addConsent(pg.owner); c = await company(pg.owner, 9); });
   after(() => pg?.close());
   const go = (id: string, m: string): Step => (q) => q("select iv.start_interview($1, $2)", [id, m]);
 
@@ -150,6 +155,9 @@ describe("真的 Postgres", () => {
   });
 
   test("回復之後開始了就不能換，換過的資料還在；再套用一次也行；權限沒有變多", async () => {
+    // 照順序回復：另外的同意比較晚套用，要先回復
+    const later = readdirSync("db").find((f) => f.endsWith("_call_consent.sql"));
+    await pg.owner.tx((q) => script(q, later ? `db/rollback/${later}` : "tests/proposed-call-consent-rollback.sql"));
     const { id } = await c.planned([c.iv]), start = (m: string) => as(c.iv, go(id, m), pg.app).then(() => "好", codeOf);
     const acl = async () => (await c.sys("select proowner::regrole::text as o, coalesce(proacl::text, '') as a, prosecdef as s from pg_proc where proname = 'start_interview'"));
     const was = await acl();

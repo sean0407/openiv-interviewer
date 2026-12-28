@@ -4,6 +4,8 @@
 //   下拉「收音方式」     面對面（room）、線上會議（call）；只有 App 說得出電腦聲音的權限（live_check 有 sound）才出現，舊版 App 沒有
 //   region「線上會議收音前」  選了線上會議、還沒開始收音時：誰會標成誰、電腦的聲音全部都會收、請戴耳機、會議裡靜音這裡照收、不錄畫面也不存聲音
 //   沒有電腦聲音的權限   按鈕「允許收電腦的聲音」「打開系統設定」「我改好了」，沒有「開始收音」；隨時改得回面對面
+//   沒有電腦聲音的權限時，按鈕旁邊也要有「系統會寫成『螢幕錄製』」這一句，360x480 也看得到
+//   沒有線上會議的同意   （i.call 不是 true）選了線上會議就沒有「開始收音」，也不問電腦聲音的權限；說法中性，提示面對面或手動；隨時改得回面對面
 //   線上會議收音中       沒有「現在誰在說話」；其中一路有狀況就用 role=status 說是誰的聲音、怎麼辦
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -40,10 +42,13 @@ async function call(t: Pages) {
   for (let position = 1; position <= 4; position++) await f.add("skills", { ...own, standard_id: standard, name: "能力", description: "說明", questions: ["題"], levels: ["1", "2", "3", "4", "5"], position });
   await t.db("update iv.standards set status = 'final' where id = $1", [standard]);
   const notice = await f.notice(tenant);
-  const meet = async (name: string, consent = true) => {
+  // 網站要打開 OPENSAID_CALL 才有線上會議；"no call" 是只有逐字稿同意
+  await t.set("OPENSAID_CALL", "on");
+  const meet = async (name: string, consent: boolean | "no call" = true) => {
     const candidate = await f.candidate(tenant, job, name);
     await f.link(tenant, candidate, notice);
     if (consent) await f.consent(tenant, candidate, notice, "transcript");
+    if (consent === true) await f.consent(tenant, candidate, notice, "call");
     await f.add("assignments", { ...own, candidate_id: candidate, account_id: ids[2] });
     return (await f.add("interviews", { ...own, candidate_id: candidate, standard_id: standard, mode: "room" })).id as string;
   };
@@ -62,7 +67,7 @@ async function call(t: Pages) {
   const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" });
   const way = (page: Page) => page.getByLabel("收音方式"), before = (page: Page) => page.getByRole("region", { name: "線上會議收音前" }), log = (page: Page) => page.getByRole("log", { name: "逐字稿" });
   /** App 很矮的視窗 360x480：控制鈕都在畫面裡、沒有蓋住；內容捲得到底，也看得到至少一截 */
-  const small = async (page: Page, name: string, buttons: (string | RegExp)[]) => {
+  const small = async (page: Page, name: string, buttons: (string | RegExp)[], text?: RegExp) => {
     await page.setViewportSize({ width: 360, height: 480 });
     await page.waitForTimeout(200);
     await page.screenshot({ path: `shots/${name}-360x480.png` });
@@ -70,6 +75,11 @@ async function call(t: Pages) {
     for (const b of buttons) {
       const ok = await button(page, b).first().evaluate((e) => { const r = e.getBoundingClientRect(), top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth && !!top && (e.contains(top) || top.contains(e)); });
       assert.ok(ok, `${name}：「${b}」不在畫面裡或被蓋住`);
+    }
+    if (text) {
+      // 同一句可以在上面的說明和按鈕旁各放一次，至少一個要整句看得到
+      const seen = await page.getByText(text).evaluateAll((all) => all.some((e) => [...e.getClientRects()].every((r) => [[r.left + 3, r.top + 3], [r.right - 3, r.bottom - 3]].every(([x, y]) => { const top = y! >= 0 && y! <= innerHeight ? document.elementFromPoint(x!, y!) : null; return !!top && (e === top || e.contains(top)); }))));
+      assert.ok(seen, `${name}：「${text.source}」被蓋住或不在畫面裡`);
     }
     await page.setViewportSize({ width: 1100, height: 760 });
   };
@@ -130,7 +140,7 @@ async function call(t: Pages) {
       await page.getByText(/只收聲音/).first().waitFor();
       await button(page, "改用手動記錄").waitFor();
       assert.equal((await calls(page, "live_ask")).length, 0, "還沒按就跳出系統視窗");
-      if (sound === "denied") { await t.look(page, "call-permission"); await small(page, "call-permission", ["允許收電腦的聲音", "打開系統設定", "我改好了"]); }
+      if (sound === "denied") { await t.look(page, "call-permission"); await small(page, "call-permission", ["允許收電腦的聲音", "打開系統設定", "我改好了"], /系統會寫成「?螢幕錄製.*只收聲音/); }
       await button(page, "允許收電腦的聲音").click();
       await until("只問一次、問的是電腦的聲音", async () => JSON.stringify(await calls(page, "live_ask")) === JSON.stringify([{ what: "sound" }]));
       await button(page, "打開系統設定").click();
@@ -186,7 +196,8 @@ async function call(t: Pages) {
       await push(page, { sides: { candidate: "ok", interviewer: "ok", [side]: code } });
       await until(`${side} ${code}`, async () => (await told.count()) === 1);
       const s = await told.innerText();
-      assert.match(s, side === "candidate" ? /應徵者/ : /你/);
+      assert.match(s, side === "candidate" ? /應徵者|電腦的聲音/ : /你/);
+      if (side === "candidate" && code !== "quiet") assert.match(s, /電腦的聲音斷了，之後的話分不出是誰說的/);
       assert.match(s, /請/, "要說怎麼辦");
       assert.doesNotMatch(s, /[a-z]+_[a-z]+|quiet/);
       if (!["no_model", "hearing_failed"].includes(code)) { assert.ok(!seen.has(s), `${side} ${code} 和別的說法一樣`); seen.add(s); }
@@ -248,6 +259,93 @@ async function call(t: Pages) {
     assert.equal(await way(page).count(), 0);
   });
 
+  const NOT_TOLD = /拒絕|不同意|沒有同意|撤回/;
+  await step("10 沒有另外同意線上會議：不給開始、不問權限，說法中性；面對面照常", async () => {
+    for (const live of [false, true]) {
+      const id = await meet(`另外同意測試${live ? "進行中" : ""}`, "no call");
+      if (live) await t.db("update iv.interviews set status = 'live', mode = 'room', started_at = now() where id = $1", [id]);
+      const page = await open(id, `window.app.sound = "denied"`);
+      await button(page, "開始收音").waitFor();
+      await way(page).selectOption("call");
+      const told = page.getByText(/目前不能用線上會議收音/);
+      await told.waitFor();
+      assert.equal(await button(page, "開始收音").count(), 0);
+      assert.equal(await button(page, "允許收電腦的聲音").count(), 0, "還不能用就不要叫人開權限");
+      const s = await page.locator("main").innerText();
+      assert.match(s, /面對面/);
+      assert.match(s, live ? /筆記/ : /手動/);
+      assert.match(s, /不影響應徵/);
+      assert.doesNotMatch(s, NOT_TOLD, "不能讓面試官看出是本人不同意");
+      if (!live) { await button(page, "改用手動記錄").waitFor(); await t.look(page, "call-consent-none"); await small(page, "call-consent-none", ["改用手動記錄"], /目前不能用線上會議收音/); }
+      await way(page).selectOption("room");
+      await button(page, "開始收音").click();
+      await until("面對面", async () => (await calls(page, "live_start")).length === 1);
+      assert.equal((await calls(page, "live_start"))[0]!.way, "room");
+    }
+    // 網站關掉就和沒有同意一樣
+    const id = await meet("網站沒開放測試");
+    await t.set("OPENSAID_CALL", undefined);
+    try {
+      const page = await open(id, `localStorage.setItem("opensaid.way", "call")`);
+      await page.getByText(/目前不能用線上會議收音/).waitFor();
+      assert.equal(await button(page, "開始收音").count(), 0);
+    } finally { await t.set("OPENSAID_CALL", "on"); }
+  });
+
+  await step("11 收音中失去同意、兩分鐘問不到、電腦聲音開不起來：說清楚；改選面對面，線上會議的紅字與按鈕就不見", async () => {
+    const id = await meet("停下來測試"), page = await open(id), alert = page.getByRole("alert").filter({ hasText: /[一-鿿]/ });
+    const call = { interview: id, way: "call", sides: null, phase: "idle" };
+    for (const [code, has] of [["no_call_consent", /線上會議/], ["no_sound_permission", /電腦/], ["no_sound_device", /電腦/]] as const) {
+      await push(page, { ...call, problem: null, dropped: 0 });
+      await way(page).selectOption("call");
+      await push(page, { ...call, problem: code });
+      await alert.waitFor();
+      const s = await alert.innerText();
+      assert.match(s, has);
+      assert.doesNotMatch(s, /[a-z]+_[a-z]+/);
+      if (code === "no_call_consent") { assert.doesNotMatch(await page.locator("main").innerText(), NOT_TOLD); assert.equal(await button(page, "開始收音").count(), 0); await t.look(page, "call-consent-stopped"); }
+      if (code === "no_sound_permission") await button(page, "打開系統設定").waitFor();
+      await way(page).selectOption("room");
+      await until(`${code} 的紅字不見`, async () => (await alert.count()) === 0);
+      assert.equal(await button(page, "打開系統設定").count(), 0);
+      await button(page, "開始收音").waitFor();
+    }
+    // 刪了幾句的說明不能因為換方式就不見；麥克風的狀況和方式無關，也留著
+    await push(page, { ...call, problem: "no_call_consent", dropped: 2 });
+    await alert.filter({ hasText: /2 句/ }).waitFor();
+    await push(page, { ...call, problem: "no_device", dropped: 0 });
+    await alert.filter({ hasText: /麥克風/ }).waitFor();
+    await way(page).selectOption("call");
+    await push(page, { ...call, problem: "consent_unknown", waiting: 3 });
+    await alert.filter({ hasText: /2 分鐘/ }).waitFor();
+    await button(page, "開始收音").waitFor();
+    await t.look(page, "call-consent-unknown");
+    await small(page, "call-consent-unknown", ["開始收音"]);
+  });
+
+  await step("12 換語言：先顯示選的；換不成回到原本的，之後再選同一個或選回來都會送", async () => {
+    const id = await meet("語言測試"), page = await open(id), lang = page.getByLabel("語言");
+    await push(page, { interview: id, phase: "listening", way: "call", lang: "zh-TW", sides: { candidate: "ok", interviewer: "ok" } });
+    await button(page, "停止收音").waitFor();
+    const sent = async () => (await calls(page, "live_lang")).map((c) => c.lang);
+    await lang.selectOption("en-US");
+    assert.equal(await lang.inputValue(), "en-US", "選了要馬上有反應");
+    // 還在換的時候選回來也要送
+    await lang.selectOption("zh-TW");
+    await until("選回來", async () => (await sent()).join() === "en-US,zh-TW");
+    await lang.selectOption("en-US");
+    await push(page, { problem: "lang_failed" });
+    await until("回到原本的", async () => (await lang.inputValue()) === "zh-TW");
+    await page.getByRole("alert").filter({ hasText: /語言/ }).waitFor();
+    await lang.selectOption("en-US");
+    await until("再選同一個", async () => (await sent()).join() === "en-US,zh-TW,en-US,en-US");
+    await push(page, { problem: null, lang: "en-US" });
+    await until("換好", async () => (await lang.inputValue()) === "en-US");
+    await push(page, { lang: "zh-TW" });
+    await until("之後照 App 說的", async () => (await lang.inputValue()) === "zh-TW");
+  });
+
+  await t.set("OPENSAID_CALL", undefined);
   assert.deepEqual(failed, []);
 }
 export default strict(call);

@@ -62,17 +62,18 @@ fn at() -> String { ID.into() }
 
 #[test]
 fn asks_the_way_the_contract_says() {
-    let line = Line { client_id: LINE.into(), speaker: Speaker::Candidate, text: "他說「\"好\"」\n😀".into(), start_ms: 5, end_ms: 1005 };
+    let line = Line { client_id: LINE.into(), speaker: Speaker::Candidate, text: "他說「\"好\"」\n😀".into(), start_ms: 5, end_ms: 1005, way: Some(Way::Call) };
     let cases = [
         // 麥克風開著時的查詢要說，公司才知道這台還在收
-        (Ask::Look { interview: at(), listening: true }, r#"{"status":"live","transcript":true,"terms":[],"last_ms":7}"#, format!("GET /api/desk/interviews/{ID}?listening=1 HTTP/1.1"), None,
-            Reply::Look(Look { status: "live".into(), transcript: true, terms: vec![], last_ms: 7 })),
+        (Ask::Look { interview: at(), listening: true }, r#"{"status":"live","transcript":true,"call":true,"terms":[],"last_ms":7}"#, format!("GET /api/desk/interviews/{ID}?listening=1 HTTP/1.1"), None,
+            Reply::Look(Look { status: "live".into(), transcript: true, call: true, terms: vec![], last_ms: 7 })),
+        // 舊的網站沒有 call：當作沒有同意線上會議
         (Ask::Look { interview: at(), listening: false }, r#"{"status":"live","transcript":true,"terms":["Go"],"last_ms":7}"#, format!("GET /api/desk/interviews/{ID} HTTP/1.1"), None,
-            Reply::Look(Look { status: "live".into(), transcript: true, terms: vec!["Go".into()], last_ms: 7 })),
+            Reply::Look(Look { status: "live".into(), transcript: true, call: false, terms: vec!["Go".into()], last_ms: 7 })),
         (Ask::Start { interview: at(), way: Way::Call }, r#"{"started_at":"2027-02-28T23:59:58.250Z"}"#, format!("POST /api/desk/interviews/{ID}/start HTTP/1.1"), Some(serde_json::json!({ "mode": "call" })),
             Reply::Started(SystemTime::UNIX_EPOCH + Duration::from_millis(1_803_859_198_250))),
         (Ask::Save { interview: at(), lines: vec![line.clone()] }, r#"{"saved":["33333333-3333-4333-8333-333333333333"]}"#, format!("POST /api/desk/interviews/{ID}/lines HTTP/1.1"),
-            Some(serde_json::json!({ "lines": [{ "client_id": LINE, "speaker": "candidate", "text": line.text, "start_ms": 5, "end_ms": 1005 }] })), Reply::Saved(vec![LINE.into()])),
+            Some(serde_json::json!({ "lines": [{ "client_id": LINE, "speaker": "candidate", "text": line.text, "start_ms": 5, "end_ms": 1005, "way": "call" }] })), Reply::Saved(vec![LINE.into()])),
         (Ask::Speaker { interview: at(), client_id: LINE.into(), speaker: Speaker::Unknown }, "{}", format!("PATCH /api/desk/interviews/{ID}/lines/{LINE} HTTP/1.1"), Some(serde_json::json!({ "speaker": "unknown" })), Reply::Done),
         (Ask::End { interview: at() }, r#"{"ended_at":"2027-02-28T23:59:58.250Z"}"#, format!("POST /api/desk/interviews/{ID}/end HTTP/1.1"), None, Reply::Done),
     ];

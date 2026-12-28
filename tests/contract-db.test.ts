@@ -659,14 +659,16 @@ async function shop(credits: number) {
   const notice = (await add("notices", { ...t, version: 1, body: "告知", backup_days: 7, contact_email: "hr@shop.example.com" })).id as string;
   await sys("update iv.notices set published_at = now() where id = $1", [notice]);
   if (credits) await sys("insert into iv.quota_ledger (tenant_id, kind, amount) values ($1, 'trial', $2)", [tenant, credits]);
-  const consent = (candidate_id: string, item: string, granted: boolean) => add("consents", { ...t, candidate_id, item, granted, notice_id: notice });
+  const consent = (candidate_id: string, item: string, granted: boolean) => add("consents", { ...t, candidate_id, item, granted, notice_id: notice, ...(item === "call" && granted && { wording: 1 }) });
+  // 線上會議要另外同意（NNNN_call_consent.sql 放進 db/ 之後）；同意逐字稿的人在這裡都一起同意，只差這一項的在 tests/call-consent.test.ts
+  const asksCall = (await sys("select 1 where to_regprocedure('iv.call_wording()') is not null"))[0] !== undefined;
   /** 一位應徵者加一場排定的面試，面試官已指派 */
   const planned = async (items: string[] = ["transcript", "ai_score"]) => {
     const c = (await add("candidates", { ...t, job_id: job, name: "應徵者", email: "c@example.com" })).id as string;
     await add("assignments", { ...t, candidate_id: c, account_id: ids[2]! });
     // 同意以最後一次發的連結為準，所以一定先有連結
     await add("invites", { ...t, candidate_id: c, notice_id: notice, token_hash: sha(randomUUID()) });
-    for (const item of items) await consent(c, item, true);
+    for (const item of asksCall && items.includes("transcript") ? [...items, "call"] : items) await consent(c, item, true);
     const id = (await add("interviews", { ...t, candidate_id: c, standard_id: standard, mode: "room" })).id as string;
     return { id, c };
   };
@@ -1149,10 +1151,10 @@ describe("停權公司、停用或結案的應徵者", () => {
     await sys("update iv.tenants set status = 'suspended' where id = $1", [s.tenant]);
     assert.equal((await open("select * from iv.invite_view($1)", [token])).length, 1);
     for (const item of ["transcript", "ai_score", "keep"]) await assert.rejects(open("select iv.invite_consent($1, $2, true, $3)", [token, item, await lastId(x.c, item)]), refused("company_suspended"), item);
-    assert.equal(await count("consents", "candidate_id", x.c), 2);
+    assert.equal((await sys("select 1 from iv.consents where candidate_id = $1 and item <> 'call'", [x.c])).length, 2);
     await open("select iv.invite_consent($1, 'transcript', false, null)", [token]);
     await open("select iv.invite_request($1, 'review', '請覆核')", [token]);
-    assert.deepEqual([await count("consents", "candidate_id", x.c), await count("requests", "candidate_id", x.c)], [3, 1]);
+    assert.deepEqual([(await sys("select 1 from iv.consents where candidate_id = $1 and item <> 'call'", [x.c])).length, await count("requests", "candidate_id", x.c)], [3, 1]);
   });
 
   for (const status of ["disabled", "closed"]) test(`${status === "closed" ? "結案" : "停用"}的應徵者：不能開場、寫逐字稿、寫分數`, async () => {
@@ -1291,7 +1293,7 @@ describe("iv.withdraw_for：招募負責人代為登記撤回", () => {
       ["面試官", s.iv], ["管理員", s.admin], ["別的職缺的負責人", s.iv2], ["別家公司", other.lead], ["別家換公司", { me: other.lead.me, tenant: s.tenant }], ["沒登入", NOBODY]
     ] as const) await assert.rejects(call(s, x.c, "transcript", who), denied, name);
     assert.equal(await state(x.c, "transcript"), true);
-    assert.equal(await count("consents", "candidate_id", x.c), 2);
+    assert.equal((await sys("select 1 from iv.consents where candidate_id = $1 and item <> 'call'", [x.c])).length, 2);
     await call(s, x.c, "transcript", s.lead2);
     assert.equal(await state(x.c, "transcript"), false);
   });

@@ -158,6 +158,7 @@ export async function company(owner: Db, credits: number) {
       const candidate = await f.candidate(tenant, s.job);
       await f.link(tenant, candidate, notice);
       if (consent) await f.consent(tenant, candidate, notice, "transcript");
+      if (consent && (await f.asksCall())) await f.consent(tenant, candidate, notice, "call");
       for (const p of interviewers) await f.add("assignments", { ...t, candidate_id: candidate, account_id: p.me });
       const id = (await f.add("interviews", { ...t, candidate_id: candidate, standard_id: standard, mode: "room" })).id as string;
       return { id, candidate };

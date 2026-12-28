@@ -131,7 +131,7 @@ test("名單：只有指派給我、還沒結束的", async () => {
 
 test("查一場：同意、狀態、最後時間；沒被指派、別家公司、亂填的編號都是 404", async () => {
   const { token, id, candidate } = await started();
-  assert.deepEqual({ ...(await yes(call("GET", at(id), { token }))), terms: 0 }, { status: "live", transcript: true, last_ms: 0, terms: 0 });
+  assert.deepEqual({ ...(await yes(call("GET", at(id), { token }))), terms: 0 }, { status: "live", transcript: true, call: false, last_ms: 0, terms: 0 }, "call：網站沒有開放線上會議（OPENSAID_CALL）就是 false");
   await yes(call("POST", at(id, "/lines"), { token, body: { lines: [line("一", { start_ms: 100, end_ms: 900 }), line("二", { start_ms: 0, end_ms: 50 })] } }));
   assert.equal((await yes(call("GET", at(id), { token }))).last_ms, 900);
   await withdraw(candidate);

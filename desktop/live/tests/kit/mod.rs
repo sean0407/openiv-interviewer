@@ -36,6 +36,8 @@ pub struct Mic {
     pub ways: Vec<Way>,
     /// 這幾路一開始就不能用
     pub dead: Vec<(interview_audio::Speaker, Why)>,
+    /// 這幾路開了還沒準備好，由測試自己送 Ready 或 Lost
+    pub wait: Vec<interview_audio::Speaker>,
     /// 每一次開麥克風：選了哪一支、語言、幾點開
     pub opens: Vec<(Option<String>, Lang, f64)>,
     pub on: bool,
@@ -53,6 +55,8 @@ pub struct Mic {
 pub struct Room {
     pub status: String,
     pub no_consent: bool,
+    /// 沒有同意線上會議（或公司還沒開放）：查詢的 call 是 false，線上會議開不了，線上收的句子也不收；面對面不受影響
+    pub no_call: bool,
     /// 負責人結案了：字與更正都是 candidate_closed，查詢是不能再記錄（狀態另外設成 ended）
     pub closed: bool,
     pub lines: Vec<Line>,
@@ -132,9 +136,9 @@ impl Ears for Part {
         m.lost = false;
         m.closed_at = None;
         let all: &[_] = match way { Way::Room => &[interview_audio::Speaker::Room], Way::Call => &[interview_audio::Speaker::Theirs, interview_audio::Speaker::Mine] };
-        let dead = m.dead.clone();
+        let (dead, wait) = (m.dead.clone(), m.wait.clone());
         m.out.push_back(Sound::Opened);
-        m.out.extend(all.iter().map(|s| Sound::Event(match dead.iter().find(|d| d.0 == *s) { Some(d) => Event::Lost { speaker: *s, why: d.1.clone() }, None => Event::Ready(*s) })));
+        m.out.extend(all.iter().filter(|s| !wait.contains(s)).map(|s| Sound::Event(match dead.iter().find(|d| d.0 == *s) { Some(d) => Event::Lost { speaker: *s, why: d.1.clone() }, None => Event::Ready(*s) })));
     }
     fn poll(&mut self) -> Vec<Sound> { self.0.mic.lock().unwrap().out.drain(..).collect() }
     fn set_lang(&mut self, lang: Lang) { self.0.mic.lock().unwrap().langs.push(lang); }
@@ -197,10 +201,11 @@ impl Server {
         if self.taken && matches!(ask, Ask::Look { .. } | Ask::Start { .. }) { return no("other_device"); }
         if self.took_over && matches!(ask, Ask::Look { listening: true, .. }) { return no("taken_over"); }
         match ask {
-            Ask::Look { .. } => Ok(Reply::Look(Look { status: r.status.clone(), transcript: !r.no_consent && !r.closed, terms, last_ms: r.lines.iter().map(|l| l.end_ms).max().unwrap_or(0) })),
+            Ask::Look { .. } => Ok(Reply::Look(Look { status: r.status.clone(), transcript: !r.no_consent && !r.closed, call: !r.no_call && !r.no_consent && !r.closed, terms, last_ms: r.lines.iter().map(|l| l.end_ms).max().unwrap_or(0) })),
             Ask::Start { way, .. } => {
                 if one_way && r.way.is_some_and(|w| w != *way) { return no("already_started"); }
                 if r.status == "ended" { return no("interview_ended"); }
+                if *way == Way::Call && !r.no_consent && r.no_call { return no("no_call_consent"); }
                 if r.status == "planned" {
                     if r.no_consent { return no("no_consent"); }
                     if none_left { return no("no_interviews_left"); }
@@ -220,6 +225,7 @@ impl Server {
                     if r.closed { return no("candidate_closed"); }
                     if r.status != "live" { return no("not_live"); }
                     if r.no_consent { return no("no_consent"); }
+                    if r.no_call && fresh.iter().any(|l| l.way.or(r.way) == Some(Way::Call)) { return no("no_call_consent"); }
                 }
                 r.lines.extend(fresh);
                 Ok(Reply::Saved(lines.iter().map(|l| l.client_id.clone()).collect()))
@@ -228,6 +234,7 @@ impl Server {
                 if r.closed { return no("candidate_closed"); }
                 if r.no_consent { return no("no_consent"); }
                 let Some(l) = r.lines.iter_mut().find(|l| l.client_id == *client_id) else { return no("not_found") };
+                if r.no_call && l.way.or(r.way) == Some(Way::Call) { return no("no_call_consent"); }
                 l.speaker = *speaker;
                 r.fixes += 1;
                 Ok(Reply::Done)

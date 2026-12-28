@@ -29,7 +29,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { fakeAi, type Call } from "../core/ai.ts";
-import type { Item as Consent } from "../core/candidates.ts";
+import type { Item } from "../core/candidates.ts";
 import { as, type Db, type Query, type Who } from "../core/db.ts";
 import { codeOf, messageOf } from "../core/errors.ts";
 import * as s from "../core/scores.ts";
@@ -103,6 +103,7 @@ export function scoreKit(on: () => Db, app?: () => Db) {
     return { ...x, peer: x.onJob, standard, skills, notice: await f.notice(x.tenant) };
   }
   type Company = Awaited<ReturnType<typeof company>>;
+  type Consent = Item | "call";
   type Options = { talk?: Talk; team?: s.Staff[]; consent?: Consent[]; mode?: "room" | "manual"; status?: "planned" | "live" | "ended"; name?: string; email?: string };
   /** 一位應徵者與一場面試，預設已經結束、兩項都同意、指派給 iv 與 peer。 */
   async function interview(c: Company, { talk = TALK, team = [c.iv, c.peer], consent = ["transcript", "ai_score"], mode = "room", status = "ended", name = "林測試", email = "lin.test@example.com" }: Options = {}) {
