@@ -30,22 +30,25 @@ alter table iv.tax_claims enable row level security;
 -- 只記新增：關掉保留或換 Email 也記的話，原本那家的管理員看得出對方什麼時候來開通
 create trigger log_change after insert on iv.tax_claims for each row execute function iv.log_change();
 
--- 還原之後要照工單重做的統編指令（scripts/restore.ts 寫的），一次一列，不記統編與 Email。done_run 空的是還沒重做。
+-- 還原之後要照工單重做的統編指令（scripts/restore.ts 寫的），一次一列，不記統編與 Email。done_at 空的是還沒重做。
 -- 不屬於任何公司：那家可能是備份之後才註冊的，不在還原回來的資料庫
 create table iv.tax_redo (
   run uuid primary key,
   company uuid not null,
   kind text not null check (kind in ('release', 'set')),
   at timestamptz not null,
-  done_run uuid unique,
+  -- 抵過這一項的每一次：打錯的和改正的都算
+  done_runs uuid[] not null default '{}',
+  -- 最後那一次動到的那一列保留（tax-set 只有關掉保留才算）：改不改得回來看它。那一列之後可能刪掉，所以沒有外鍵
+  claim uuid,
   done_at timestamptz,
-  check ((done_run is null) = (done_at is null))
+  check ((done_runs = '{}') = (done_at is null))
 );
 alter table iv.tax_redo enable row level security;
 -- 還沒重做完就刪掉的話，之後沒有東西可以重做
 create function iv.tax_wait() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 begin
-  if exists (select 1 from iv.tax_redo where company = new.id and done_run is null) then raise exception 'tax_by_hand'; end if;
+  if exists (select 1 from iv.tax_redo where company = new.id and done_at is null) then raise exception 'tax_by_hand'; end if;
   return new;
 end $$;
 create trigger tax_wait before update on iv.tenants for each row when (old.status <> 'deleting' and new.status = 'deleting') execute function iv.tax_wait();
@@ -72,7 +75,7 @@ create function iv.tax_lost() returns boolean language sql stable security defin
 -- 用這個統編的發票要停著：這家公司失去了它、沒有還回去，或還原之後還有統編指令沒重做（那時看不出哪一個是對的）
 create function iv.tax_held(p_tenant uuid, p_tax_id text) returns boolean language sql stable set search_path = pg_catalog, pg_temp as $$
   select exists (select 1 from iv.tax_claims c join iv.tenants t on t.id = c.tenant_id where c.tenant_id = p_tenant and c.tax_id = p_tax_id and t.tax_id is distinct from p_tax_id)
-    or exists (select 1 from iv.tax_redo where company = p_tenant and done_run is null) $$;
+    or exists (select 1 from iv.tax_redo where company = p_tenant and done_at is null) $$;
 
 create or replace function iv.pay_draft(p_plan text, p_carrier text, p_barcode text, p_tax_id text, p_buyer_name text, p_now timestamptz, out v_credits integer, out v_amount integer, out v_tax text, out v_buyer text)
 language plpgsql volatile set search_path = pg_catalog, pg_temp as $$
@@ -177,12 +180,18 @@ begin
   delete from iv.signups where token_hash = s.token_hash;
   return v_trial;
 end $$;
+-- 重做清單還有沒有沒做完的。先鎖住整張清單：統編的指令與恢復註冊一次一個，後到的看得到先到的結果。沒還原過就是空的，不會擋到誰
+create function iv.tax_open() returns boolean language plpgsql set search_path = pg_catalog, pg_temp as $$
+begin
+  perform 1 from iv.tax_redo order by at, run for update;
+  return exists (select 1 from iv.tax_redo where done_at is null);
+end $$;
 create or replace function iv.ops_switch(p_run uuid, p_name text, p_stop boolean) returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare v_changed boolean;
 begin
   perform iv.ops_use(p_run, array[p_name || case when p_stop then '.stop' else '.start' end], p_name);
   -- 還原後的統編指令還沒重做完：備份裡的舊 Email、陌生人都可能把統編開通走
-  if p_name = 'signup' and not p_stop and exists (select 1 from iv.tax_redo where done_run is null) then raise exception 'tax_by_hand'; end if;
+  if p_name = 'signup' and not p_stop and iv.tax_open() then raise exception 'tax_by_hand'; end if;
   insert into iv.ops_switches as s (name, stopped, changed_at, changed_by) values (p_name, p_stop, clock_timestamp(), session_user)
     on conflict (name) do update set stopped = excluded.stopped, changed_at = excluded.changed_at, changed_by = excluded.changed_by where s.stopped <> excluded.stopped;
   v_changed := found;
@@ -232,69 +241,82 @@ begin
   insert into iv.audit (tenant_id, actor, action, target, detail) values (p_tenant, null, 'tenants.tax', p_tenant::text, '{"changed": ["tax_id"]}');
   return v_old;
 end $$;
--- 還原後重做的：和這家公司下一個要重做的同一種才算，多做的不算
-create function iv.tax_redone(p_run uuid, p_company uuid, p_kind text) returns void language sql set search_path = pg_catalog, pg_temp as $$
-  update iv.tax_redo set done_run = p_run, done_at = clock_timestamp()
-    where kind = p_kind and run = (select run from iv.tax_redo where company = p_company and done_run is null order by at, run limit 1) $$;
--- 公司不在這個資料庫：只有還原後輪到它重做時（所有公司裡最早的一個）才行，其他都是找不到
-create function iv.tax_away(p_run uuid, p_company text, p_kind text) returns void language plpgsql set search_path = pg_catalog, pg_temp as $$
-declare r iv.tax_redo;
+-- 這一次能不能做。沒說是清單上哪一項（p_redo 空的）：清單做完才行，回傳空的。
+-- 說了的，只能是第一個還沒重做的，或剛做完的那一個（改正打錯的）；恢復註冊、或做過清單以外的之後就不能再改
+create function iv.tax_turn(p_redo uuid, p_company text, p_kind text) returns iv.tax_redo language plpgsql set search_path = pg_catalog, pg_temp as $$
+declare r iv.tax_redo; v_open boolean := iv.tax_open();
 begin
-  select * into r from iv.tax_redo where done_run is null order by at, run limit 1 for update;
-  if not found or r.company::text <> lower(p_company) or r.kind <> p_kind then raise exception 'not_found'; end if;
-  perform iv.tax_redone(p_run, r.company, p_kind);
+  if p_redo is null then
+    if v_open then raise exception 'tax_by_hand'; end if;
+    return null;
+  end if;
+  select * into r from iv.tax_redo where run = p_redo and company::text = lower(p_company) and kind = p_kind;
+  if not found or r.run is distinct from (case when r.done_at is null then (select run from iv.tax_redo where done_at is null order by at, run limit 1) else (select run from iv.tax_redo where done_at is not null order by done_at desc limit 1) end)
+    or exists (select 1 from iv.ops_log where code = 'done' and at > r.done_at and action in ('tax.release', 'tax.set', 'signup.start') and run <> all (r.done_runs)) then raise exception 'tax_redo_other'; end if;
+  return r;
 end $$;
+create function iv.tax_redone(p_redo uuid, p_run uuid, p_claim uuid) returns void language sql set search_path = pg_catalog, pg_temp as $$
+  update iv.tax_redo set done_runs = done_runs || p_run, claim = p_claim, done_at = clock_timestamp() where run = p_redo $$;
 -- 還沒重做的，照原本的順序。給 stuck
-create function iv.ops_tax_left(p_run uuid) returns table (company uuid, kind text, at timestamptz) language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+create function iv.ops_tax_left(p_run uuid) returns table (run uuid, company uuid, kind text, at timestamptz) language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 #variable_conflict use_column
 begin
   perform iv.ops_use(p_run, array['stuck'], null);
-  return query select r.company, r.kind, r.at from iv.tax_redo r where r.done_run is null order by r.at, r.run;
+  return query select r.run, r.company, r.kind, r.at from iv.tax_redo r where r.done_at is null order by r.at, r.run;
 end $$;
--- 拿掉統編，保留給 p_email 開通。已經保留的再做一次是換 Email，公司刪完了也可以。
--- 公司代號和統編都要對：真正的公司開通之後，同一個統編已經是它的，重做不能拿掉它的
-create function iv.ops_tax_release(p_run uuid, p_company text, p_tax_id text, p_email text) returns void language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
-declare t iv.tenants; c iv.tax_claims; v_email text := iv.signup_email(p_email); v_mark text;
+-- 拿掉統編，保留給 p_email 開通。已經保留的再做一次是換 Email，公司刪完了也可以。回傳動到的是哪一家的保留；空的是沒有人保留，只記做過。
+-- 公司代號和統編都要對：真正的公司開通之後，同一個統編已經是它的，重做不能拿掉它的。
+-- 改正上一次時只能是同一列保留：另一列的 Email 已經蓋掉了，改不回來
+create function iv.ops_tax_release(p_run uuid, p_company text, p_tax_id text, p_email text, p_redo uuid default null) returns uuid language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare t iv.tenants; c iv.tax_claims; r iv.tax_redo; v_email text := iv.signup_email(p_email); v_mark text; v_away boolean;
 begin
   perform iv.ops_use(p_run, array['tax.release'], p_company);
   if v_email is null then raise exception 'bad_signup_email'; end if;
   if iv.free_email(v_email) then raise exception 'free_email'; end if;
+  r := iv.tax_turn(p_redo, p_company, 'release');
   select * into t from iv.tenants where id::text = lower(p_company) for no key update;
-  if not found then
-    perform iv.tax_away(p_run, p_company, 'release');
+  v_away := not found;
+  if (v_away and p_redo is null) or t.status = 'deleting' then raise exception 'not_found'; end if;
+  -- 公司不在這個資料庫（備份之後才註冊的）：保留著的那一列是別家的
+  if v_away then
     if not iv.tax_id_ok(p_tax_id) then raise exception 'bad_tax_id'; end if;
-    update iv.tax_claims set email_hash = iv.hash(v_email) where tax_id = p_tax_id and closed_at is null;
-    perform iv.ops_end(p_run, 'done');
-    return;
+    if exists (select 1 from iv.tenants where tax_id = p_tax_id) then raise exception 'tax_id_held'; end if;
   end if;
-  if t.status = 'deleting' then raise exception 'not_found'; end if;
-  select * into c from iv.tax_claims where tenant_id = t.id and tax_id = p_tax_id and closed_at is null for update;
-  if found then
-    if c.email_hash = iv.hash(v_email) then raise exception 'ops_same'; end if;
+  select * into c from iv.tax_claims where (v_away or tenant_id = t.id) and tax_id = p_tax_id and closed_at is null for update;
+  if c.id is null and not v_away then
+    if t.status = 'deleted' then raise exception 'not_found'; end if;
+    if t.tax_id is distinct from p_tax_id or p_tax_id is null then raise exception 'tax_id_other'; end if;
+  end if;
+  if r.claim is not null and c.id is distinct from r.claim then raise exception 'tax_redo_start'; end if;
+  if c.id is not null then
+    -- 公司不在的第一次重做，一樣也要算做過
+    if c.email_hash = iv.hash(v_email) and not (v_away and r.done_at is null) then raise exception 'ops_same'; end if;
     update iv.tax_claims set email_hash = iv.hash(v_email) where id = c.id;
-  elsif t.status = 'deleted' then raise exception 'not_found';
-  elsif t.tax_id is distinct from p_tax_id or p_tax_id is null then raise exception 'tax_id_other';
-  else
+  elsif not v_away then
     v_mark := iv.tax_change(t.id, null);
-    insert into iv.tax_claims (tenant_id, tax_id, reserved, email_hash, mark) values (t.id, p_tax_id, true, iv.hash(v_email), v_mark);
+    insert into iv.tax_claims (tenant_id, tax_id, reserved, email_hash, mark) values (t.id, p_tax_id, true, iv.hash(v_email), v_mark) returning * into c;
   end if;
-  perform iv.tax_redone(p_run, t.id, 'release');
+  perform iv.tax_redone(p_redo, p_run, c.id);
   perform iv.ops_end(p_run, 'done');
+  return c.tenant_id;
 end $$;
 -- 改正填錯的，或把拿掉的還給它。保留給別人的，只有以前用過這個統編的公司拿得回來
-create function iv.ops_tax_set(p_run uuid, p_company text, p_tax_id text) returns void language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
-declare t iv.tenants; c iv.tax_claims; v_mark text;
+create function iv.ops_tax_set(p_run uuid, p_company text, p_tax_id text, p_redo uuid default null) returns void language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare t iv.tenants; c iv.tax_claims; r iv.tax_redo; v_mark text;
 begin
   perform iv.ops_use(p_run, array['tax.set'], p_company);
   if not iv.tax_id_ok(p_tax_id) then raise exception 'bad_tax_id'; end if;
+  r := iv.tax_turn(p_redo, p_company, 'set');
   select * into t from iv.tenants where id::text = lower(p_company) for no key update;
-  if not found then
-    perform iv.tax_away(p_run, p_company, 'set');
+  if not found and p_redo is not null then
+    perform iv.tax_redone(p_redo, p_run, null);
     perform iv.ops_end(p_run, 'done');
     return;
   end if;
-  if t.status not in ('active', 'suspended') then raise exception 'not_found'; end if;
+  if not found or t.status not in ('active', 'suspended') then raise exception 'not_found'; end if;
   if t.tax_id = p_tax_id then raise exception 'ops_same'; end if;
+  -- 上一次打錯，把別人的保留關掉了：那個 Email 已經沒有了
+  if r.claim is not null then raise exception 'tax_redo_start'; end if;
   -- 先寫統編再鎖保留，和 iv.signup_open 同一個順序：反過來，同時有人用這個統編開通就會互相等。寫的時候會等正在取消或開通的那一個，所以之後才查得準
   begin
     v_mark := iv.tax_change(t.id, p_tax_id);
@@ -305,12 +327,13 @@ begin
     if not exists (select 1 from iv.tax_claims x where x.tenant_id = t.id and x.tax_id = p_tax_id) then raise exception 'tax_id_reserved'; end if;
     perform iv.tax_close(c.id);
   end if;
-  if t.tax_id is not null then insert into iv.tax_claims (tenant_id, tax_id, reserved, closed_at, mark) values (t.id, t.tax_id, false, clock_timestamp(), v_mark); end if;
-  perform iv.tax_redone(p_run, t.id, 'set');
+  -- 改正時，現在這個是剛才打錯的，不算這家公司用過的
+  if t.tax_id is not null and r.done_at is null then insert into iv.tax_claims (tenant_id, tax_id, reserved, closed_at, mark) values (t.id, t.tax_id, false, clock_timestamp(), v_mark); end if;
+  perform iv.tax_redone(p_redo, p_run, c.id);
   perform iv.ops_end(p_run, 'done');
 end $$;
 
-revoke all on function iv.tax_close(uuid), iv.tax_wait(), iv.tax_redone(uuid, uuid, text), iv.tax_away(uuid, text, text), iv.ops_tax_left(uuid), iv.tax_forget(), iv.tax_lost(), iv.tax_held(uuid, text), iv.tax_change(uuid, text), iv.ops_tax(uuid, text), iv.ops_tax_release(uuid, text, text, text), iv.ops_tax_set(uuid, text, text) from public;
+revoke all on function iv.tax_close(uuid), iv.tax_wait(), iv.tax_open(), iv.tax_turn(uuid, text, text), iv.tax_redone(uuid, uuid, uuid), iv.ops_tax_left(uuid), iv.tax_forget(), iv.tax_lost(), iv.tax_held(uuid, text), iv.tax_change(uuid, text), iv.ops_tax(uuid, text), iv.ops_tax_release(uuid, text, text, text, uuid), iv.ops_tax_set(uuid, text, text, uuid) from public;
 grant execute on function iv.tax_lost() to iv_app;
-grant execute on function iv.ops_tax(uuid, text), iv.ops_tax_left(uuid), iv.ops_tax_release(uuid, text, text, text), iv.ops_tax_set(uuid, text, text) to iv_ops;
+grant execute on function iv.ops_tax(uuid, text), iv.ops_tax_left(uuid), iv.ops_tax_release(uuid, text, text, text, uuid), iv.ops_tax_set(uuid, text, text, uuid) to iv_ops;
 reset role;

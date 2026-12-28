@@ -10,7 +10,7 @@ do $$ begin
 end $$;
 drop trigger tax_forget on iv.tenants;
 drop trigger tax_wait on iv.tenants;
-drop function iv.ops_tax(uuid, text), iv.tax_wait(), iv.tax_redone(uuid, uuid, text), iv.tax_away(uuid, text, text), iv.ops_tax_left(uuid), iv.ops_tax_release(uuid, text, text, text), iv.ops_tax_set(uuid, text, text), iv.tax_change(uuid, text), iv.tax_close(uuid), iv.tax_forget(), iv.tax_lost(), iv.tax_held(uuid, text);
+drop function iv.ops_tax(uuid, text), iv.tax_wait(), iv.tax_open(), iv.tax_turn(uuid, text, text), iv.tax_redone(uuid, uuid, uuid), iv.ops_tax_left(uuid), iv.ops_tax_release(uuid, text, text, text, uuid), iv.ops_tax_set(uuid, text, text, uuid), iv.tax_change(uuid, text), iv.tax_close(uuid), iv.tax_forget(), iv.tax_lost(), iv.tax_held(uuid, text);
 -- 換回 0006、0011、0015、0017 的樣子，一字不差
 create or replace function iv.pay_draft(p_plan text, p_carrier text, p_barcode text, p_tax_id text, p_buyer_name text, p_now timestamptz, out v_credits integer, out v_amount integer, out v_tax text, out v_buyer text)
 language plpgsql volatile set search_path = pg_catalog, pg_temp as $$
