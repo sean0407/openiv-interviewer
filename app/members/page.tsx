@@ -49,6 +49,12 @@ export default async function Members() {
           </ul>
         </div>
       </section>
+      <section className="card">
+        <h2>停止使用</h2>
+        <p>可以匯出整家公司的資料，或要求刪除。</p>
+        {/* 不能用 <Link>：那一頁要重新登入，也不在這個選單裡 */}
+        <p><a href={`/leave?company=${here.tenant_id}`}>匯出或刪除公司資料</a></p>
+      </section>
     </Shell>
   );
 }

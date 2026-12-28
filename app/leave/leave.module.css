@@ -1,0 +1,9 @@
+/* 停止使用。顏色與間距沿用 globals.css 的變數。 */
+.tight { margin: 0; }
+.facts { list-style: disc; padding-left: 1.3em; display: grid; gap: var(--s1); }
+.name { white-space: pre-wrap; overflow-wrap: anywhere; }
+.parts { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+.wipe { margin-top: var(--s5); border-color: var(--bad); }
+.wipe button { border-color: var(--bad); color: var(--bad); }
+.wipe button:hover:not(:disabled) { background: var(--bad-soft); }
+.parts button { white-space: normal; }

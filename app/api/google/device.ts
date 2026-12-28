@@ -2,6 +2,8 @@
 import { request, type Request } from "../../../core/live.ts";
 
 export const COOKIE = "iv_device";
+/** 從 /leave 來登入的，值是那一次登入的 state。 */
+export const LEAVE = "iv_leave";
 /** 只送給 /api/google 底下；10 分鐘，和登入的 iv_state 一樣。 */
 export const OPTIONS = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/api/google", maxAge: 600 } as const;
 
@@ -12,7 +14,8 @@ export function unpack(value: string | undefined, oauth: string | undefined): Re
   return oauth && mine === oauth && more === undefined ? request(challenge, state) : null;
 }
 /** 登入後（或登入失敗，error 是代碼）去哪裡。沒有請求、格式不對就回首頁。 */
-export function next(r: Request | null, error?: string) {
+export function next(r: Request | null, error?: string, leave = false) {
+  if (!r && leave) return error ? `/login?for=leave&error=${error}` : "/leave";
   if (!r) return error ? `/login?error=${error}` : "/";
   return `/interviews/device?challenge=${r.challenge}&state=${r.state}${error ? `&error=${error}` : ""}`;
 }

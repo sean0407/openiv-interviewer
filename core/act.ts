@@ -2,7 +2,7 @@
 import { revalidatePath } from "next/cache";
 import { as, type Query } from "./db.ts";
 import { codeOf, messageOf } from "./errors.ts";
-import { forForm } from "./session.ts";
+import { forForm, forLeaveForm } from "./session.ts";
 
 /** 給畫面的結果：error 或 ok 是一句話；problems 是內容哪裡有問題，data 是動作明確要交給畫面的值。 */
 export type Result<D = unknown, P = unknown> = { error?: string; ok?: string; problems?: P[]; data?: D };
@@ -54,6 +54,9 @@ async function staff<R>(ok: string, form: FormData, f: (q: Query, who: Me) => Pr
     return c.run;
   }, (q) => f(q, who));
 }
+/** 停止使用那一頁用：公司停權也能做，App 不行。fresh：10 分鐘內要重新登入過。 */
+export const actLeave = <R,>(ok: string, form: FormData, fresh: boolean, f: (q: Query) => Promise<R>) =>
+  settle(ok, async () => (await forLeaveForm(form.get("tenant"), fresh)).run, f);
 /** 應徵者的連結（/c/<token>）用：不看登入，查詢沒有任何身分，只能呼叫 iv.invite_* 函式。 */
 export const actPublic = async <R,>(ok: string, f: (q: Query) => Promise<R>): Promise<ResultOf<R>> =>
   settle(ok, async () => (run) => as({ me: null, tenant: null }, run), f);
