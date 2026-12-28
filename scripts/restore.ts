@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { remote, type Db, type Query } from "../core/db.ts";
 import { backup, restore } from "./restore-copy.ts";
-import { appendRestored, journal, keyOf, readJournal, split, type Fact, type How, type Mark } from "./restore-journal.ts";
+import { appendRestored, journal, keyOf, money, MONEY, readJournal, split, type Fact, type How, type Journal, type Mark } from "./restore-journal.ts";
 
 const HELP = `用法：node scripts/restore.ts <指令>
 平常
@@ -16,33 +16,35 @@ const HELP = `用法：node scripts/restore.ts <指令>
 出事時，照順序
   stop　　　　　　　　 停掉還連得上的舊資料庫，一分鐘後再 journal 一次
   load <備份資料夾>　　還原到空的資料庫，完成後是關著的
-  close --yes <資料庫名>　　Neon 還原出來的分支，先關起來；只打 close 會說要關的是哪一個
-  redo --stopped <網站停止寫入的時間> --damaged <開始壞的時間｜none>　　列出會補做什麼；加 --yes 才做
+  close --yes <主機名>　　Neon 還原出來的分支，先關起來；只打 close 會說要關的是哪一個
+  redo --stopped <網站停止寫入的時間> --damaged <開始壞的時間｜none>　　列出會補做什麼；加 --yes <主機名> 才做
   decide yes｜no <項目>… --reason "…"　　redo 列出要決定的，做或不做
   status
-  open --yes　　　　　 沒有問題才開得了（stop 之後沒有還原，也用這個恢復）；有問題的要加 --confirm --reason "…"
+  open --yes <主機名>　　沒有問題才開得了（stop 之後沒有還原，也用這個恢復）；有問題的要加 --confirm --reason "…"
 JOURNAL_FILE 是紀錄檔；journal 用 JOURNAL_DATABASE_URL，其他用 RESTORE_DATABASE_URL（資料庫擁有者）。
 時間要含日期與時區，例如 2027-03-03T14:05+08:00。none 是資料庫毀損、沒有任何誤操作。
+主機名是 RESTORE_DATABASE_URL 連到的那一個，自己打一次；有沒有 -pooler 都可以。
 理由會留在紀錄：不要寫人名、電話、Email 或統編。`;
 
 export const SAY: Record<string, string> = {
   journal_missing: "找不到紀錄檔：不知道備份之後誰刪過資料、撤回過同意",
   journal_damaged: "紀錄檔壞了：只認得壞掉以前的，後面的不知道。要換新檔用 journal --restart", journal_torn: "紀錄檔最後一行沒寫完，前面的都還對。用 journal --resume 封存舊檔後接著記",
   journal_apart: "資料庫補做並開放過，但這個紀錄檔接不上。用 journal --restart 封存舊檔、開新檔", journal_fine: "紀錄檔不需要這樣修",
+  journal_replaced: "紀錄檔在還原到的時間或開始壞之後換過：那之前被放寬掉的停用、停權、撤回，新檔裡沒有。拿封存的舊檔核對",
   journal_gap: "紀錄檔沒有記到網站停止的時候：中間那一段不知道",
   journal_other: "紀錄檔和這個資料庫對不起來，可能是別的網站的",
   refund_gone: "這張訂單退過款，但資料庫裡沒有這張：到綠界確認錢退了就不用處理",
   no_admin: "這家公司補做後沒有管理員",
-  refund_by_hand: "這張訂單退過款，但資料庫裡不是已付款，或場次不夠收回：到綠界核對後用 scripts/ops.ts settle-refund",
+  refund_by_hand: "這張訂單退過款，但資料庫裡不是已付款、場次不夠收回，或後來又說不退了：到綠界核對後用 scripts/ops.ts settle-refund；資料庫裡還在退的用 close-refund",
   journal_exists: "紀錄檔已經在了，不能加 --new", journal_busy: "另一個 journal 正在執行",
   site_closed: "這個資料庫正在還原、還沒開放，不能記", database_went_back: "資料庫比紀錄檔舊，可能還原過卻沒有補做。先不要記，也不要換新檔",
   journal_refused: "資料庫給的內容不像編號，不寫進紀錄檔", not_closed: "這個資料庫沒有關著，不能補做；先 close",
   undecided: "還有沒決定的，什麼都沒做。每一項用 decide yes 或 decide no 決定，再執行一次",
-  bad_item: "項目要照 redo 列出來的寫，而且紀錄檔裡要有；退款不能選", separate_reason: "撤回同意與應徵者的要求要另外寫理由，不能和其他項目一起",
+  bad_item: "項目要照 redo 列出來的寫，而且紀錄檔裡要有；退款不能選，缺口只能 decide yes", separate_reason: "撤回同意與應徵者的要求要另外寫理由，不能和其他項目一起；紀錄檔的缺口一次只能確認一個",
   already_redone: "已經補做了，不能改成不做。要從還原那一步重新來", damaged_changed: "和上一次補做的 --damaged 不一樣，要從還原那一步重新來",
   bad_damaged: "開始壞的時間不能晚於網站停止的時間", restored_late: "還原到的時間晚於開始壞的時間，壞掉的也一起還原了。要還原到更早",
   stopped_far: "最後一次紀錄和 --stopped 差超過一次補記的間隔，先核對時間有沒有打錯。真的是這樣才加 --stopped-ok",
-  wrong_database: "資料庫名和連到的不一樣，沒有關",
+  wrong_host: "打的主機名和實際連到的不一樣，什麼都沒做。先看上面印的是不是你要的那一個",
   no_redo: "還沒有補做，或決定之後還沒有再補做，不能開放", has_problems: "還有問題沒有確認，不能開放。確認過才加 --confirm --reason",
   bad_reason: "理由要 1 到 300 個字，不能有 Email 或 8 碼以上的號碼", bad_time: "時間要含日期、時間與時區，而且不能是未來",
   not_installed: "還沒有 install", wrong_login: "連線帳號的權限不對"
@@ -80,8 +82,10 @@ const EVERY = 5 * 60_000;
 const SETTLE = 60_000;
 /** 上一次開放之後的才算這一次的。 */
 const THIS = "id > (select coalesce(max(id), 0) from iv_restore.log where action = 'open')";
-/** 應徵者自己的意思：預設照做。退款是錢已經動了，不能選。 */
-const AUTO = ["withdrawn", "request"], MONEY = ["refunded", "refunding"];
+/** 應徵者自己的意思：預設照做。 */
+const AUTO = ["withdrawn", "request"];
+/** 換過紀錄檔的地方，也要有人一個一個確認。 */
+const gapOf = (g: { at: string }): Fact => ({ kind: "gap", id: g.at, at: g.at, seen: null });
 const fine = (reason: string) => { if (!reason.trim() || reason.length > 300 || /[@＠]|(\p{Nd}[^\p{Nd}\p{Script=Han}]*){8}/u.test(reason)) fail("bad_reason"); };
 
 type Item = Fact & { undone?: boolean };
@@ -99,8 +103,9 @@ export type Asked = { stopped: Date; damaged: Date | null; yes?: boolean; far?: 
 /** 要做或不做，寫進紀錄。只收紀錄檔裡真的有的項目：打錯的話，那一項會被當成沒有決定。 */
 export async function decide(on: Db, file: string, how: "yes" | "no", items: string[], reason: string): Promise<void> {
   fine(reason);
-  const j = readJournal(file) ?? fail("journal_missing"), has = new Set(j.changes.filter((x) => x.on).map(keyOf)), kind = (x: string) => x.slice(0, x.indexOf(":"));
-  if (!items.length || items.some((x) => !has.has(x) || MONEY.includes(kind(x)))) fail("bad_item");
+  const j = readJournal(file) ?? fail("journal_missing"), has = new Set([...j.changes.filter((x) => x.on), ...j.gaps.map(gapOf)].map(keyOf)), kind = (x: string) => x.slice(0, x.indexOf(":"));
+  if (!items.length || items.some((x) => !has.has(x) || MONEY.includes(kind(x)) || (how === "no" && kind(x) === "gap"))) fail("bad_item");
+  if (items.length > 1 && items.some((x) => kind(x) === "gap")) fail("separate_reason");
   if (how === "no" && new Set(items.map((x) => AUTO.includes(kind(x)))).size > 1) fail("separate_reason");
   await on.tx(async (q) => {
     await ready(q);
@@ -122,7 +127,9 @@ async function ready(q: Query) {
 export async function redo(on: Db, file: string, { stopped, damaged, yes = false, far = false }: Asked): Promise<Redone> {
   if ([stopped, damaged].some((x) => x && Number.isNaN(x.getTime()))) fail("bad_time");
   if (damaged && damaged > stopped) fail("bad_damaged");
-  const j = readJournal(file), problems: Redone["problems"] = [], { sure, ask, ignored } = j ? split(j, damaged) : { sure: [], ask: [], ignored: [] };
+  const j = readJournal(file), problems: Redone["problems"] = [], told = j ? split(j, damaged) : { sure: [], ask: [], ignored: [] };
+  // 退款另外算，見 refunds()
+  const [sure, ask, ignored] = [told.sure, told.ask as Item[], told.ignored].map((a) => a.filter((x) => !MONEY.includes(x.kind))) as [Fact[], Item[], Fact[]];
   const UNDO = new Error("undo"), since = damaged?.toISOString() ?? null;
   let r!: Redone, kept: Fact[] = [], mark!: Mark & { now: string };
   try {
@@ -143,14 +150,18 @@ export async function redo(on: Db, file: string, { stopped, damaged, yes = false
       }
       const said = new Map<string, "yes" | "no">();
       for (const d of await q(`select detail from iv_restore.log where action = 'decide' and ${THIS} order by id`)) for (const x of d.detail.items as string[]) said.set(x, d.detail.how);
+      // 換過檔的，新檔只有換的那時候的樣子。還原到的時間用最後一筆稽核算，拿不準就當成比較早；它不會晚於開始壞的時間（上面擋掉了）
+      const [had] = await q(`select iv_restore.utc(max(at)) as at from iv.audit where at < (select min(at) from iv_restore.log where action = 'close' and ${THIS})`);
+      const holes = (j?.gaps ?? []).filter((g) => !had!.at || g.at > had!.at);
+      for (const g of holes) problems.push({ code: "journal_replaced", id: g.at });
       // 決定不結案的，到期停用也跟著不做
       const no = (x: Fact) => said.get(keyOf(x)) === "no" || (x.kind === "disabled" && said.get(`closed:${x.id}`) === "no");
-      const mine = ask.filter((x) => !MONEY.includes(x.kind)), off = mine.filter(no), chosen = mine.filter((x) => !no(x) && said.get(keyOf(x)) === "yes");
+      const off = ask.filter(no), chosen = ask.filter((x) => !no(x) && said.get(keyOf(x)) === "yes");
       // 這三個觸發器擋的是「最後一位管理員／負責人」與「不是自己公司」；已經做過的決定一定要補上，缺了人再列出來。做完馬上打開
       const guards = [["memberships", "keep_admin"], ["job_members", "keep_lead"], ["job_members", "check_job_member"]];
       for (const [t, g] of guards) await q(`alter table iv.${t} disable trigger ${g}`);
       const early = (await would(q, sure.filter(no))).map((x) => ({ ...x, early: true })), done = await apply(q, [...sure, ...chosen]);
-      const left = await would(q, mine.filter((x) => !no(x) && !said.has(keyOf(x)))), auto = left.filter((x) => AUTO.includes(x.kind)), todo = [...early, ...left.filter((x) => !AUTO.includes(x.kind))];
+      const left = await would(q, ask.filter((x) => !no(x) && !said.has(keyOf(x)))), auto = left.filter((x) => AUTO.includes(x.kind)), todo = [...holes.map(gapOf).filter((x) => !said.has(keyOf(x))), ...early, ...left.filter((x) => !AUTO.includes(x.kind))];
       kept = [...sure, ...chosen, ...auto];
       for (const [k, n] of Object.entries(await apply(q, auto))) done[k] = (done[k] ?? 0) + n;
       for (const [t, g] of guards) await q(`alter table iv.${t} enable trigger ${g}`);
@@ -160,7 +171,7 @@ export async function redo(on: Db, file: string, { stopped, damaged, yes = false
       if (devices.length) done.device = devices.length;
       if (problems.length) { const links = await q("update iv.invites set revoked_at = now() where revoked_at is null returning 1"); if (links.length) done.invite = (done.invite ?? 0) + links.length; }
       const all = [...sure, ...ask];
-      await refunds(q, all, problems, done);
+      if (j) await refunds(q, j, damaged, problems, done);
       const touched = JSON.stringify(all.filter((x) => ["member", "member_ops", "not_admin"].includes(x.kind)).map((x) => x.id.split(":")[0]));
       for (const t of await q("select t.id::text as id from iv.tenants t where t.status = 'active' and t.id::text in (select jsonb_array_elements_text($1::jsonb)) and not exists (select 1 from iv.memberships m where m.tenant_id = t.id and m.is_admin and m.active) order by 1", [touched])) problems.push({ code: "no_admin", id: t.id });
 
@@ -230,24 +241,35 @@ async function would<T extends Fact>(q: Query, facts: T[]): Promise<T[]> {
   return facts.filter((x) => hit.has(keyOf(x)));
 }
 
-/** 這裡不碰綠界。退完的直接記成退完；還在退的排回佇列，排程會先問綠界退了沒，才決定要不要送。 */
-async function refunds(q: Query, facts: Fact[], problems: Redone["problems"], done: Record<string, number>) {
-  for (const x of facts.filter((y) => y.kind === "refunded" || y.kind === "refunding")) {
+/**
+ * 這裡不碰綠界。退完的直接記成退完；還在退的排回佇列，排程會先問綠界退了沒，才決定要不要送。
+ * 只有一個規則：人說沒有退（close-refund、settle-refund 的 not-refunded）和紀錄檔記的退款，晚的算數。
+ */
+async function refunds(q: Query, j: Journal, damaged: Date | null, problems: Redone["problems"], done: Record<string, number>) {
+  // 時間先當文字送：直接當時間送會被截到毫秒，同一筆就比不出來
+  for (const x of money(j)) {
     const [t] = await q("select tenant_id from iv.pay_orders where trade_no = $1", [x.id]);
     if (t) await q("select 1 from iv.tenants where id = $1 for no key update", [t.tenant_id]);
-    const [o] = await q(`select o.*, iv.balance(o.tenant_id) - iv.pending(o.tenant_id) >= o.credits and exists (select 1 from iv.quota_ledger l where l.order_id = o.id and l.kind = 'purchase') as enough
-      from iv.pay_orders o where o.trade_no = $1 for no key update of o`, [x.id]);
-    // 營運到綠界看過、說錢沒有退的，不再列
-    if (o?.status === "refunded" || o?.status === x.kind || o?.closings.some((c: { result: string }) => c.result === "settled_not_refunded")) continue;
+    const [o] = await q(`select o.*, iv.balance(o.tenant_id) - iv.pending(o.tenant_id) >= o.credits and exists (select 1 from iv.quota_ledger l where l.order_id = o.id and l.kind = 'purchase') as enough,
+        exists (select 1 from jsonb_array_elements(o.closings) c where c ->> 'result' in ('not_refunded', 'settled_not_refunded') and (c ->> 'db_at')::timestamptz >= $2::text::timestamptz) as settled,
+        o.status = 'refunding' and o.refund_at <= $2::text::timestamptz as same
+      from iv.pay_orders o where o.trade_no = $1 for no key update of o`, [x.id, x.at]);
+    if (o?.settled || o?.status === "refunded") continue;
+    if (x.off) {
+      // 後來又不退了。開始壞之前說的可以信，資料庫裡也沒有在退就沒事；不然要人看，不能自己再退一次
+      if (o?.same || (damaged && Date.parse(x.off) > damaged.getTime())) problems.push({ code: o ? "refund_by_hand" : "refund_gone", id: x.id });
+      continue;
+    }
+    if (o?.status === x.kind) continue;
     if (!o) { problems.push({ code: "refund_gone", id: x.id }); continue; }
     if (!(o.status === "refunding" || (o.status === "paid" && o.enough))) { problems.push({ code: "refund_by_hand", id: x.id }); continue; }
     if (o.status === "paid") {
-      await q("update iv.pay_orders set status = 'refunding', refund_at = $2::timestamptz, auth_bad_at = null, tries = tries + 1, tried_at = null where id = $1", [o.id, x.at]);
+      await q("update iv.pay_orders set status = 'refunding', refund_at = $2::text::timestamptz, auth_bad_at = null, tries = tries + 1, tried_at = null where id = $1", [o.id, x.at]);
       await q("insert into iv.quota_ledger (tenant_id, kind, amount, order_id) values ($1, 'refund', $2, $3)", [o.tenant_id, -o.credits, o.id]);
     }
     if (x.kind === "refunded") {
       await q("select iv.pay_note($1, 'refunded', '還原後照紀錄補記', now())", [o.id]);
-      await q("select iv.pay_refunded($1, $2::timestamptz)", [o.id, x.at]);
+      await q("select iv.pay_refunded($1, $2::text::timestamptz)", [o.id, x.at]);
     }
     done[x.kind] = (done[x.kind] ?? 0) + 1;
   }
@@ -292,7 +314,7 @@ async function connect(name: string, group: "iv_owner" | "iv_journal"): Promise<
 }
 
 const NAME: Record<string, string> = { deleted: "刪除應徵者", closed: "結案", disabled: "到期停用", ended: "面試結束", withdrawn: "撤回同意", invite: "連結作廢", request: "應徵者的要求", job_closed: "職缺結束", company: "停權公司", member: "停用成員", member_ops: "營運停用成員",
-  not_admin: "取消管理員", not_hire: "取消可招募", job: "移出職缺", not_lead: "取消負責人", assignment: "取消指派" };
+  not_admin: "取消管理員", not_hire: "取消可招募", job: "移出職缺", not_lead: "取消負責人", assignment: "取消指派", gap: "紀錄檔換過，拿封存的舊檔核對過才 decide yes" };
 const spoken = (r: Pick<Redone, "problems" | "done" | "covered">) => [`紀錄記到：${r.covered ?? "沒有"}`, `補做：${Object.entries(r.done).map(([k, n]) => `${k} ${n}`).join("、") || "沒有要補的"}`, ...r.problems.map((p) => `問題 ${p.code}${p.id ? ` ${p.id}` : ""}：${SAY[p.code]}`)];
 const item = (x: Item) => `${keyOf(x)}　${NAME[x.kind] ?? x.kind}，${x.at}${x.undone ? "，後來又恢復過" : ""}`;
 const long = (ms: number) => `${ms < 0 ? "早" : "晚"} ${Math.floor(Math.abs(ms) / 60_000)} 分 ${Math.floor(Math.abs(ms) / 1000) % 60} 秒`;
@@ -305,11 +327,13 @@ const listed = (r: Redone) => [
 ];
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,6})?)?(Z|[+-]\d\d:\d\d)$/;
 /** 連到的是哪一個。Neon 的分支和正式的資料庫名一樣，看主機才分得出來。 */
-async function where(on: Db): Promise<{ db: string; line: string }> {
+async function where(on: Db): Promise<{ host: string; line: string }> {
   const [r] = await on.tx((q) => q("select current_database()::text as db, (select to_char(max(at) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') from iv.audit) as at"));
-  const url = process.env.RESTORE_DATABASE_URL?.trim() ?? "";
-  return { db: r!.db, line: `主機 ${URL.canParse(url) ? new URL(url).hostname : "不明"}｜資料庫 ${r!.db}｜最近一次稽核 ${r!.at ?? "沒有"}` };
+  const url = process.env.RESTORE_DATABASE_URL?.trim() ?? "", host = URL.canParse(url) ? new URL(url).hostname : "";
+  return { host, line: `主機 ${host || "不明"}｜資料庫 ${r!.db}｜最近一次稽核 ${r!.at ?? "沒有"}` };
 }
+/** Neon 的連線池主機只在第一段多了 -pooler，連的是同一個分支。別家的主機不去掉，要一字不差。 */
+const branch = (host: string) => host.toLowerCase().replace(/^([^.]+)-pooler(\..+\.neon\.tech)$/, "$1$2");
 /** 結束碼：0 做完了（或只看了會怎樣，而且沒有要處理的），1 沒做成、還有要決定的或還有問題，2 指令打錯（不連資料庫）。 */
 export async function main(args: string[], say: (line: string) => void, link = connect): Promise<number> {
   const [what, ...rest] = args, flags = new Map<string, string | true>(), plain: string[] = [];
@@ -320,13 +344,13 @@ export async function main(args: string[], say: (line: string) => void, link = c
     const a = rest[i]!;
     if (!a.startsWith("-")) { plain.push(a); continue; }
     if (!takes[what]!.includes(a) || flags.has(a)) return wrong();
-    const value = ["--stopped", "--damaged", "--reason"].includes(a) ? rest[++i] : true;
+    const value = ["--stopped", "--damaged", "--reason"].includes(a) || (a === "--yes" && what !== "journal") ? rest[++i] : true;
     if (value === undefined || (typeof value === "string" && value.startsWith("--"))) return wrong();
     flags.set(a, value);
   }
   const stopped = String(flags.get("--stopped")), damaged = String(flags.get("--damaged")), reason = flags.get("--reason"), yes = flags.has("--yes"), file = process.env.JOURNAL_FILE?.trim() ?? "";
   const how = (["new", "resume", "restart"] as How[]).filter((x) => flags.has(`--${x}`));
-  if (what === "decide" ? plain.length < 2 || (plain[0] !== "yes" && plain[0] !== "no") || typeof reason !== "string" : plain.length !== (what === "backup" || what === "load" || (what === "close" && yes) ? 1 : 0)) return wrong();
+  if (what === "decide" ? plain.length < 2 || (plain[0] !== "yes" && plain[0] !== "no") || typeof reason !== "string" : plain.length !== (what === "backup" || what === "load" ? 1 : 0)) return wrong();
   if (what === "journal" && (how.length > 1 || (yes && how[0] !== "restart"))) return wrong();
   if (what === "redo" && (!TIME.test(stopped) || (damaged !== "none" && !TIME.test(damaged)))) return wrong();
   if (what === "open" && (!yes || flags.has("--confirm") !== (typeof reason === "string"))) return wrong();
@@ -337,6 +361,8 @@ export async function main(args: string[], say: (line: string) => void, link = c
     on = await link(what === "journal" ? "JOURNAL_DATABASE_URL" : "RESTORE_DATABASE_URL", what === "journal" ? "iv_journal" : "iv_owner");
     const at = ["stop", "close", "redo", "open"].includes(what) ? await where(on) : null;
     if (at) say(at.line);
+    // Neon 的分支和正式的資料庫名通常一樣，所以比主機
+    if (at && yes && (!at.host || branch(String(flags.get("--yes"))) !== branch(at.host))) fail("wrong_host");
     switch (what) {
       case "install": await on.tx(install); say("裝好了"); return 0;
       case "journal": { const r = await journal(on, file, how[0]); say(`記到 ${r.covered}，新增 ${r.added} 筆${r.archived ? `。舊檔封存成 ${r.archived}，不要改也不要刪` : ""}`); return 0; }
@@ -344,14 +370,13 @@ export async function main(args: string[], say: (line: string) => void, link = c
       case "load": say(`還原到 ${(await restore(on, plain[0]!, shut)).at}，現在是關著的，下一步 redo`); return 0;
       case "stop": say(`停止時間 ${await on.tx(halt)}。過一分鐘再執行 journal；這個時間給 redo --stopped 用。從現在起不要再對這個資料庫下營運指令`); return 0;
       case "close":
-        if (!yes) { say(`還沒有關。關掉之後，用這個資料庫的網站馬上不能用。確定是還原出來的那一個：close --yes ${at!.db}`); return 1; }
-        if (plain[0] !== at!.db) fail("wrong_database");
+        if (!yes) { say(`還沒有關。關掉之後，用這個資料庫的網站馬上不能用。確定上面的主機是還原出來的那一個，再打 close --yes <主機名>`); return 1; }
         await on.tx(shut); say("關起來了，下一步 redo"); return 0;
       case "decide": await decide(on, file, plain[0] as "yes" | "no", plain.slice(1), reason as string); say(`記下了 ${plain.length - 1} 項。全部決定完再執行 redo`); return 0;
       case "redo": {
         const r = await redo(on, file, { stopped: new Date(stopped), damaged: damaged === "none" ? null : new Date(damaged), yes, far: flags.has("--stopped-ok") });
         for (const x of listed(r)) say(x);
-        say(r.applied ? "補做完了" : yes ? `undecided：${SAY.undecided}` : `還沒有做，上面是會做的。${r.todo.length ? "先用 decide 決定，再" : "確定的話，"}同一行加上 --yes`);
+        say(r.applied ? "補做完了" : yes ? `undecided：${SAY.undecided}` : `還沒有做，上面是會做的。${r.todo.length ? "先用 decide 決定，再" : "確定的話，"}同一行加上 --yes <主機名>`);
         return r.problems.length || r.todo.length ? 1 : 0;
       }
       case "status": { const s = await on.tx(status); say(s.closed ? "關著" : "開放中"); if (s.redo) for (const x of spoken(s.redo)) say(x); return 0; }

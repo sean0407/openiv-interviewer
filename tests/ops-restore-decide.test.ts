@@ -15,7 +15,8 @@ import { decide, install, main, open, redo, shut } from "../scripts/restore.ts";
 import { backup, restore } from "../scripts/restore-copy.ts";
 import { journal, keyOf, readJournal, split } from "../scripts/restore-journal.ts";
 import { fixtures } from "./candidates-kit.ts";
-import { act, clean, firm, openOps, openPostgres, type Firm, type Pg, type World } from "./ops-kit.ts";
+import { act, asOps, clean, firm, openOps, paid, type Firm, type Pg, type World } from "./ops-kit.ts";
+import { openPostgres } from "./quota-kit.ts";
 
 const T = { timeout: 170_000 }, nobody = { me: null, tenant: null };
 let w: World, home: string, reader: Db, n = 0;
@@ -28,13 +29,14 @@ async function fresh(f: (to: Pg) => Promise<void>) { const to = await openPostgr
 const stopped = () => new Date(Date.now() - 120_000), keys = (x: { kind: string; id: string }[]) => x.map(keyOf).sort();
 /** 現在，並確定之後做的事時間一定比較晚。 */
 const mark = async () => { const at = new Date(); await sleep(20); return at; };
-/** 用指令執行，連到這個資料庫。 */
-async function cli(to: Pg, file: string, args: string[]) {
+/** 用指令執行，連到這個資料庫；host 是網址上寫的主機。 */
+const HOST = "branch.example.com";
+async function cli(to: Pg, file: string, args: string[], host = HOST) {
   const out: string[] = [], was = { ...process.env }, same: Db = { tx: (f) => to.owner.tx(f), end: async () => {} };
   try {
-    process.env.JOURNAL_FILE = file; process.env.RESTORE_DATABASE_URL = "postgres://u:test-only-secret@branch.example.com/iv";
+    process.env.JOURNAL_FILE = file; process.env.RESTORE_DATABASE_URL = `postgres://boss:test-only-secret@${host}/iv?sslmode=require`;
     const exit = await main(args, (x) => { out.push(x); }, async (name) => (name === "JOURNAL_DATABASE_URL" ? await reads(to.owner) : same));
-    clean("印出來的", out, ["test-only"]);
+    clean("印出來的", out, ["test-only", "boss", "postgres://", "sslmode"]);
     return { exit, text: out.join("\n"), out };
   } finally { process.env = was; }
 }
@@ -76,7 +78,7 @@ test("誤操作：沒說從什麼時候開始壞就不做；那之後的逐項�
     await restore(to.owner, dir, shut);
     // 停止時間在兩分鐘前，開始壞在幾秒前：用現在當停止時間，只看紀錄缺一段以外的事
     const ask2 = { stopped: new Date(), damaged }, time = ["--stopped", new Date().toISOString(), "--damaged", damaged.toISOString()];
-    assert.equal((await cli(to, file, ["redo", ...when, "--yes"])).exit, 2, "沒說從什麼時候開始壞，要停下來");
+    assert.equal((await cli(to, file, ["redo", ...when, "--yes", HOST])).exit, 2, "沒說從什麼時候開始壞，要停下來");
     const was = await state();
     for (const yes of [false, true]) {
       const r = await redo(to.owner, file, { ...ask2, yes });
@@ -84,7 +86,7 @@ test("誤操作：沒說從什麼時候開始壞就不做；那之後的逐項�
       assert.deepEqual([keys(r.auto), keys(r.ignored), r.applied], [auto.sort(), [`company:${g.tenant}`], false]);
       assert.equal(await state(), was, "還沒決定完就改了資料");
     }
-    const see = await cli(to, file, ["redo", ...time, "--yes"]);
+    const see = await cli(to, file, ["redo", ...time, "--yes", HOST]);
     assert.equal(see.exit, 1);
     for (const x of [...todo, ...byClose]) assert.ok(see.text.includes(`要決定 ${x}`), x);
     for (const x of auto) assert.ok(see.text.includes(`會照做 ${x}`), x);
@@ -179,33 +181,150 @@ test("--stopped 填錯：印出和最後一次紀錄差多久，超過一次補�
     const redoAt = (ms: number, ...more: string[]) => cli(to, file, ["redo", "--stopped", new Date(Date.now() - ms).toISOString(), "--damaged", "none", ...more]);
     const see = await redoAt(3600_000);
     assert.match(see.text, /最後一次紀錄比 --stopped 晚 (59|60) 分 \d+ 秒.*stopped_far/);
-    const no = await redoAt(3600_000, "--yes");
+    const no = await redoAt(3600_000, "--yes", HOST);
     assert.equal(no.exit, 1); assert.match(no.text, /stopped_far/);
     assert.equal((await to.owner.tx((q) => q("select 1 from iv_restore.log where action = 'redo'"))).length, 0, "時間不對還是做了");
-    const near = await redoAt(150_000, "--yes");
+    const near = await redoAt(150_000, "--yes", HOST);
     assert.equal(near.exit, 0, near.text); assert.match(near.text, /晚 2 分 \d+ 秒/); assert.doesNotMatch(near.text, /stopped_far/);
-    assert.equal((await redoAt(3600_000, "--stopped-ok", "--yes")).exit, 0);
+    assert.equal((await redoAt(3600_000, "--stopped-ok", "--yes", HOST)).exit, 0);
   });
 });
 
-test("關起來之前先說是哪一個：主機、資料庫名、最近一次稽核；沒有 --yes 與資料庫名就不關，打錯也不關。redo、open 也先印", T, async () => {
+test("動手之前先說是哪一個，而且要自己打主機名：資料庫名一樣、主機不同的，close、redo、open 都什麼都不做；連線池的主機算同一個分支", T, async () => {
   w.need();
   const file = path("journal");
   await firm(w); await journal(reader, file, "new");
-  const at = (await w.sys("select to_char(max(at) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as x from iv.audit"))[0]!.x as string, line = `主機 branch.example.com｜資料庫 iv｜最近一次稽核 ${at}`;
-  const see = await cli(w, file, ["close"]);
-  assert.deepEqual([see.exit, see.out[0], await usable(w)], [1, line, true]);
-  assert.match(see.text, /close --yes iv/);
-  assert.equal((await cli(w, file, ["close", "iv"])).exit, 2);
-  assert.equal((await cli(w, file, ["close", "--yes"])).exit, 2);
-  const typo = await cli(w, file, ["close", "--yes", "other"]);
-  assert.deepEqual([typo.exit, typo.out[0], await usable(w)], [1, line, true], "名字不對還是關了");
+  const at = (await w.sys("select to_char(max(at) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as x from iv.audit"))[0]!.x as string, says = (host: string) => `主機 ${host}｜資料庫 iv｜最近一次稽核 ${at}`;
+  const LIVE = "ep-live-1.ap-southeast-1.aws.neon.tech", NEW = "ep-new-2.ap-southeast-1.aws.neon.tech", pool = (x: string) => x.replace(".", "-pooler.");
+  const close = ["close", "--yes"], redoing = ["redo", "--stopped", stopped().toISOString(), "--damaged", "none", "--yes"], opening = ["open", "--yes"];
+  const see = await cli(w, file, ["close"], LIVE);
+  assert.deepEqual([see.exit, see.out[0], await usable(w)], [1, says(LIVE), true]);
+  assert.match(see.text, /close --yes <主機名>/);
+  for (const a of [["close", LIVE], ["close", "--yes"], [...redoing], [...opening], [...opening, "--confirm", "--reason", "x"]]) assert.equal((await cli(w, file, a, LIVE)).exit, 2, a.join(" "));
+  /** 以為連的是 typed，其實是 real：印出 real，什麼都沒變。 */
+  const count = async () => [(await w.sys("select to_regclass('iv_restore.log') is not null and exists (select 1 from iv_restore.log) as x"))[0]!.x, (await w.sys("select count(*)::int as n from iv_restore.log"))[0]!.n, await usable(w), readFileSync(file, "utf8")];
+  const refused = async (what: string[], typed: string, real: string) => {
+    const was = await count(), r = await cli(w, file, [...what, typed], real);
+    assert.deepEqual([r.exit, r.out[0]!.startsWith(`主機 ${real}｜資料庫 iv｜`), r.out.length], [1, true, 2], `${what[0]} ${typed} ${real}`);
+    assert.match(r.text, /wrong_host/); assert.deepEqual(await count(), was, `${what[0]}：主機不對還是做了`);
+  };
+  // 正式庫沒換掉網址：資料庫名都是 iv
+  for (const [typed, real] of [[NEW, LIVE], [NEW, pool(LIVE)], [pool(NEW), LIVE], ["iv", LIVE], ["ep-live-1", LIVE], [LIVE, `${LIVE}.example.com`], ["db.example.com", "db-pooler.example.com"], [`postgres://boss:test-only-secret@${NEW}/iv`, LIVE]] as const) await refused(close, typed, real);
   try {
-    const go = await cli(w, file, ["close", "--yes", "iv"]);
-    assert.deepEqual([go.exit, go.out[0], await usable(w)], [0, line, false]);
-    assert.match((await cli(w, file, ["redo", "--stopped", stopped().toISOString(), "--damaged", "none", "--yes"])).out[0]!, /^主機 branch\.example\.com｜資料庫 iv｜最近一次稽核 /);
-  } finally { assert.match((await cli(w, file, ["open", "--yes"])).out[0]!, /^主機 branch\.example\.com｜資料庫 iv｜/); }
+    const go = await cli(w, file, [...close, NEW], pool(NEW));
+    assert.deepEqual([go.exit, go.out[0], await usable(w)], [0, says(pool(NEW)), false], go.text);
+    await refused(redoing, NEW, LIVE); await refused(opening, NEW, LIVE);
+    const done = await cli(w, file, [...redoing, pool(NEW)], NEW);
+    assert.match(done.text, /補做完了/);
+    await refused(opening, LIVE, NEW);
+    assert.equal((await cli(w, file, [...opening, NEW.toUpperCase()], NEW)).exit, 0);
+  } finally { if (!(await usable(w))) await w.owner.tx(async (q) => { await q("set local role iv_owner"); await q("grant usage on schema iv to iv_app, iv_pay, iv_job"); }); }
   assert.equal(await usable(w), true);
+});
+
+test("退款：人說沒有退的，補做幾次都不再排；之後真的又退的照樣補；紀錄裡後來又不退的，列出來給人看，不自己再退", T, async () => {
+  w.need();
+  const f = await firm(w, 100), file = path("journal"), [dir, dir2] = [path("copy"), path("copy")], [a, b, c, d] = [await paid(w, f), await paid(w, f), await paid(w, f), await paid(w, f)];
+  const go = (q: Query, o: { id: string }) => q("select iv.pay_refund_go($1, $2, now(), true)", [o.id, f.tenant]), not = (q: Query, o: { no: string }) => q("select iv.pay_close_refund($1, false, '綠界後台沒有退', now())", [o.no]);
+  const now = async (q: Query) => { const s = Object.fromEntries((await q("select trade_no, status from iv.pay_orders where tenant_id = $1", [f.tenant])).map((r) => [r.trade_no, r.status])); return [...[a, b, c, d].map((o) => s[o.no]), (await q("select iv.balance($1)::int as n", [f.tenant]))[0]!.n]; };
+  const start = (await now(w.sys))[4] as number;
+  await go(w.sys, b); await go(w.sys, c);
+  await journal(reader, file, "new");
+  await not(w.sys, b); // 這一次沒有記到，之後又真的退了
+  await backup(w.owner, dir);
+  const damaged = await mark();
+  await go(w.sys, a); await go(w.sys, b); await go(w.sys, d); await not(w.sys, c);
+  await journal(reader, file);
+  await not(w.sys, d);
+  await journal(reader, file);
+  const untouched = path("journal"); writeFileSync(untouched, readFileSync(file));
+  await fresh(async (to) => {
+    const sys: Query = (sql, params) => to.owner.tx((q) => q(sql, params)), hand = (o: { no: string }) => ({ code: "refund_by_hand", id: o.no });
+    await restore(to.owner, dir, shut);
+    assert.deepEqual(await now(sys), ["paid", "paid", "refunding", "paid", start - 20]);
+    // 停止時間用現在，所以一定會說沒有記到停止的時候；這裡只看退款
+    const again = async () => { const r = await redo(to.owner, file, { stopped: new Date(), damaged, yes: true }); assert.equal(r.applied, true); return { ...r, problems: r.problems.filter((x) => x.code !== "journal_gap") }; };
+    const r = await again();
+    // c 還原後還在退、紀錄裡後來說不退了；d 開始壞之後才退又說不退
+    assert.deepEqual([r.problems.sort((x, y) => (x.id! === c.no ? -1 : y.id! === c.no ? 1 : 0)), r.done.refunding, r.ignored, r.todo], [[hand(c), hand(d)], 2, [], []]);
+    assert.deepEqual(await now(sys), ["refunding", "refunding", "refunding", "paid", start - 60]);
+    // 人到綠界看過
+    await not(sys, a); await not(sys, c);
+    const ops = await to.login("ops_sean", "iv_ops");
+    await act(asOps(ops.db), "settle-refund", d.no, "ops_settle_refund($1, $2, 'not-refunded', null, null)", [d.no]);
+    for (let i = 0; i < 3; i++) {
+      const r = await again();
+      assert.deepEqual([r.problems, r.done, await now(sys)], [[], {}, ["paid", "refunding", "paid", "paid", start - 20]], `第 ${i + 1} 次又排了退款`);
+    }
+    await open(to.owner, "已核對");
+    const next = await reads(to.owner);
+    await journal(next, file);
+    // 第二次出事：還原到「說沒有退」和「真的退了」之間
+    await backup(to.owner, dir2);
+    await go(sys, a); await go(sys, d); await sys("select iv.pay_refunded($1, now())", [a.id]);
+    await journal(next, file);
+    await fresh(async (last) => {
+      const sys: Query = (sql, params) => last.owner.tx((q) => q(sql, params));
+      await restore(last.owner, dir2, shut);
+      for (const done of [{ refunding: 1, refunded: 1 }, {}]) {
+        const r = await redo(last.owner, file, { stopped: stopped(), damaged: null, yes: true });
+        assert.deepEqual([r.problems, { ...r.done }, await now(sys)], [[], done, ["refunded", "refunding", "paid", "refunding", start - 60]], "之後真的退的沒有補");
+      }
+    });
+  });
+  // 資料庫毀損（沒有誤操作）：紀錄說後來不退了，還原後也是已付款的就沒事；還在退的還是要人看
+  await fresh(async (to) => {
+    await restore(to.owner, dir, shut);
+    const r = await redo(to.owner, untouched, { stopped: stopped(), damaged: null, yes: true });
+    assert.deepEqual([r.problems, r.done.refunding, (await to.owner.tx(now)).slice(0, 4)], [[{ code: "refund_by_hand", id: c.no }], 2, ["refunding", "refunding", "refunding", "paid"]]);
+  });
+});
+
+test("還原到的時間之後換過紀錄檔：之前被放寬掉的新檔裡沒有，所以列為問題，每一個缺口都要有人核對過才做得下去；之前換的不算", T, async () => {
+  w.need();
+  const f = await firm(w), g = await firm(w), a = await f.planned(), file = path("journal"), dir = path("copy"), dir2 = path("copy");
+  const company = (on: boolean) => act(w.sean, on ? "company.start" : "company.stop", g.tenant, "ops_set_company($1, $2, $3)", [g.tenant, on]);
+  const swap = async (flag: "restart" | "resume") => { const x = readFileSync(file, "utf8"); writeFileSync(file, flag === "restart" ? spoil(x) : x.slice(0, -7)); await journal(reader, file, flag); };
+  await as(f.lead, (q) => closeCandidates(q, [a.candidate], []), w.app);
+  await journal(reader, file, "new"); await backup(w.owner, dir);
+  await company(false); await journal(reader, file);
+  const damaged = await mark();
+  await company(true); await swap("restart"); await swap("resume");
+  const gaps = readJournal(file)!.gaps.map((x) => `gap:${x.at}`);
+  assert.equal(gaps.length, 2);
+  for (const from of [damaged, null]) await fresh(async (to) => {
+    const ask = { stopped: stopped(), damaged: from, yes: true }, times = async () => (await to.owner.tx((q) => q("select 1 from iv_restore.log where action = 'redo'"))).length;
+    // 停止時間不能早於開始壞
+    if (from) ask.stopped = new Date();
+    // 各用一份：補做完會寫回去
+    const own = path("journal"); writeFileSync(own, readFileSync(file));
+    await restore(to.owner, dir, shut);
+    const replaced = async (applied: boolean, todo: string[]) => {
+      const r = await redo(to.owner, own, ask);
+      assert.deepEqual([r.applied, keys(r.todo), r.problems.filter((x) => x.code === "journal_replaced").map((x) => `gap:${x.id}`)], [applied, todo, gaps]);
+    };
+    await replaced(false, gaps); assert.equal(await times(), 0);
+    await assert.rejects(open(to.owner, "我確認過了"), /no_redo/);
+    await assert.rejects(decide(to.owner, own, "no", [gaps[0]!], "不管它"), /bad_item/);
+    await assert.rejects(decide(to.owner, own, "yes", gaps, "一次全部"), /separate_reason/);
+    await assert.rejects(decide(to.owner, own, "yes", ["gap:2027-01-01T00:00:00.000000Z"], "x"), /bad_item/);
+    const time = ["--stopped", new Date().toISOString(), "--damaged", from?.toISOString() ?? "none"];
+    assert.ok((await cli(to, own, ["redo", ...time])).text.includes(`要決定 ${gaps[0]}`));
+    assert.equal((await cli(to, own, ["decide", "yes", gaps[0]!, "--reason", "舊檔核對過，停權的公司另外處理"])).exit, 0);
+    await replaced(false, [gaps[1]!]);
+    await decide(to.owner, own, "yes", [gaps[1]!], "舊檔核對過");
+    await replaced(true, []); await replaced(true, []);
+    await assert.rejects(open(to.owner, null), /has_problems/);
+    await open(to.owner, "缺口都核對過");
+  });
+  // 換檔之後才備份的：那時候的樣子都在資料庫裡
+  await as(f.lead, (q) => deleteCandidate(q, a.candidate, "林測試"), w.app);
+  await journal(reader, file); await backup(w.owner, dir2);
+  await fresh(async (to) => {
+    await restore(to.owner, dir2, shut);
+    const r = await redo(to.owner, file, { stopped: stopped(), damaged: null, yes: true });
+    assert.deepEqual([r.problems, r.applied, r.gaps.length], [[], true, 2]);
+  });
 });
 
 /** 封存的舊檔：和換掉之前一字不差，而且是唯讀。 */
@@ -245,7 +364,8 @@ test("平常紀錄檔壞了：最後一行沒寫完可以接著記，中間壞�
     if (flag === "--resume") await fresh(async (to) => {
       await restore(to.owner, dir, shut);
       const r = await redo(to.owner, file, { stopped: stopped(), damaged: null, yes: true });
-      assert.deepEqual([r.problems, r.gaps.length], [[], 1]);
+      const at = readJournal(file)!.gaps[0]!.at;
+      assert.deepEqual([r.problems, keys(r.todo), r.gaps.length], [[{ code: "journal_replaced", id: at }], [`gap:${at}`], 1], "是在備份之後換的");
     });
   }
   assert.ok(b);

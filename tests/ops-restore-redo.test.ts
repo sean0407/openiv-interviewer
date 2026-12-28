@@ -16,8 +16,8 @@ import { backup, restore } from "../scripts/restore-copy.ts";
 import { journal, readJournal } from "../scripts/restore-journal.ts";
 import { fixtures } from "./candidates-kit.ts";
 import { jobDb } from "./closing-kit.ts";
-import { act, clean, firm, openOps, openPostgres, paid, type Firm, type Pg, type World } from "./ops-kit.ts";
-import { line } from "./quota-kit.ts";
+import { act, clean, firm, openOps, paid, type Firm, type Pg, type World } from "./ops-kit.ts";
+import { line, openPostgres } from "./quota-kit.ts";
 
 const T = { timeout: 170_000 };
 let w: World, home: string, reader: Db, readerUrl: string, n = 0;

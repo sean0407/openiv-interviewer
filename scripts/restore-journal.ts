@@ -82,6 +82,21 @@ export function split(j: Journal, damaged: Date | null): { sure: Fact[]; ask: (F
   return { sure: [...sure.values()], ask: [...ask.values()], ignored: [...ignored.values()] };
 }
 
+/** 錢已經動了，不看從什麼時候開始壞，也不能選。 */
+export const MONEY = ["refunded", "refunding"];
+export type Money = { id: string; kind: string; at: string; /** 後來不算數了，是哪一次記到的 */ off: string | null };
+/** 每一張退過款的訂單，最後一次記到的那一筆。 */
+export function money(j: Journal): Money[] {
+  const last = new Map<string, Money>();
+  for (const x of j.changes) {
+    if (!MONEY.includes(x.kind)) continue;
+    const was = last.get(x.id);
+    if (x.on) last.set(x.id, { id: x.id, kind: x.kind, at: x.at, off: null });
+    else if (was?.kind === x.kind) was.off = x.at;
+  }
+  return [...last.values()];
+}
+
 type Line = { at: string; k: string } & Record<string, unknown>;
 const render = ({ n, h }: Pick<Journal, "n" | "h">, lines: Line[]) => lines.map((x) => { const body = { n: ++n, ...x }; h = digest(h, body); return `${JSON.stringify({ ...body, h })}\n`; }).join("");
 /** 一次寫完並確定寫進硬碟才算。 */
@@ -126,9 +141,10 @@ export async function journal(on: Db, file: string, how?: How): Promise<{ added:
     if ((how === "resume" && !old!.torn) || (how === "restart" && fits && (!old!.damaged || old!.torn))) throw new Error("journal_fine");
     const now = (await q("select kind, id, at from iv_restore.facts() order by at, kind, id")) as Fact[];
     for (const x of now) if (!KINDS.includes(x.kind) || !/^[0-9A-Za-z:_-]{1,120}$/.test(x.id) || !TIME.test(x.at)) throw new Error("journal_refused");
-    const base = how === "restart" || !old ? { n: 0, h: "", facts: [] } : old, had = new Set(base.facts.map(keyOf)), have = new Set(now.map(keyOf));
+    const base = how === "restart" || !old ? { n: 0, h: "", facts: [] } : old, had = new Map(base.facts.map((x) => [keyOf(x), x.at])), have = new Set(now.map(keyOf));
     const lines: Line[] = [
-      ...now.filter((x) => !had.has(keyOf(x))).map((x) => ({ at: x.at, k: x.kind, id: x.id, on: true })),
+      // 退款的時間變了，是中間結掉過、又退了一次：要記新的時間，補做才分得出和人工決定的先後
+      ...now.filter((x) => !had.has(keyOf(x)) || (MONEY.includes(x.kind) && had.get(keyOf(x)) !== x.at)).map((x) => ({ at: x.at, k: x.kind, id: x.id, on: true })),
       // 補做後第一次記，以補做好的資料庫為準：決定不做的才會拿掉
       ...base.facts.filter((x) => !have.has(keyOf(x)) && (redone || !FOREVER.includes(x.kind))).map((x) => ({ at: m.now, k: x.kind, id: x.id, on: false })),
       { at: m.now, k: "seen", audit: m.audit, audit_at: m.audit_at }
