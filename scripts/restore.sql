@@ -46,8 +46,8 @@ create or replace function iv_restore.facts() returns table (kind text, id text,
     union all select 'member', m.tenant_id || ':' || m.account_id, m.updated_at from iv.memberships m where not m.active and m.ops_was_active is not true
     -- 帳號、那一次解除的時間：同一個人解除第二次是另一筆，才不會被當成已經記過
     union all select 'unbound', a.id || ':' || iv_restore.tick(a.unbound_at), a.unbound_at from iv.accounts a where a.unbound_at is not null
-    -- 公司失去過的統編：公司、哪一次、有沒有保留給別人；不寫統編與 Email。後來還回去的不算
-    union all select 'tax_lost', c.tenant_id || ':' || c.id || case when c.reserved then ':kept' else ':changed' end, c.at from iv.tax_claims c join iv.tenants t on t.id = c.tenant_id where t.tax_id is distinct from c.tax_id
+    -- 做完的統編指令：公司、哪一次、哪一種；不寫統編與 Email。還原後重做的算原本那一次，原本的從 iv.tax_redo 帶著走
+    union all select 'tax_op', g.target || ':' || g.run || ':' || split_part(g.action, '.', 2), g.at from iv.ops_log g where g.action in ('tax.release', 'tax.set') and g.code = 'done' and not exists (select 1 from iv.tax_redo r where r.done_run = g.run) union all select 'tax_op', r.company || ':' || r.run || ':' || r.kind, r.at from iv.tax_redo r
     union all select x.kind, m.tenant_id || ':' || m.account_id, m.updated_at from iv.memberships m cross join (values ('not_admin', 'is_admin'), ('not_hire', 'can_hire')) x (kind, col)
       where not (case x.col when 'is_admin' then m.is_admin else m.can_hire end)
         and exists (select 1 from iv.audit a where a.tenant_id = m.tenant_id and a.action = 'memberships.update' and a.target = m.account_id::text and a.detail -> 'changed' ? x.col)
