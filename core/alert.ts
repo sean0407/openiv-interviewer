@@ -1,5 +1,6 @@
 // 錯誤通知：只有固定代碼、次數、時間、訂單編號，沒有錯誤內容。約定見 CONTRACT.md「營運工具」。
 // 這裡出錯只印 [alert] 與固定的字，不能叫 codeOf() 或 tell()，不然會一直繞。
+import { randomUUID } from "node:crypto";
 import { after } from "next/server.js"; // 有副檔名，不經過打包的檢查也載入得到
 import { as, db, type Db, type Query } from "./db.ts";
 
@@ -46,10 +47,13 @@ export function setup(env: Record<string, string | undefined>): { to: string | n
 }
 
 // next 會把模組載入好幾份，狀態放在 globalThis 才是同一份
-type Memo = Item & { sent: number; tried: number };
+/** told：哪一次寄出的時間已經寫進資料庫。 */
+type Memo = Item & { sent: number; tried: number; told: number };
+/** 正要寫進資料庫的一批。沒寫成、或不確定有沒有寫成，都留著用同一個編號再送，資料庫認得就不會多加；fresh 是還沒算過 db_down 的筆數。 */
+type Batch = { id: string; items: Map<string, Item>; fresh: number };
 /** 通知正在用的那條連線。free：做完了，或逾時了；逾時的（stuck）沒有真的結束前還是占著。 */
 type Open = { stuck: boolean; free: Promise<void> };
-const kept = globalThis as unknown as { ivAlerts?: Alerts | null; ivAlertMemory?: Map<string, Memo>; ivAlertBusy?: Set<Promise<void>>; ivAlertQueue?: Item[]; ivAlertOpen?: Open; ivTell?: typeof tell };
+const kept = globalThis as unknown as { ivAlerts?: Alerts | null; ivAlertMemory?: Map<string, Memo>; ivAlertBusy?: Set<Promise<void>>; ivAlertQueue?: Item[]; ivAlertOpen?: Open; ivAlertBatch?: Batch; ivAlertPosting?: boolean; ivTell?: typeof tell };
 const memory = (): Map<string, Memo> => (kept.ivAlertMemory ??= new Map());
 const busy = (): Set<Promise<void>> => (kept.ivAlertBusy ??= new Set());
 /** 等著寫進資料庫的。 */
@@ -58,7 +62,7 @@ const queue = (): Item[] => (kept.ivAlertQueue ??= []);
 export function use(a: Alerts | null): void {
   kept.ivAlerts = a;
   memory().clear();
-  kept.ivAlertQueue = kept.ivAlertOpen = undefined;
+  kept.ivAlertQueue = kept.ivAlertOpen = kept.ivAlertBatch = kept.ivAlertPosting = undefined;
 }
 function current(): Alerts | null {
   if (kept.ivAlerts) return kept.ivAlerts;
@@ -101,6 +105,11 @@ async function run<T>(a: Alerts, f: (q: Query) => Promise<T>, need = () => true)
     throw e;
   }
 }
+/** 兩台互相卡住、被資料庫取消的：沒有寫進去，也不是資料庫壞掉。 */
+const clash = (e: unknown) => /^40(001|P01)$/.test(String((e as { code?: unknown })?.code));
+async function again<T>(f: () => Promise<T>): Promise<T> {
+  for (let left = 2; ; left--) try { return await f(); } catch (e) { if (!clash(e) || !left) throw e; }
+}
 async function post(a: Alerts, list: Item[]): Promise<boolean> {
   try {
     await inTime(a.sender!.send(letter(a.to!, list)), waitOf(a));
@@ -116,53 +125,98 @@ async function deliver(a: Alerts) {
   if (!a.to || !a.sender) return;
   const list = (await run(a, (q) => q("select code, count, first_at, last_at, orders from iv.alert_take($1)", [new Date(a.now())]))) as Item[];
   if (!list.length || !(await post(a, list))) return;
-  await run(a, async (q) => { for (const x of list) await q("select iv.alert_sent($1, $2, $3, $4)", [x.code, x.count, x.orders, new Date(a.now())]); });
+  list.sort(byCode);
+  await again(() => run(a, async (q) => { for (const x of list) await q("select iv.alert_sent($1, $2, $3, $4)", [x.code, x.count, x.orders, new Date(a.now())]); }));
 }
-/** 記在記憶體，次數與訂單編號加在一起。 */
+/** 和資料庫的 "C" 順序一樣；每一台都照同一個順序鎖，才不會互相等。 */
+const byCode = (x: Item, y: Item) => (x.code < y.code ? -1 : 1);
+/** 兩份合成一份，和資料庫裡的同一套規則。 */
+function join(x: Item | undefined, y: Item): Item {
+  if (!x?.count) return { code: y.code, count: y.count, first_at: y.first_at, last_at: y.last_at, orders: [...y.orders] };
+  if (!y.count) return join(undefined, x);
+  return {
+    code: x.code, count: x.count + y.count, first_at: x.first_at < y.first_at ? x.first_at : y.first_at, last_at: x.last_at > y.last_at ? x.last_at : y.last_at,
+    orders: [...new Set([...x.orders, ...y.orders])].slice(0, 20)
+  };
+}
+/** 記在記憶體。 */
 function remember(x: Item) {
-  const m = memory().get(x.code) ?? { ...x, count: 0, orders: [], sent: -Infinity, tried: -Infinity };
-  if (!m.count) m.first_at = x.first_at;
-  m.count += x.count;
-  m.last_at = x.last_at;
-  m.orders = [...new Set([...m.orders, ...x.orders])].slice(0, 20);
-  memory().set(x.code, m);
+  const m = memory().get(x.code);
+  memory().set(x.code, { sent: -Infinity, tried: -Infinity, told: -Infinity, ...m, ...join(m, x) });
 }
-/** 記憶體裡現在該處理的。 */
-const waiting = (a: Alerts) => [...memory().values()].filter((x) => x.count > 0 && x.sent <= a.now() - HOUR && x.tried <= a.now() - RETRY);
-/** 和資料庫裡的同一套規則：一小時最多一封，沒寄成的 5 分鐘後再試，寄的時候又發生的留到下一次。 */
+/** 資料庫記不了時從記憶體寄。和資料庫裡的同一套規則：一小時最多一封，沒寄成的 5 分鐘後再試，寄的時候又發生的留到下一次。 */
 async function deliverRemembered(a: Alerts) {
-  const now = a.now(), due = waiting(a);
-  if (!due.length || !a.to || !a.sender) return;
-  const list = due.map((x) => ({ ...x, orders: [...x.orders] }));
-  for (const x of due) x.tried = now;
-  if (!(await post(a, list))) return;
-  for (const [i, x] of due.entries()) Object.assign(x, { sent: now, tried: -Infinity, count: x.count - list[i]!.count, first_at: x.last_at, orders: x.orders.filter((o) => !list[i]!.orders.includes(o)) });
+  // 有一批正在寫，就等它有結果；不然同一筆會寄一次、又寫進資料庫一次
+  if (!a.to || !a.sender || kept.ivAlertPosting || (kept.ivAlertOpen && !kept.ivAlertOpen.stuck)) return;
+  const now = a.now(), items = kept.ivAlertBatch?.items;
+  const due = [...memory().values()].flatMap((x) => {
+    const old = items?.get(x.code), all = join(old, x);
+    return all.count > 0 && x.sent <= now - HOUR && x.tried <= now - RETRY ? [{ x, old, all, count: x.count }] : [];
+  });
+  if (!due.length) return;
+  for (const { x } of due) x.tried = now;
+  kept.ivAlertPosting = true;
+  try {
+    if (!(await post(a, due.map((d) => d.all)))) return;
+    for (const { x, old, all, count } of due) {
+      if (old) Object.assign(old, { count: 0, orders: [] });
+      const m = memory().get(x.code);
+      if (m) Object.assign(m, { sent: now, tried: -Infinity, count: m.count - count, first_at: m.last_at, orders: m.orders.filter((o) => !all.orders.includes(o)) });
+    }
+  } finally { kept.ivAlertPosting = false; }
 }
 
+/** 下一批：上次沒寫成的那一批；沒有的話，把等著的和記憶體裡的全部收成一批，不管現在該不該寄。 */
+function batch(): Batch | undefined {
+  if (kept.ivAlertBatch) return kept.ivAlertBatch;
+  const items = new Map<string, Item>(), fresh = queue().splice(0);
+  for (const x of memory().values()) if (x.count > 0 || x.sent > x.told) {
+    items.set(x.code, join(undefined, x));
+    Object.assign(x, { count: 0, orders: [] });
+  }
+  for (const x of fresh) items.set(x.code, join(items.get(x.code), x));
+  return items.size ? (kept.ivAlertBatch = { id: randomUUID(), items, fresh: fresh.length }) : undefined;
+}
 /**
- * 把等著的和之前記在記憶體的，用一個交易一筆一次寫進資料庫；回傳現在要不要寄。
- * 寫不進去就留在記憶體，新的那幾筆另外各算一次 db_down。逾時之後才寫成的會多算一次，不會少。
+ * 寫進資料庫，回傳現在要不要寄。給 mine 的，那一筆有人處理了就好；沒給就全部寫完。
+ * 寫不進去的留著，新的那幾筆另外各算一次 db_down。
  */
-async function save(a: Alerts): Promise<boolean> {
-  let old: Item[] = [], fresh: Item[] | undefined;
-  const take = () => {
-    old = waiting(a).map((x) => { const was = { ...x }; Object.assign(x, { count: 0, orders: [] }); return was; });
-    return old.length + (fresh = queue().splice(0)).length > 0;
-  };
-  try {
-    return !!(await run(a, async (q) => {
-      let due = false;
-      for (const x of [...old, ...fresh!]) {
-        const [r] = await q("select bool_or(iv.alert_add($1, ($2::text[])[n], case n when 1 then $3::timestamptz else $4::timestamptz end)) as due from generate_series(1, $5::int) n", [x.code, x.orders, x.first_at, x.last_at, x.count]);
-        due ||= r!.due as boolean;
+async function save(a: Alerts, mine?: Item): Promise<boolean> {
+  const time = (n: number) => (Number.isFinite(n) ? new Date(n) : null);
+  let due = false;
+  for (;;) {
+    let now: Batch | undefined, sent: [Memo, number][] = [];
+    // 記憶體裡的正在寄，寄完才知道要扣多少，先不寫
+    const need = () => !kept.ivAlertPosting && !!(now ??= mine && !queue().includes(mine) ? undefined : batch());
+    try {
+      const got = await again(() => run(a, async (q) => {
+        sent = [];
+        const items = [...now!.items.values()].sort(byCode).map((x) => {
+          const m = memory().get(x.code);
+          if (m) sent.push([m, m.sent]);
+          return { ...x, sent_at: time(m?.sent ?? -Infinity), trying_at: time(m?.tried ?? -Infinity) };
+        });
+        return (await q("select iv.alert_add($1, $2, $3) as due", [now!.id, JSON.stringify(items), new Date(a.now())]))[0]!.due as boolean;
+      }, need));
+      if (got === null) {
+        if (kept.ivAlertPosting) for (const x of queue().splice(0)) remember(x);
+        return due;
       }
-      return due;
-    }, take));
-  } catch {
-    for (const x of old) remember(x);
-    for (const x of fresh ?? queue().splice(0)) for (const code of new Set([x.code, "db_down"])) remember({ ...x, code, orders: code === x.code ? x.orders : [] });
-    await deliverRemembered(a);
-    return false;
+      if (kept.ivAlertBatch === now) kept.ivAlertBatch = undefined;
+      for (const [m, at] of sent) m.told = at;
+      due ||= got;
+    } catch (e) {
+      if (clash(e)) return due; // 資料庫好好的，這一批等下一次再寫
+      const lost = queue().splice(0), at = new Date(a.now());
+      for (const x of lost) remember(x);
+      const count = lost.length + (now?.fresh ?? 0);
+      if (now) now.fresh = 0;
+      // 這一批的也要有一格，寄的時候才算得到
+      for (const code of now?.items.keys() ?? []) remember({ code, count: 0, first_at: at, last_at: at, orders: [] });
+      if (count) remember({ code: "db_down", count, first_at: at, last_at: at, orders: [] });
+      await deliverRemembered(a);
+      return false;
+    }
   }
 }
 async function record(given: string, trade_no: unknown) {
@@ -170,8 +224,9 @@ async function record(given: string, trade_no: unknown) {
     const a = current();
     if (!a) return;
     const at = new Date(a.now());
-    queue().push({ code: Object.hasOwn(SAY, given) ? given : "other", count: 1, first_at: at, last_at: at, orders: typeof trade_no === "string" && /^IV[0-9A-F]{18}$/.test(trade_no) ? [trade_no] : [] });
-    if (await save(a)) await deliver(a);
+    const mine: Item = { code: Object.hasOwn(SAY, given) ? given : "other", count: 1, first_at: at, last_at: at, orders: typeof trade_no === "string" && /^IV[0-9A-F]{18}$/.test(trade_no) ? [trade_no] : [] };
+    queue().push(mine);
+    if (await save(a, mine)) await deliver(a);
   } catch { broken("failed"); }
 }
 /** 請平台等這件事做完才停掉程序；回應照樣先送出。不在要求裡（排程腳本、測試）就不用。 */
