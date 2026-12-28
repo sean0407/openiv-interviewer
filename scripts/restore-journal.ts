@@ -1,81 +1,142 @@
 // 不隨資料庫還原的紀錄：一行一筆 JSON，只有種類、編號、時間。約定見 tests/ops/RESTORE.md。
 // 每一行帶前一行的雜湊，中間被改、被拿掉都看得出來；最後面少掉的，會變成「記到的時間」比較早。
 import { createHash } from "node:crypto";
-import { closeSync, fsyncSync, openSync, readFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import type { Db } from "../core/db.ts";
 
 /** 這些做了就不會變回來；從資料庫消失只代表那個人被刪了。 */
-const FOREVER = ["deleted", "closed", "disabled", "invite", "request", "refunded"];
-const KINDS = [...FOREVER, "withdrawn", "company", "member", "member_ops", "not_admin", "not_hire", "job", "not_lead", "assignment", "refunding"];
-export type Fact = { kind: string; id: string; at: string };
+const FOREVER = ["deleted", "closed", "disabled", "ended", "invite", "request", "refunded"];
+export const KINDS = [...FOREVER, "withdrawn", "job_closed", "company", "member", "member_ops", "not_admin", "not_hire", "job", "not_lead", "assignment", "refunding"];
+/** at 是資料庫說的時間。seen 是記到它的那一次，所以最晚那時已經寫進資料庫；還沒記完的是 null。 */
+export type Fact = { kind: string; id: string; at: string; seen: string | null };
 export type Mark = { audit: string; audit_at: string };
 export type Journal = {
+  /** 現在算數的 */
   facts: Fact[];
+  /** 每一次收緊（on）與放寬，照順序 */
+  changes: (Fact & { on: boolean })[];
   /** 這個時間以前提交的都記到了；一次都沒記完是 null */
   covered: string | null;
-  marks: Mark[]; damaged: boolean; n: number; h: string;
+  marks: Mark[];
+  /** 換過檔案的地方：從哪裡到哪裡是接起來的 */
+  gaps: { at: string; from: string | null; why: string }[];
+  /** torn：前面都對，只有最後一行沒寫完 */
+  damaged: boolean; torn: boolean;
+  /** 沒壞的那一段原文 */
+  good: string; n: number; h: string;
 };
 const digest = (before: string, body: object) => createHash("sha256").update(before + JSON.stringify(body)).digest("hex");
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/;
+export const keyOf = (x: { kind: string; id: string }) => `${x.kind}:${x.id}`;
 
 /** 檔案不在是 null。壞掉的只回壞掉以前的內容。 */
 export function readJournal(file: string): Journal | null {
   let text: string;
   try { text = readFileSync(file, "utf8"); } catch (e) { if ((e as { code?: string }).code === "ENOENT") return null; throw e; }
-  const on = new Map<string, Fact>(), j: Journal = { facts: [], covered: null, marks: [], damaged: false, n: 0, h: "" }, lines = text.split("\n");
+  const on = new Map<string, Fact>(), j: Journal = { facts: [], changes: [], covered: null, marks: [], gaps: [], damaged: false, torn: false, good: "", n: 0, h: "" }, lines = text.split("\n");
   // 最後一定是換行；不是的話那一行沒寫完
-  if (lines.pop() !== "" || !lines.length) j.damaged = true;
+  const rest = lines.pop()!;
+  let batch: Fact[] = [];
   for (const line of lines) {
     try {
       const { h, ...x } = JSON.parse(line) as Record<string, any>;
       if (x.n !== j.n + 1 || h !== digest(j.h, x) || !TIME.test(x.at)) throw new Error();
-      if (x.k === "seen" || x.k === "restored") {
+      if (x.k === "gap") {
+        j.gaps.push({ at: x.at, from: x.from, why: x.why });
+        if (x.audit) j.marks.push({ audit: x.audit, audit_at: x.audit_at });
+      } else if (x.k === "seen" || x.k === "restored") {
         j.marks.push({ audit: x.audit, audit_at: x.audit_at });
+        for (const y of batch) y.seen = x.at;
+        batch = [];
         if (x.k === "seen") j.covered = x.at;
       } else {
         if (!KINDS.includes(x.k)) throw new Error();
-        if (x.on) on.set(`${x.k} ${x.id}`, { kind: x.k, id: x.id, at: x.at }); else on.delete(`${x.k} ${x.id}`);
+        const y = { kind: x.k, id: x.id, at: x.at, seen: null, on: x.on === true };
+        j.changes.push(y); batch.push(y);
+        if (y.on) on.set(keyOf(y), y); else on.delete(keyOf(y));
       }
-      j.n = x.n; j.h = h;
+      j.n = x.n; j.h = h; j.good += `${line}\n`;
     } catch { j.damaged = true; break; }
   }
+  j.torn = !j.damaged && rest !== "" && j.n > 0;
+  if (rest !== "" || !lines.length) j.damaged = true;
   j.facts = [...on.values()];
   return j;
 }
 
-type Line = { at: string; k: string } & Record<string, unknown>;
-/** 一次寫完並確定寫進硬碟才算。 */
-function append(file: string, j: Pick<Journal, "n" | "h">, lines: Line[], fresh: boolean) {
-  let { n, h } = j;
-  const text = lines.map((x) => { const body = { n: ++n, ...x }; h = digest(h, body); return `${JSON.stringify({ ...body, h })}\n`; }).join("");
-  const f = openSync(file, fresh ? "ax" : "a", 0o600);
-  try { writeSync(f, text); fsyncSync(f); } finally { closeSync(f); }
+/**
+ * damaged 之後的不能全信。sure：那之前就決定的。ask：那之後才有的，要有人決定（undone：後來又被放寬）。ignored：那之前決定、之後被放寬的，放寬不採信。
+ * 用「記到的時間」分，不用資料庫說的時間：出錯的腳本可以亂填時間。跨在兩邊的那一次算之後。damaged 是 null 代表沒有誤操作，照最後的樣子。
+ */
+export function split(j: Journal, damaged: Date | null): { sure: Fact[]; ask: (Fact & { undone?: boolean })[]; ignored: Fact[] } {
+  if (!damaged) return { sure: j.facts, ask: [], ignored: [] };
+  const sure = new Map<string, Fact>(), ask = new Map<string, Fact & { undone?: boolean }>(), ignored = new Map<string, Fact>();
+  for (const { on, ...x } of j.changes) {
+    const key = keyOf(x), had = sure.get(key), asked = ask.get(key);
+    if (x.seen && Date.parse(x.seen) <= damaged.getTime()) { if (on) sure.set(key, x); else sure.delete(key); }
+    else if (on) { if (!had && !asked) ask.set(key, x); }
+    else if (had) ignored.set(key, had);
+    else if (asked) asked.undone = true;
+  }
+  return { sure: [...sure.values()], ask: [...ask.values()], ignored: [...ignored.values()] };
 }
-export const appendRestored = (file: string, j: Journal, mark: Mark & { now: string }) =>
-  append(file, j, [{ at: mark.now, k: "restored", audit: mark.audit, audit_at: mark.audit_at }], false);
 
-/** 把資料庫現在的決定補進檔案，回傳新增幾行。任何不對都丟錯，不會自己開新檔、不會自己修。on 是只屬於 iv_journal 的連線。 */
-export async function journal(on: Db, file: string, fresh = false): Promise<{ added: number; covered: string }> {
+type Line = { at: string; k: string } & Record<string, unknown>;
+const render = ({ n, h }: Pick<Journal, "n" | "h">, lines: Line[]) => lines.map((x) => { const body = { n: ++n, ...x }; h = digest(h, body); return `${JSON.stringify({ ...body, h })}\n`; }).join("");
+/** 一次寫完並確定寫進硬碟才算。 */
+function put(file: string, text: string, flag: "a" | "ax" | "w") {
+  const f = openSync(file, flag, 0o600);
+  try { for (let b = Buffer.from(text); b.length;) b = b.subarray(writeSync(f, b)); fsyncSync(f); } finally { closeSync(f); }
+}
+const sync = (path: string) => { const f = openSync(path, "r"); try { fsyncSync(f); } finally { closeSync(f); } };
+const holds = (j: Journal, x: Fact) => j.facts.some((y) => keyOf(y) === keyOf(x));
+/** 補做完接著記，連同和紀錄不一樣的決定。不記的話，說過不做的，下一次出事又會被當成要補。 */
+export const appendRestored = (file: string, j: Journal, mark: Mark & { now: string }, yes: Fact[], no: Fact[]) =>
+  put(file, render(j, [...yes.filter((x) => !holds(j, x)).map((x) => ({ at: x.at, k: x.kind, id: x.id, on: true })), ...no.filter((x) => holds(j, x)).map((x) => ({ at: mark.now, k: x.kind, id: x.id, on: false })), { at: mark.now, k: "restored", audit: mark.audit, audit_at: mark.audit_at }]), "a");
+
+/** 舊檔原封不動另存（唯讀），確定寫好了才換上新的；中途斷電，原本的檔名一直都在。回傳舊檔的新名字。 */
+function swap(file: string, text: string, now: string): string {
+  const old = `${file}.${now.replace(/[-:.]/g, "")}.old`, next = `${file}.next`;
+  put(next, text, "w");
+  copyFileSync(file, old, constants.COPYFILE_EXCL);
+  chmodSync(old, 0o400);
+  sync(old);
+  renameSync(next, file);
+  sync(dirname(file));
+  return basename(old);
+}
+
+/** new：第一次。resume：最後一行沒寫完，封存舊檔後接著記。restart：中間壞了或接不上，封存舊檔、開新檔。 */
+export type How = "new" | "resume" | "restart";
+/** 把資料庫現在的決定補進檔案，回傳新增幾行。任何不對都丟錯：沒有說 how，就不會自己開新檔、不會自己修。on 是只屬於 iv_journal 的連線。 */
+export async function journal(on: Db, file: string, how?: How): Promise<{ added: number; covered: string; archived: string | null }> {
   return on.tx(async (q) => {
     await q("set transaction isolation level repeatable read, read only");
     if (!(await q("select pg_try_advisory_xact_lock(hashtext('iv_restore.journal')) as ok"))[0]!.ok) throw new Error("journal_busy");
-    const m = (await q("select * from iv_restore.mark()"))[0] as Mark & { now: string; closed: boolean };
+    const m = (await q("select * from iv_restore.mark()"))[0] as Mark & { now: string; closed: boolean; redone: string | null };
     if (m.closed) throw new Error("site_closed");
-    const old = readJournal(file);
-    if (fresh ? old : !old) throw new Error(fresh ? "journal_exists" : "journal_missing");
-    if (old?.damaged) throw new Error("journal_damaged");
-    const last = old?.marks.at(-1);
-    // 資料庫比紀錄舊：還原過卻沒有補做。接著記的話，會把之前的決定當成取消了
-    if (last && last.audit !== "0" && !(await q("select iv_restore.known($1::jsonb) as ok", [JSON.stringify([last])]))[0]!.ok) throw new Error("database_went_back");
+    const old = readJournal(file), known = async (x: Mark) => (await q("select iv_restore.known($1::jsonb) as ok", [JSON.stringify([x])]))[0]!.ok as boolean;
+    if (how === "new" ? old : !old) throw new Error(how === "new" ? "journal_exists" : "journal_missing");
+    if (!how && old!.damaged) throw new Error(old!.torn ? "journal_torn" : "journal_damaged");
+    // 資料庫比紀錄舊：還原過卻沒有補做。接著記的話，會把之前的決定當成取消了。補做並開放過的可以換檔，因為有人看過了
+    const last = old?.marks.at(-1), fits = !last || last.audit === "0" || (await known(last)), redone = !!m.redone && m.redone > (old?.covered ?? "");
+    if (!fits && !redone) throw new Error("database_went_back");
+    if (!fits && !how) throw new Error("journal_apart");
+    if ((how === "resume" && !old!.torn) || (how === "restart" && fits && (!old!.damaged || old!.torn))) throw new Error("journal_fine");
     const now = (await q("select kind, id, at from iv_restore.facts() order by at, kind, id")) as Fact[];
     for (const x of now) if (!KINDS.includes(x.kind) || !/^[0-9A-Za-z:_-]{1,120}$/.test(x.id) || !TIME.test(x.at)) throw new Error("journal_refused");
-    const key = (x: Fact) => `${x.kind} ${x.id}`, had = new Set(old?.facts.map(key)), have = new Set(now.map(key));
+    const base = how === "restart" || !old ? { n: 0, h: "", facts: [] } : old, had = new Set(base.facts.map(keyOf)), have = new Set(now.map(keyOf));
     const lines: Line[] = [
-      ...now.filter((x) => !had.has(key(x))).map((x) => ({ at: x.at, k: x.kind, id: x.id, on: true })),
-      ...(old?.facts ?? []).filter((x) => !have.has(key(x)) && !FOREVER.includes(x.kind)).map((x) => ({ at: m.now, k: x.kind, id: x.id, on: false })),
+      ...now.filter((x) => !had.has(keyOf(x))).map((x) => ({ at: x.at, k: x.kind, id: x.id, on: true })),
+      // 補做後第一次記，以補做好的資料庫為準：決定不做的才會拿掉
+      ...base.facts.filter((x) => !have.has(keyOf(x)) && (redone || !FOREVER.includes(x.kind))).map((x) => ({ at: m.now, k: x.kind, id: x.id, on: false })),
       { at: m.now, k: "seen", audit: m.audit, audit_at: m.audit_at }
-    ];
-    append(file, old ?? { n: 0, h: "" }, lines, fresh);
-    return { added: lines.length - 1, covered: m.now };
+    ], done = { added: lines.length - 1, covered: m.now };
+    if (!old || !how) { put(file, render(base, lines), old ? "a" : "ax"); return { ...done, archived: null }; }
+    // 帶著舊檔最早的那個記號，之後才認得出是同一個網站
+    const first = how === "restart" ? old.marks[0] : undefined, mark = first && (await known(first)) ? first : {};
+    const gap = { at: m.now, k: "gap", why: how, from: old.covered, old: createHash("sha256").update(readFileSync(file)).digest("hex"), ...mark };
+    return { ...done, archived: swap(file, (how === "resume" ? old.good : "") + render(base, [gap, ...lines]), m.now) };
   });
 }

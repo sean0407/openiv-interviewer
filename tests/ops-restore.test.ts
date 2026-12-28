@@ -7,10 +7,10 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { as, type Db } from "../core/db.ts";
 import { saveLines, startInterview } from "../core/quota.ts";
-import { act, asOps, firm, openOps, order, paid, stop, type World } from "./ops-kit.ts";
+import { act, asOps, firm, openOps, openPostgres, order, paid, stop, type World } from "./ops-kit.ts";
 import { shut } from "../scripts/restore.ts";
 import { backup, restore, shape } from "../scripts/restore-copy.ts";
-import { line, openPostgres, settle } from "./quota-kit.ts";
+import { line, settle } from "./quota-kit.ts";
 
 const T = { timeout: 120_000 };
 let w: World, home: string, n = 0;
@@ -119,5 +119,5 @@ test("還原步驟寫成文件：誰做、多久、先停什麼、補做什麼�
   const at = new URL("./ops/RESTORE.md", import.meta.url);
   assert.ok(existsSync(at));
   const text = readFileSync(at, "utf8");
-  for (const x of [/分鐘/, /signup stop/, /ai stop/, /PAY_SALES/, /撤回/, /刪/, /綠界/, /Neon/, /演練/, /保留/, /結案/, /停用/, /JOURNAL_FILE/, /redo --stopped/, /open --yes/]) assert.match(text, x);
+  for (const x of [/分鐘/, /signup stop/, /ai stop/, /PAY_SALES/, /撤回/, /刪/, /綠界/, /Neon/, /演練/, /保留/, /結案/, /停用/, /JOURNAL_FILE/, /redo --stopped .* --damaged/, /補不了/, /重新核對/, /面試結束/, /職缺結束/, /不可以再對舊資料庫下任何營運指令/, /settle-refund/, /open --yes/]) assert.match(text, x);
 });

@@ -1,6 +1,7 @@
 // 還原之後的補做（scripts/restore*）：真的走一次備份、做完每一件事、還原、補做、開放，再逐人核對看得到的東西。總表見 tests/ops/RESTORE.md。
 // 用真的 Postgres；紀錄檔用只屬於 iv_journal 的登入帳號寫，和正式環境一樣。寫功能的人不能改 tests/ops*。
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,14 +9,15 @@ import { after, before, describe, test } from "node:test";
 import { createInvite, handleRequest, publishNotice, revokeInvite, submitRequest, unassignInterviewer, withdrawFor } from "../core/candidates.ts";
 import { closeCandidates, deleteCandidate } from "../core/closing.ts";
 import { as, type Db, type Query, type Who } from "../core/db.ts";
-import { saveLines, startInterview } from "../core/quota.ts";
-import { halt, install, main, open, redo, shut, status } from "../scripts/restore.ts";
+import { setStatus } from "../core/hiring.ts";
+import { endInterview, saveLines, startInterview } from "../core/quota.ts";
+import { decide, halt, install, main, open, redo, shut, status, type Asked } from "../scripts/restore.ts";
 import { backup, restore } from "../scripts/restore-copy.ts";
 import { journal, readJournal } from "../scripts/restore-journal.ts";
 import { fixtures } from "./candidates-kit.ts";
 import { jobDb } from "./closing-kit.ts";
-import { act, clean, firm, openOps, paid, type Firm, type Pg, type World } from "./ops-kit.ts";
-import { line, openPostgres } from "./quota-kit.ts";
+import { act, clean, firm, openOps, openPostgres, paid, type Firm, type Pg, type World } from "./ops-kit.ts";
+import { line } from "./quota-kit.ts";
 
 const T = { timeout: 170_000 };
 let w: World, home: string, reader: Db, readerUrl: string, n = 0;
@@ -33,6 +35,8 @@ const path = (x: string) => join(home, `${x}${++n}`);
 async function fresh(f: (to: Pg) => Promise<void>) { const to = await openPostgres(); try { await f(to); } finally { await to.close(); } }
 /** 網站停在兩分鐘前，那時正在做的都提交了。 */
 const stopped = () => new Date(Date.now() - 120_000);
+/** 資料庫毀損、沒有誤操作：全部照做。 */
+const all = (at = stopped()): Asked => ({ stopped: at, damaged: null, yes: true });
 const codes = (r: { problems: { code: string }[] }) => r.problems.map((p) => p.code);
 const closedNow = (who: Who, on: Db) => assert.rejects(as(who, (q) => q("select 1 from iv.candidates"), on), /permission denied for schema iv/);
 
@@ -52,7 +56,7 @@ type Person = Awaited<ReturnType<typeof person>>;
 async function sees(on: Db, people: Record<string, Who>, tokens: Record<string, string>) {
   const out = new Set<string>();
   // 狀態與權限也算進去：從結案變回進行中、從一般成員變回管理員，都是多出來的
-  const KEY: Record<string, string[]> = { candidates: ["id", "status"], interviews: ["id", "status"], lines: ["id"], consents: ["id"], invites: ["id", "revoked_at is null"], resumes: ["id"], scores: ["id"], decisions: ["id"], jobs: ["id"],
+  const KEY: Record<string, string[]> = { candidates: ["id", "status"], interviews: ["id", "status"], lines: ["id"], consents: ["id"], invites: ["id", "revoked_at is null"], resumes: ["id"], scores: ["id"], decisions: ["id"], jobs: ["id", "status"],
     job_members: ["job_id", "account_id", "lead"], assignments: ["candidate_id", "account_id"], memberships: ["account_id", "is_admin", "can_hire", "active"] };
   for (const [name, who] of Object.entries(people)) for (const [t, key] of Object.entries(KEY))
     for (const r of await as(who, (q) => q(`select concat_ws(' ', ${key.map((k) => `(${k})::text`).join(", ")}) as x from iv.${t}`), on)) out.add(`${name} ${t} ${r.x}`);
@@ -71,7 +75,7 @@ describe("從頭走一次", () => {
     w.need();
     const f = await firm(w, 60), g = await firm(w, 5), notice = (await w.sys("select id from iv.notices where tenant_id = $1", [f.tenant]))[0]!.id as string;
     const p: Record<string, Person> = {};
-    for (const x of ["刪除", "結案", "到期", "後到期", "撤逐字稿", "撤留用", "新告知", "連結作廢", "移出面試官", "要求刪除", "要求更正", "撤了又同意", "不動"]) p[x] = await person(f, notice, `虛構${x}`);
+    for (const x of ["刪除", "結案", "到期", "後到期", "撤逐字稿", "撤留用", "新告知", "連結作廢", "移出面試官", "要求刪除", "要求更正", "撤了又同意", "只結束", "不動"]) p[x] = await person(f, notice, `虛構${x}`);
     const at = (x: string) => p[x]!.candidate, kit = fixtures(w.sys), second = await f.person({ is_admin: true }), hire = await f.person({ can_hire: true }), gone = await f.person();
     await w.sys("insert into iv.devices (tenant_id, account_id, token_hash) values ($1, $2, iv.hash('mac')), ($3, $4, iv.hash('mac2'))", [f.tenant, f.iv.me, g.tenant, g.iv.me]);
     await as(f.lead, (q) => q("insert into iv.job_members (tenant_id, job_id, account_id, lead) values ($1, $2, $3, true)", [f.tenant, f.job, hire.me]), w.app);
@@ -81,14 +85,18 @@ describe("從頭走一次", () => {
     // 備份之前就結案、快到期
     await withdraw(f, at("到期"), "keep"); await close("到期"); await back("到期", 40);
     await close("撤留用"); await back("撤留用", 40);
+    const job2 = randomUUID();
+    await as(hire, (q) => q("insert into iv.jobs (id, tenant_id, title, created_by) values ($1, $2, '虛構職缺二', $3)", [job2, f.tenant, hire.me]), w.app);
+    await as(hire, (q) => setStatus(q, job2, "open"), w.app);
     const done = await paid(w, f), doing = await paid(w, f), file = path("journal");
-    await journal(reader, file, true); // 平常就有在記
+    await journal(reader, file, "new"); // 平常就有在記
     const dir = path("copy");
     await backup(w.owner, dir);
 
     // ---- 備份之後 ----
     await close("刪除"); await as(f.lead, (q) => deleteCandidate(q, at("刪除"), p["刪除"]!.name), w.app);
     await close("結案"); await back("結案", 3);
+    await as(f.iv, (q) => endInterview(q, p["只結束"]!.interview), w.app); await as(hire, (q) => setStatus(q, job2, "closed"), w.app);
     await withdraw(f, at("後到期"), "keep"); await close("後到期"); await back("後到期", 45);
     await withdraw(f, at("撤逐字稿"), "transcript"); await withdraw(f, at("撤留用"), "keep"); await withdraw(f, at("撤了又同意"), "transcript");
     await kit.consent(f.tenant, at("撤了又同意"), notice, "transcript");
@@ -135,16 +143,16 @@ describe("從頭走一次", () => {
       const unlocked = async <R>(f2: () => Promise<R>) => { await usage(to, "grant"); try { return await f2(); } finally { await usage(to, "revoke"); } };
       const bad = await unlocked(async () => ({ sees: await sees(to.app, people, tokens), consented: await consented(sys) }));
       const extra = (now: Set<string>, then: Set<string>) => [...now].filter((x) => !then.has(x));
-      for (const x of ["刪除", "結案", "後到期", "撤留用"]) assert.ok(extra(bad.sees, was.sees).some((y) => y.includes(at(x))), `沒有測到：${x}`);
+      for (const [x, id] of [...["刪除", "結案", "後到期", "撤留用"].map((y) => [y, at(y)]), ["只結束", `interviews ${p["只結束"]!.interview}`], ["職缺結束", `jobs ${job2}`]]) assert.ok(extra(bad.sees, was.sees).some((y) => y.includes(id!)), `沒有測到：${x}`);
       for (const x of ["撤逐字稿 transcript", "撤留用 keep", "新告知 transcript", "刪除 transcript", "結案 ai_score"]) { const [a, item] = x.split(" "); assert.ok(extra(bad.consented, was.consented).includes(`${at(a!)} ${item}`), `沒有測到：${x}`); }
       for (const x of ["other ", "gone ", "gAdmin ", "onJob ", "連結 連結作廢"]) assert.ok(extra(bad.sees, was.sees).some((y) => y.startsWith(x)), `沒有測到：${x}`);
 
-      const r = await redo(to.owner, file, stopped());
+      const r = await redo(to.owner, file, all());
       assert.deepEqual(r.problems, []);
       await closedNow(f.lead, to.app); // 補做完還是關著，要有人開
       const state = async () => sys(`select (select json_agg(x order by x::text) from (select id, status from iv.candidates) x) as c, (select count(*)::int from iv.consents) as s, (select count(*)::int from iv.requests) as r, (select count(*)::int from iv.quota_ledger) as l,
         (select json_agg(x order by x::text) from (select account_id, active, is_admin, can_hire, ops_was_active, tenant_id from iv.memberships) x) as m, (select json_agg(x order by x::text) from (select trade_no, status from iv.pay_orders) x) as o`);
-      const once = await state(), again = await redo(to.owner, file, stopped());
+      const once = await state(), again = await redo(to.owner, file, all());
       assert.deepEqual([await state(), again.done, again.problems], [once, {}, []], "重複執行不能有影響");
       assert.equal((await sys("select count(*)::int as n from pg_trigger t join pg_class c on c.oid = tgrelid where c.relnamespace = 'iv'::regnamespace and tgenabled <> 'O'"))[0]!.n, 0, "有觸發器還關著");
       await open(to.owner, null);
@@ -163,6 +171,8 @@ describe("從頭走一次", () => {
       // 結案的時間照原本的，30 天不重算；到期的就是停用
       const when = async (q: Query) => q("select candidate_id, closed_at, disabled_at is not null as off, keep_at from iv.closings where candidate_id is not null order by 1");
       assert.deepEqual(await when(sys), await when(w.sys));
+      const ended = async (q: Query) => q("select ended_at from iv.interviews where id = $1", [p["只結束"]!.interview]);
+      assert.deepEqual(await ended(sys), await ended(w.sys), "結束的時間要照原本的");
       assert.deepEqual((await sys("select 1 from iv.interviews i join iv.candidates c on c.id = i.candidate_id where c.status <> 'active' and i.status <> 'ended'")), [], "結案的人還有進行中的面試");
       const asks = await sys("select candidate_id, kind, handled_by, body from iv.requests order by kind");
       assert.deepEqual(asks.map((x) => [x.candidate_id, x.kind, x.handled_by]), [[at("要求更正"), "correct", null], [at("要求刪除"), "delete", null]]);
@@ -194,7 +204,7 @@ describe("不知道的時候不能當成沒事", () => {
     const f = await firm(w, 5), a = await f.planned(), b = await f.planned(), file = path("journal"), dir = path("copy");
     await as(f.lead, (q) => closeCandidates(q, [a.candidate], []), w.app);
     await as(f.lead, (q) => deleteCandidate(q, a.candidate, "林測試"), w.app);
-    await journal(reader, file, true);
+    await journal(reader, file, "new");
     await backup(w.owner, dir);
     await withdraw(f, b.candidate, "transcript");
     await journal(reader, file);
@@ -205,7 +215,7 @@ describe("不知道的時候不能當成沒事", () => {
       await alien.owner.tx(install);
       await firm({ ...w, ...alien, sys: (sql, params) => alien.owner.tx((q) => q(sql, params)) } as World);
       await alien.owner.tx((q) => q("grant iv_journal to current_user with inherit false, set true"));
-      await journal(asJournal(alien.owner), other, true);
+      await journal(asJournal(alien.owner), other, "new");
     } finally { await alien.close(); }
     const cases: [string, string, Date, string[]][] = [
       ["沒有檔案", join(home, "nowhere"), stopped(), ["journal_missing"]],
@@ -219,7 +229,7 @@ describe("不知道的時候不能當成沒事", () => {
     await fresh(async (to) => {
       await restore(to.owner, dir, shut);
       for (const [what, at, when, want] of cases) {
-        const r = await redo(to.owner, at, when);
+        const r = await redo(to.owner, at, all(when));
         for (const c of want) assert.ok(codes(r).includes(c), `${what}：${codes(r)}`);
         await assert.rejects(open(to.owner, null), /has_problems/, what);
         await closedNow(f.lead, to.app);
@@ -231,7 +241,7 @@ describe("不知道的時候不能當成沒事", () => {
       assert.equal((await as(f.lead, (q) => q("select 1 from iv.candidates"), to.app)).length, 1);
       const [last] = await to.owner.tx((q) => q("select action, reason, detail from iv_restore.log order by id desc limit 1"));
       assert.deepEqual([last!.action, last!.reason, codes(last!.detail)], ["open", "已請各公司重新核對", ["journal_other"]], "誰在有問題時開放的，要查得到");
-      await assert.rejects(redo(to.owner, file, stopped()), /not_closed/, "開著的網站不能補做");
+      await assert.rejects(redo(to.owner, file, all()), /not_closed/, "開著的網站不能補做");
       // 再關一次，上一次的補做就不算數
       await to.owner.tx(shut);
       await assert.rejects(open(to.owner, "已確認"), /no_redo/);
@@ -243,8 +253,8 @@ describe("不知道的時候不能當成沒事", () => {
     const f = await firm(w), file = path("journal"), { candidate } = await f.planned();
     await assert.rejects(journal(reader, file), /journal_missing/, "路徑打錯不能默默開新的");
     assert.ok(!existsSync(file));
-    await journal(reader, file, true);
-    await assert.rejects(journal(reader, file, true), /journal_exists/);
+    await journal(reader, file, "new");
+    await assert.rejects(journal(reader, file, "new"), /journal_exists/);
     const before = readFileSync(file, "utf8"), first = readJournal(file)!;
     // 還沒提交的看不到，但下一次一定補上：時間比「記到的時間」早也一樣
     let go!: () => void, ready!: () => void;
@@ -260,7 +270,7 @@ describe("不知道的時候不能當成沒事", () => {
     writeFileSync(file, before);
     assert.equal(readJournal(file)!.covered, first.covered, "後面少掉的，記到的時間要跟著變早");
     writeFileSync(file, before.slice(0, -5));
-    await assert.rejects(journal(reader, file), /journal_damaged/);
+    await assert.rejects(journal(reader, file), /journal_torn/);
     assert.equal(readFileSync(file, "utf8"), before.slice(0, -5), "壞掉的檔案不能再往下寫");
   });
 
@@ -273,14 +283,20 @@ describe("不知道的時候不能當成沒事", () => {
     await w.sys("select iv.pay_refunded($1, now())", [late.id]);
     await as(f.admin, (q) => q("update iv.memberships set is_admin = true where account_id = $1", [me]), w.app);
     await as({ me, tenant: f.tenant }, (q) => q("update iv.memberships set active = false where account_id = $1", [f.admin.me]), w.app);
-    await journal(reader, file, true);
+    await journal(reader, file, "new");
     await fresh(async (to) => {
       await restore(to.owner, dir, shut);
-      const r = await redo(to.owner, file, stopped());
+      const r = await redo(to.owner, file, all());
       // 紀錄檔是備份之後才開始的，對不出是不是同一個網站，所以也要人確認
-      assert.deepEqual(r.problems, [{ code: "journal_other" }, { code: "refund_by_hand", id: late.no }, { code: "no_admin", id: f.tenant }]);
+      assert.deepEqual(r.problems, [{ code: "journal_other" }, { code: "refund_gone", id: late.no }, { code: "no_admin", id: f.tenant }]);
       assert.equal((await to.owner.tx((q) => q("select active from iv.memberships where account_id = $1", [f.admin.me])))[0]!.active, false, "停用的人不能因為沒有別的管理員就留著");
       await assert.rejects(open(to.owner, null), /has_problems/);
+      // 確認過、開放之後，這個檔接不上：不會默默接，換新檔就能繼續
+      await open(to.owner, "已核對");
+      await to.owner.tx((q) => q("grant iv_journal to current_user with inherit false, set true"));
+      await assert.rejects(journal(asJournal(to.owner), file), /journal_apart/);
+      assert.ok((await journal(asJournal(to.owner), file, "restart")).archived);
+      assert.equal((await journal(asJournal(to.owner), file)).added, 0);
     });
   });
 });
@@ -289,14 +305,14 @@ describe("指令與權限", () => {
   test("出事時先停掉舊的：網站馬上寫不進去，還能記最後一次；沒有還原就直接恢復。還原出來、還沒補做的不能記", T, async () => {
     w.need();
     const f = await firm(w), file = path("journal"), dir = path("copy"), { candidate } = await f.planned();
-    await journal(reader, file, true);
+    await journal(reader, file, "new");
     await backup(w.owner, dir);
     await withdraw(f, candidate, "transcript");
     const at = await w.owner.tx(halt);
     try {
       await closedNow(f.lead, w.app);
       await assert.rejects(withdraw(f, candidate, "keep"), /permission denied/);
-      await assert.rejects(redo(w.owner, file, stopped()), /not_closed/, "沒有還原的資料庫不能補做");
+      await assert.rejects(redo(w.owner, file, all()), /not_closed/, "沒有還原的資料庫不能補做");
       await journal(reader, file);
       assert.ok(readJournal(file)!.facts.some((x) => x.id === `${candidate}:transcript`));
       await fresh(async (to) => {
@@ -304,7 +320,7 @@ describe("指令與權限", () => {
         await to.owner.tx((q) => q("grant iv_journal to current_user with inherit false, set true"));
         await assert.rejects(journal(asJournal(to.owner), file), /site_closed/, "還原後先記一次，會把中間那一段蓋掉");
         await assert.rejects(to.owner.tx(halt), /site_closed/, "也不能用 stop 繞過");
-        assert.deepEqual(codes(await redo(to.owner, file, new Date(at))), ["journal_gap"], "停止後不到一分鐘記的，還在做的那幾筆可能沒有記到");
+        assert.deepEqual(codes(await redo(to.owner, file, all(new Date(at)))), ["journal_gap"], "停止後不到一分鐘記的，還在做的那幾筆可能沒有記到");
       });
     } finally { await open(w.owner, null); }
     assert.equal((await as(f.lead, (q) => q("select 1 from iv.candidates"), w.app)).length, 1);

@@ -29,7 +29,7 @@ describe("誰進得去", () => {
   check("營運身分只有這些函式、沒有資料表；網站與收款身分一個都不能執行，也切不過去", async () => {
     const f = await firm(w), [r] = await w.sys(`select array(select p.proname::text from pg_proc p where p.pronamespace = 'iv'::regnamespace and has_function_privilege('iv_ops', p.oid, 'execute') order by 1) as functions,
       array(select c.relname::text from pg_class c where c.relnamespace = 'iv'::regnamespace and c.relkind = 'r' and (has_any_column_privilege('iv_ops', c.oid, 'select, insert, update') or has_table_privilege('iv_ops', c.oid, 'delete, truncate, trigger'))) as tables`);
-    const mine = ["ops_ai_cost", "ops_begin", "ops_company", "ops_end", "ops_history", "ops_orders", "ops_people", "ops_refund", "ops_set_company", "ops_set_member", "ops_status", "ops_switch"];
+    const mine = ["ops_ai_cost", "ops_begin", "ops_company", "ops_end", "ops_history", "ops_orders", "ops_people", "ops_refund", "ops_settle_refund", "ops_set_company", "ops_set_member", "ops_status", "ops_switch"];
     assert.deepEqual(r!.functions, [...mine, "pay_close_refund", "pay_invoice_by_hand", "pay_invoice_ecpay", "pay_set_auth", "pay_stuck"].sort());
     assert.deepEqual(r!.tables, []);
     const theirs = await w.sys("select p.proname from pg_proc p where p.pronamespace = 'iv'::regnamespace and (p.proname like 'ops\\_%' or p.proname in ('pay_refund_go', 'pay_refund_why')) and (has_function_privilege('iv_app', p.oid, 'execute') or has_function_privilege('iv_pay', p.oid, 'execute'))");
@@ -99,7 +99,7 @@ describe("操作紀錄", () => {
       ...["0912-34-5678", "0912/345/678", "0912–345–678", "0912_345_678", "0912—345—678", "0912·345·678", "0912,345,678", "0912、345、678", "0912 - 345 - 678", "09 12 34 56 78", "0912\u200b345\u200b678", "0912\n345\n678", "+886 912 345 678", "0912x345x678", "(04)2345#6789",
         "1234.5675", "1234/56/75", "12,345,675", "2027-03-03-345678", "2027-13-45 678", "IV000000000912345678"].map((x): [string, string] => [`請回電 ${x} 謝謝`, "reason_private"])
     ];
-    for (const action of ["refund", "orders.reveal", "company.stop", "company.start", "company.reveal", "member.stop", "member.start", "ai.stop", "ai.start", "signup.stop", "signup.start", "close-refund", "set-auth", "invoice-ecpay", "invoice-hand"])
+    for (const action of ["refund", "orders.reveal", "company.stop", "company.start", "company.reveal", "member.stop", "member.start", "ai.stop", "ai.start", "signup.stop", "signup.start", "close-refund", "set-auth", "invoice-ecpay", "invoice-hand", "settle-refund"])
       assert.equal((await begin(w.sean, action, a.no, null)).code, "bad_reason", `${action} 一定要理由`);
     for (const [reason, code] of bad) {
       const r = await begin(w.sean, "refund", a.no, reason);
@@ -198,7 +198,7 @@ describe("查訂單與公司", () => {
     await w.sys("update iv.tenants set tax_id = null where id = $1", [f.tenant]);
     assert.deepEqual(await act(w.sean, "orders", f.tax, "ops_orders($1, $2)", [f.tax], null), []);
     await w.sys("update iv.tenants set tax_id = $2 where id = $1", [f.tenant, f.tax]);
-    for (const action of ["refund", "close-refund", "set-auth", "invoice-ecpay", "invoice-hand"])
+    for (const action of ["refund", "close-refund", "set-auth", "invoice-ecpay", "invoice-hand", "settle-refund"])
       assert.deepEqual(await act(w.sean, action, f.tax, "ops_orders($1, $2)", [f.tax]), [], action);
   });
   check("用訂單編號或統編查得到；預設遮住個資，手機條碼永遠不給", async () => {

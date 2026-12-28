@@ -2,10 +2,19 @@
 // 真的 Postgres；營運人員用自己的登入帳號（ops_sean、ops_amy），只屬於 iv_ops，和正式環境一樣。
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import type { Db, Query, Row } from "../core/db.ts";
-import { company, openPostgres, type Company } from "./quota-kit.ts";
+import { company, openPostgres as openPlain, type Company } from "./quota-kit.ts";
 import { taxId } from "./signup-kit.ts";
 
+/** 還沒併進 db/0011_ops.sql 的提案。併了之後函式已經在，就不再套用。 */
+export async function openPostgres() {
+  const pg = await openPlain(), plan = new URL("./ops/restore-proposal.sql", import.meta.url);
+  try {
+    if (existsSync(plan)) await pg.owner.tx(async (q) => { if (!(await q("select to_regprocedure('iv.ops_settle_refund(uuid, text, text, text, timestamptz)') is not null as ok"))[0]!.ok) await q(readFileSync(plan, "utf8")); });
+    return pg;
+  } catch (e) { await pg.close(); throw e; }
+}
 export type Pg = Awaited<ReturnType<typeof openPostgres>>;
 /** 每個交易先切成 iv_ops，和 core/db.ts 的 opsDb() 一樣。 */
 export const asOps = (on: Db): Db => ({ end: async () => {}, tx: (run) => on.tx(async (q) => { await q("set local role iv_ops"); return run(q); }) });

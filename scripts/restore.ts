@@ -4,34 +4,46 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { remote, type Db, type Query } from "../core/db.ts";
 import { backup, restore } from "./restore-copy.ts";
-import { appendRestored, journal, readJournal, type Fact, type Journal, type Mark } from "./restore-journal.ts";
+import { appendRestored, journal, keyOf, readJournal, split, type Fact, type How, type Mark } from "./restore-journal.ts";
 
 const HELP = `用法：node scripts/restore.ts <指令>
 平常
   install　　　　　　　裝上紀錄要用的東西（每個資料庫一次）
   journal [--new]　　　把新的決定補進紀錄檔；--new 只在第一次用
+  journal --resume　　 最後一行沒寫完：封存舊檔後接著記
+  journal --restart　　中間壞了或接不上：封存舊檔、開新檔，加 --yes 才做
   backup <新資料夾>　　另存一份邏輯備份
 出事時，照順序
   stop　　　　　　　　 停掉還連得上的舊資料庫，一分鐘後再 journal 一次
   load <備份資料夾>　　還原到空的資料庫，完成後是關著的
-  close　　　　　　　　Neon 還原出來的分支，先關起來
-  redo --stopped <網站停止寫入的時間，例如 2027-03-03T14:05+08:00>
+  close --yes <資料庫名>　　Neon 還原出來的分支，先關起來；只打 close 會說要關的是哪一個
+  redo --stopped <網站停止寫入的時間> --damaged <開始壞的時間｜none>　　列出會補做什麼；加 --yes 才做
+  decide yes｜no <項目>… --reason "…"　　redo 列出要決定的，做或不做
   status
   open --yes　　　　　 沒有問題才開得了（stop 之後沒有還原，也用這個恢復）；有問題的要加 --confirm --reason "…"
 JOURNAL_FILE 是紀錄檔；journal 用 JOURNAL_DATABASE_URL，其他用 RESTORE_DATABASE_URL（資料庫擁有者）。
+時間要含日期與時區，例如 2027-03-03T14:05+08:00。none 是資料庫毀損、沒有任何誤操作。
 理由會留在紀錄：不要寫人名、電話、Email 或統編。`;
 
 export const SAY: Record<string, string> = {
   journal_missing: "找不到紀錄檔：不知道備份之後誰刪過資料、撤回過同意",
-  journal_damaged: "紀錄檔壞了：只補做壞掉以前的，後面的不知道",
+  journal_damaged: "紀錄檔壞了：只認得壞掉以前的，後面的不知道。要換新檔用 journal --restart", journal_torn: "紀錄檔最後一行沒寫完，前面的都還對。用 journal --resume 封存舊檔後接著記",
+  journal_apart: "資料庫補做並開放過，但這個紀錄檔接不上。用 journal --restart 封存舊檔、開新檔", journal_fine: "紀錄檔不需要這樣修",
   journal_gap: "紀錄檔沒有記到網站停止的時候：中間那一段不知道",
   journal_other: "紀錄檔和這個資料庫對不起來，可能是別的網站的",
+  refund_gone: "這張訂單退過款，但資料庫裡沒有這張：到綠界確認錢退了就不用處理",
   no_admin: "這家公司補做後沒有管理員",
-  refund_by_hand: "這張訂單退過款，但資料庫裡不是已付款，或場次不夠收回：要到綠界核對",
+  refund_by_hand: "這張訂單退過款，但資料庫裡不是已付款，或場次不夠收回：到綠界核對後用 scripts/ops.ts settle-refund",
   journal_exists: "紀錄檔已經在了，不能加 --new", journal_busy: "另一個 journal 正在執行",
   site_closed: "這個資料庫正在還原、還沒開放，不能記", database_went_back: "資料庫比紀錄檔舊，可能還原過卻沒有補做。先不要記，也不要換新檔",
   journal_refused: "資料庫給的內容不像編號，不寫進紀錄檔", not_closed: "這個資料庫沒有關著，不能補做；先 close",
-  no_redo: "還沒有補做，不能開放", has_problems: "還有問題沒有確認，不能開放。確認過才加 --confirm --reason",
+  undecided: "還有沒決定的，什麼都沒做。每一項用 decide yes 或 decide no 決定，再執行一次",
+  bad_item: "項目要照 redo 列出來的寫，而且紀錄檔裡要有；退款不能選", separate_reason: "撤回同意與應徵者的要求要另外寫理由，不能和其他項目一起",
+  already_redone: "已經補做了，不能改成不做。要從還原那一步重新來", damaged_changed: "和上一次補做的 --damaged 不一樣，要從還原那一步重新來",
+  bad_damaged: "開始壞的時間不能晚於網站停止的時間", restored_late: "還原到的時間晚於開始壞的時間，壞掉的也一起還原了。要還原到更早",
+  stopped_far: "最後一次紀錄和 --stopped 差超過一次補記的間隔，先核對時間有沒有打錯。真的是這樣才加 --stopped-ok",
+  wrong_database: "資料庫名和連到的不一樣，沒有關",
+  no_redo: "還沒有補做，或決定之後還沒有再補做，不能開放", has_problems: "還有問題沒有確認，不能開放。確認過才加 --confirm --reason",
   bad_reason: "理由要 1 到 300 個字，不能有 Email 或 8 碼以上的號碼", bad_time: "時間要含日期、時間與時區，而且不能是未來",
   not_installed: "還沒有 install", wrong_login: "連線帳號的權限不對"
 };
@@ -62,80 +74,160 @@ async function lock(q: Query, action: "stop" | "close"): Promise<void> {
   await note(q, action);
 }
 
-export type Redone = { problems: { code: string; id?: string }[]; done: Record<string, number>; covered: string | null };
+/** 平常多久記一次。改了要一起改 RESTORE.md。 */
+const EVERY = 5 * 60_000;
 /** 網站停止後要再等這麼久才記，正在做的那幾筆才都提交了。 */
 const SETTLE = 60_000;
+/** 上一次開放之後的才算這一次的。 */
+const THIS = "id > (select coalesce(max(id), 0) from iv_restore.log where action = 'open')";
+/** 應徵者自己的意思：預設照做。退款是錢已經動了，不能選。 */
+const AUTO = ["withdrawn", "request"], MONEY = ["refunded", "refunding"];
+const fine = (reason: string) => { if (!reason.trim() || reason.length > 300 || /[@＠]|(\p{Nd}[^\p{Nd}\p{Script=Han}]*){8}/u.test(reason)) fail("bad_reason"); };
 
-/** 補做。只會收緊，不會放寬；重複執行沒有影響。紀錄缺了一段時，能做的照做，並把所有應徵者連結作廢。 */
-export async function redo(on: Db, file: string, stopped: Date): Promise<Redone> {
-  const j = readJournal(file), problems: Redone["problems"] = [];
-  const out = await on.tx(async (q) => {
-    if (!(await q("select to_regclass('iv_restore.log') is not null as ok"))[0]!.ok) fail("not_installed");
-    const { now } = (await q("select now()"))[0]!;
-    if (Number.isNaN(stopped.getTime()) || stopped > now) fail("bad_time");
-    await q("select pg_advisory_xact_lock(hashtext('iv_restore.redo'))");
-    if (!(await q(CLOSED))[0]!.yes || (await latest(q)) === "stop") fail("not_closed");
-    if (!j) problems.push({ code: "journal_missing" });
-    else {
-      if (j.damaged) problems.push({ code: "journal_damaged" });
-      if (!j.covered || Date.parse(j.covered) < stopped.getTime() + SETTLE) problems.push({ code: "journal_gap" });
-      if (!(await q("select iv_restore.known($1::jsonb) as ok", [JSON.stringify([...new Map(j.marks.map((x) => [x.audit + x.audit_at, x])).values()])]))[0]!.ok) problems.push({ code: "journal_other" });
-    }
-    const done = await apply(q, j?.facts ?? [], problems, problems.length > 0);
-    const r: Redone = { problems, done, covered: j?.covered ?? null };
-    await note(q, "redo", { ...r, stopped: stopped.toISOString() });
-    return { r, mark: (await q("select audit, audit_at, now from iv_restore.mark()"))[0] as Mark & { now: string } };
+type Item = Fact & { undone?: boolean };
+export type Redone = {
+  problems: { code: string; id?: string }[]; done: Record<string, number>; covered: string | null;
+  /** 還要有人決定的。early：開始壞之前就決定的，不能選不做 */
+  todo: (Item & { early?: boolean })[];
+  /** 開始壞之後的：沒有人說不做，所以會照做的；決定不做的；放寬不採信的 */
+  auto: Item[]; off: Item[]; ignored: Item[];
+  /** 最後一次紀錄比 stopped 晚幾毫秒 */
+  apart: number | null; gaps: { at: string; from: string | null; why: string }[]; applied: boolean;
+};
+export type Asked = { stopped: Date; damaged: Date | null; yes?: boolean; far?: boolean };
+
+/** 要做或不做，寫進紀錄。只收紀錄檔裡真的有的項目：打錯的話，那一項會被當成沒有決定。 */
+export async function decide(on: Db, file: string, how: "yes" | "no", items: string[], reason: string): Promise<void> {
+  fine(reason);
+  const j = readJournal(file) ?? fail("journal_missing"), has = new Set(j.changes.filter((x) => x.on).map(keyOf)), kind = (x: string) => x.slice(0, x.indexOf(":"));
+  if (!items.length || items.some((x) => !has.has(x) || MONEY.includes(kind(x)))) fail("bad_item");
+  if (how === "no" && new Set(items.map((x) => AUTO.includes(kind(x)))).size > 1) fail("separate_reason");
+  await on.tx(async (q) => {
+    await ready(q);
+    if (how === "no" && (await q(`select 1 from iv_restore.log where action = 'redo' and ${THIS} limit 1`)).length) fail("already_redone");
+    await note(q, "decide", { how, items }, reason);
   });
-  // 之後的紀錄從還原好的資料庫接著記。這一步沒成功就再執行一次 redo；沒做的話 journal 會拒絕，不會默默記錯
-  if (j && !j.damaged && !out.r.problems.some((x) => x.code === "journal_other")) appendRestored(file, j, out.mark);
-  return out.r;
+}
+/** 和別的補做排隊，而且要是關著的。 */
+async function ready(q: Query) {
+  if (!(await q("select to_regclass('iv_restore.log') is not null as ok"))[0]!.ok) fail("not_installed");
+  await q("select pg_advisory_xact_lock(hashtext('iv_restore.redo'))");
+  if (!(await q(CLOSED))[0]!.yes || (await latest(q)) === "stop") fail("not_closed");
 }
 
-async function apply(q: Query, facts: Fact[], problems: Redone["problems"], unsure: boolean): Promise<Record<string, number>> {
-  const done: Record<string, number> = {};
-  const of = (kind: string) => JSON.stringify(facts.filter((x) => x.kind === kind).map((x) => { const [a, b, c] = x.id.split(":"); return { a, b, c, at: x.at }; }));
-  const run = async (kind: string, sql: string) => { const n = (await q(sql, [of(kind)])).length; if (n) done[kind] = n; };
-  const W = "jsonb_to_recordset($1::jsonb) w (a text, b text, c text, at timestamptz)";
-  // 這三個觸發器擋的是「最後一位管理員／負責人」與「不是自己公司」；已經做過的決定一定要補上，缺了人再列出來。做完馬上打開
-  const guards = [["memberships", "keep_admin"], ["job_members", "keep_lead"], ["job_members", "check_job_member"]];
-  for (const [t, g] of guards) await q(`alter table iv.${t} disable trigger ${g}`);
+/**
+ * 補做。只會收緊，不會放寬；重複執行沒有影響。紀錄缺了一段時，能做的照做，並把所有應徵者連結作廢。
+ * 沒有 yes、或還有沒決定的：在交易裡真的做一次，再全部取消，只回傳會怎樣。
+ */
+export async function redo(on: Db, file: string, { stopped, damaged, yes = false, far = false }: Asked): Promise<Redone> {
+  if ([stopped, damaged].some((x) => x && Number.isNaN(x.getTime()))) fail("bad_time");
+  if (damaged && damaged > stopped) fail("bad_damaged");
+  const j = readJournal(file), problems: Redone["problems"] = [], { sure, ask, ignored } = j ? split(j, damaged) : { sure: [], ask: [], ignored: [] };
+  const UNDO = new Error("undo"), since = damaged?.toISOString() ?? null;
+  let r!: Redone, kept: Fact[] = [], mark!: Mark & { now: string };
+  try {
+    await on.tx(async (q) => {
+      await ready(q);
+      if (stopped > (await q("select now()"))[0]!.now) fail("bad_time");
+      const [was] = await q(`select detail from iv_restore.log where action = 'redo' and ${THIS} order by id desc limit 1`);
+      if (was && was.detail.damaged !== since) fail("damaged_changed");
+      // 關起來之前的稽核都是跟著還原回來的：有晚於開始壞的，就是還原得太晚
+      if (damaged && (await q(`select 1 from iv.audit where at > $1::timestamptz and at < (select min(at) from iv_restore.log where action = 'close' and ${THIS}) limit 1`, [since])).length) fail("restored_late");
+      const apart = j?.covered ? Date.parse(j.covered) - stopped.getTime() : null;
+      if (yes && !far && apart !== null && Math.abs(apart) > EVERY) fail("stopped_far");
+      if (!j) problems.push({ code: "journal_missing" });
+      else {
+        if (j.damaged) problems.push({ code: "journal_damaged" });
+        if (apart === null || apart < SETTLE) problems.push({ code: "journal_gap" });
+        if (!(await q("select iv_restore.known($1::jsonb) as ok", [JSON.stringify([...new Map(j.marks.map((x) => [x.audit + x.audit_at, x])).values()])]))[0]!.ok) problems.push({ code: "journal_other" });
+      }
+      const said = new Map<string, "yes" | "no">();
+      for (const d of await q(`select detail from iv_restore.log where action = 'decide' and ${THIS} order by id`)) for (const x of d.detail.items as string[]) said.set(x, d.detail.how);
+      // 決定不結案的，到期停用也跟著不做
+      const no = (x: Fact) => said.get(keyOf(x)) === "no" || (x.kind === "disabled" && said.get(`closed:${x.id}`) === "no");
+      const mine = ask.filter((x) => !MONEY.includes(x.kind)), off = mine.filter(no), chosen = mine.filter((x) => !no(x) && said.get(keyOf(x)) === "yes");
+      // 這三個觸發器擋的是「最後一位管理員／負責人」與「不是自己公司」；已經做過的決定一定要補上，缺了人再列出來。做完馬上打開
+      const guards = [["memberships", "keep_admin"], ["job_members", "keep_lead"], ["job_members", "check_job_member"]];
+      for (const [t, g] of guards) await q(`alter table iv.${t} disable trigger ${g}`);
+      const early = (await would(q, sure.filter(no))).map((x) => ({ ...x, early: true })), done = await apply(q, [...sure, ...chosen]);
+      const left = await would(q, mine.filter((x) => !no(x) && !said.has(keyOf(x)))), auto = left.filter((x) => AUTO.includes(x.kind)), todo = [...early, ...left.filter((x) => !AUTO.includes(x.kind))];
+      kept = [...sure, ...chosen, ...auto];
+      for (const [k, n] of Object.entries(await apply(q, auto))) done[k] = (done[k] ?? 0) + n;
+      for (const [t, g] of guards) await q(`alter table iv.${t} enable trigger ${g}`);
 
-  await run("deleted", `delete from iv.candidates c using ${W} where c.id::text = w.a returning 1`);
+      // 登入的電腦一律登出，不看紀錄：重新登入一次就好，不必賭有沒有漏
+      const devices = await q("update iv.devices set revoked_at = now() where revoked_at is null returning 1");
+      if (devices.length) done.device = devices.length;
+      if (problems.length) { const links = await q("update iv.invites set revoked_at = now() where revoked_at is null returning 1"); if (links.length) done.invite = (done.invite ?? 0) + links.length; }
+      const all = [...sure, ...ask];
+      await refunds(q, all, problems, done);
+      const touched = JSON.stringify(all.filter((x) => ["member", "member_ops", "not_admin"].includes(x.kind)).map((x) => x.id.split(":")[0]));
+      for (const t of await q("select t.id::text as id from iv.tenants t where t.status = 'active' and t.id::text in (select jsonb_array_elements_text($1::jsonb)) and not exists (select 1 from iv.memberships m where m.tenant_id = t.id and m.is_admin and m.active) order by 1", [touched])) problems.push({ code: "no_admin", id: t.id });
+
+      r = { problems, done, covered: j?.covered ?? null, todo, auto, off, ignored, apart, gaps: j?.gaps ?? [], applied: yes && !todo.length };
+      if (!r.applied) throw UNDO;
+      await note(q, "redo", { problems, done, covered: r.covered, off: off.map(keyOf), stopped: stopped.toISOString(), damaged: since });
+      mark = (await q("select audit, audit_at, now from iv_restore.mark()"))[0] as Mark & { now: string };
+    });
+  } catch (e) { if (e === UNDO) return r; throw e; }
+  // 之後的紀錄從還原好的資料庫接著記。這一步沒成功就再執行一次 redo；沒做的話 journal 會拒絕，不會默默記錯
+  if (j && !j.damaged && !problems.some((x) => x.code === "journal_other")) appendRestored(file, j, mark, kept, r.off);
+  return r;
+}
+
+const W = "jsonb_to_recordset($1::jsonb) w (id text, a text, b text, c text, at timestamptz)", member = "m.tenant_id::text = w.a and m.account_id::text = w.b";
+/** 每一種怎麼補，照順序。最後一句回傳真的改到的編號。 */
+const STEPS: [kind: string, ...sql: string[]][] = [
+  ["deleted", `delete from iv.candidates c using ${W} where c.id::text = w.a returning w.id`],
+  ["ended", `update iv.interviews i set status = 'ended', ended_at = greatest(w.at, i.started_at) from ${W} where i.id::text = w.a and i.status <> 'ended' returning w.id`],
   // 結案：用原本的時間，30 天不會重新算。先寫結案紀錄，下面撤回留用時才更新得到
-  await q(`update iv.interviews i set status = 'ended', ended_at = coalesce(i.ended_at, greatest(w.at, i.started_at)) from ${W}, iv.candidates c where c.id::text = w.a and c.status = 'active' and i.candidate_id = c.id and i.status <> 'ended'`, [of("closed")]);
-  await q(`insert into iv.closings (tenant_id, job_id, candidate_id, closed_at, keep_at, exported_at) select c.tenant_id, c.job_id, c.id, w.at, iv.keep_time(c.id), iv.last_export(c.id) from ${W} join iv.candidates c on c.id::text = w.a where c.status = 'active'
-    on conflict (candidate_id) do update set closed_at = excluded.closed_at, keep_at = excluded.keep_at, reminded_at = null, disabled_at = null`, [of("closed")]);
-  await run("closed", `update iv.candidates c set status = 'closed' from ${W} where c.id::text = w.a and c.status = 'active' returning 1`);
-  await q(`update iv.closings k set disabled_at = coalesce(k.disabled_at, w.at), reminded_at = coalesce(k.reminded_at, w.at) from ${W} where k.candidate_id::text = w.a`, [of("disabled")]);
-  await run("disabled", `update iv.candidates c set status = 'disabled' from ${W} where c.id::text = w.a and c.status <> 'disabled' returning 1`);
+  ["closed", `update iv.interviews i set status = 'ended', ended_at = coalesce(i.ended_at, greatest(w.at, i.started_at)) from ${W}, iv.candidates c where c.id::text = w.a and c.status = 'active' and i.candidate_id = c.id and i.status <> 'ended'`,
+    `insert into iv.closings (tenant_id, job_id, candidate_id, closed_at, keep_at, exported_at) select c.tenant_id, c.job_id, c.id, w.at, iv.keep_time(c.id), iv.last_export(c.id) from ${W} join iv.candidates c on c.id::text = w.a where c.status = 'active'
+      on conflict (candidate_id) do update set closed_at = excluded.closed_at, keep_at = excluded.keep_at, reminded_at = null, disabled_at = null`,
+    `update iv.candidates c set status = 'closed' from ${W} where c.id::text = w.a and c.status = 'active' returning w.id`],
+  ["disabled", `update iv.closings k set disabled_at = coalesce(k.disabled_at, w.at), reminded_at = coalesce(k.reminded_at, w.at) from ${W} where k.candidate_id::text = w.a`,
+    `update iv.candidates c set status = 'disabled' from ${W} where c.id::text = w.a and c.status <> 'disabled' returning w.id`],
   // 照上一次同意時看到的告知記；這個資料庫裡本來就不算數的不用再記
-  await run("withdrawn", `insert into iv.consents (tenant_id, candidate_id, item, granted, notice_id)
+  ["withdrawn", `insert into iv.consents (tenant_id, candidate_id, item, granted, notice_id)
     select c.tenant_id, c.candidate_id, c.item, false, c.notice_id from (select distinct on (candidate_id, item) * from iv.consents order by candidate_id, item, seq desc) c
-      join ${W} on w.a = c.candidate_id::text and w.b = c.item where c.granted returning 1`);
-  await run("invite", `update iv.invites i set revoked_at = w.at from ${W} where i.id::text = w.a and i.revoked_at is null returning 1`);
+      join ${W} on w.a = c.candidate_id::text and w.b = c.item where c.granted returning candidate_id || ':' || item as id`],
+  ["invite", `update iv.invites i set revoked_at = w.at from ${W} where i.id::text = w.a and i.revoked_at is null returning w.id`],
   // 備份之後才提出的要求，內容沒有了：補一筆還沒處理的，讓公司去問本人。已經處理過的也補，因為處理的結果一起倒退了
-  await run("request", `insert into iv.requests (id, tenant_id, candidate_id, kind, body) select w.a::uuid, c.tenant_id, c.id, w.c, '資料庫還原過，這項要求原本的內容沒有留下，請向本人確認。' from ${W} join iv.candidates c on c.id::text = w.b
-    where not exists (select 1 from iv.requests r where r.id::text = w.a) on conflict do nothing returning 1`);
-  await run("company", `update iv.tenants t set status = 'suspended' from ${W} where t.id::text = w.a and t.status <> 'suspended' returning 1`);
-  const member = "m.tenant_id::text = w.a and m.account_id::text = w.b";
-  await run("member_ops", `update iv.memberships m set ops_was_active = m.active, active = false from ${W} where ${member} and m.ops_was_active is null returning 1`);
-  await run("member", `update iv.memberships m set active = false, ops_was_active = case when m.ops_was_active is not null then false end from ${W} where ${member} and (m.active or m.ops_was_active) returning 1`);
-  await run("not_admin", `update iv.memberships m set is_admin = false from ${W} where ${member} and m.is_admin returning 1`);
-  await run("not_hire", `update iv.memberships m set can_hire = false from ${W} where ${member} and m.can_hire returning 1`);
-  await run("job", `delete from iv.job_members m using ${W} where m.job_id::text = w.a and m.account_id::text = w.b returning 1`);
-  await run("not_lead", `update iv.job_members m set lead = false from ${W} where m.job_id::text = w.a and m.account_id::text = w.b and m.lead returning 1`);
-  await run("assignment", `delete from iv.assignments m using ${W} where m.candidate_id::text = w.a and m.account_id::text = w.b returning 1`);
-  for (const [t, g] of guards) await q(`alter table iv.${t} enable trigger ${g}`);
-
-  // 登入的電腦一律登出，不看紀錄：重新登入一次就好，不必賭有沒有漏
-  const devices = await q("update iv.devices set revoked_at = now() where revoked_at is null returning 1");
-  if (devices.length) done.device = devices.length;
-  if (unsure) { const links = await q("update iv.invites set revoked_at = now() where revoked_at is null returning 1"); if (links.length) done.invite = (done.invite ?? 0) + links.length; }
-
-  await refunds(q, facts, problems, done);
-  const touched = JSON.stringify(facts.filter((x) => ["member", "member_ops", "not_admin"].includes(x.kind)).map((x) => x.id.split(":")[0]));
-  for (const t of await q("select t.id::text as id from iv.tenants t where t.status = 'active' and t.id::text in (select jsonb_array_elements_text($1::jsonb)) and not exists (select 1 from iv.memberships m where m.tenant_id = t.id and m.is_admin and m.active) order by 1", [touched])) problems.push({ code: "no_admin", id: t.id });
+  ["request", `insert into iv.requests (id, tenant_id, candidate_id, kind, body) select w.a::uuid, c.tenant_id, c.id, w.c, '資料庫還原過，這項要求原本的內容沒有留下，請向本人確認。' from ${W} join iv.candidates c on c.id::text = w.b
+    where not exists (select 1 from iv.requests r where r.id::text = w.a) on conflict do nothing returning id || ':' || candidate_id || ':' || kind as id`],
+  ["job_closed", `update iv.jobs j set status = 'closed' from ${W} where j.id::text = w.a and j.status <> 'closed' returning w.id`],
+  ["company", `update iv.tenants t set status = 'suspended' from ${W} where t.id::text = w.a and t.status <> 'suspended' returning w.id`],
+  ["member_ops", `update iv.memberships m set ops_was_active = m.active, active = false from ${W} where ${member} and m.ops_was_active is null returning w.id`],
+  ["member", `update iv.memberships m set active = false, ops_was_active = case when m.ops_was_active is not null then false end from ${W} where ${member} and (m.active or m.ops_was_active) returning w.id`],
+  ["not_admin", `update iv.memberships m set is_admin = false from ${W} where ${member} and m.is_admin returning w.id`],
+  ["not_hire", `update iv.memberships m set can_hire = false from ${W} where ${member} and m.can_hire returning w.id`],
+  ["job", `delete from iv.job_members m using ${W} where m.job_id::text = w.a and m.account_id::text = w.b returning w.id`],
+  ["not_lead", `update iv.job_members m set lead = false from ${W} where m.job_id::text = w.a and m.account_id::text = w.b and m.lead returning w.id`],
+  ["assignment", `delete from iv.assignments m using ${W} where m.candidate_id::text = w.a and m.account_id::text = w.b returning w.id`]
+];
+async function step(q: Query, [kind, ...sql]: (typeof STEPS)[number], facts: Fact[]): Promise<string[]> {
+  const mine = facts.filter((x) => x.kind === kind);
+  if (!mine.length) return [];
+  const rows = JSON.stringify(mine.map((x) => { const [a, b, c] = x.id.split(":"); return { id: x.id, a, b, c, at: x.at }; }));
+  let ids: string[] = [];
+  for (const x of sql) ids = (await q(x, [rows])).map((y) => y.id as string);
+  return ids;
+}
+async function apply(q: Query, facts: Fact[]): Promise<Record<string, number>> {
+  const done: Record<string, number> = {};
+  for (const x of STEPS) { const n = (await step(q, x, facts)).length; if (n) done[x[0]] = n; }
   return done;
+}
+/** 這些裡面，做了真的會改到東西的。每一種各自試一次再取消，規則就不會有第二份。 */
+async function would<T extends Fact>(q: Query, facts: T[]): Promise<T[]> {
+  const hit = new Set<string>();
+  for (const x of STEPS) {
+    if (!facts.some((y) => y.kind === x[0])) continue;
+    await q("savepoint would");
+    for (const id of await step(q, x, facts)) hit.add(`${x[0]}:${id}`);
+    await q("rollback to savepoint would");
+  }
+  return facts.filter((x) => hit.has(keyOf(x)));
 }
 
 /** 這裡不碰綠界。退完的直接記成退完；還在退的排回佇列，排程會先問綠界退了沒，才決定要不要送。 */
@@ -145,8 +237,10 @@ async function refunds(q: Query, facts: Fact[], problems: Redone["problems"], do
     if (t) await q("select 1 from iv.tenants where id = $1 for no key update", [t.tenant_id]);
     const [o] = await q(`select o.*, iv.balance(o.tenant_id) - iv.pending(o.tenant_id) >= o.credits and exists (select 1 from iv.quota_ledger l where l.order_id = o.id and l.kind = 'purchase') as enough
       from iv.pay_orders o where o.trade_no = $1 for no key update of o`, [x.id]);
-    if (o?.status === "refunded" || o?.status === x.kind) continue;
-    if (!o || !(o.status === "refunding" || (o.status === "paid" && o.enough))) { problems.push({ code: "refund_by_hand", id: x.id }); continue; }
+    // 營運到綠界看過、說錢沒有退的，不再列
+    if (o?.status === "refunded" || o?.status === x.kind || o?.closings.some((c: { result: string }) => c.result === "settled_not_refunded")) continue;
+    if (!o) { problems.push({ code: "refund_gone", id: x.id }); continue; }
+    if (!(o.status === "refunding" || (o.status === "paid" && o.enough))) { problems.push({ code: "refund_by_hand", id: x.id }); continue; }
     if (o.status === "paid") {
       await q("update iv.pay_orders set status = 'refunding', refund_at = $2::timestamptz, auth_bad_at = null, tries = tries + 1, tried_at = null where id = $1", [o.id, x.at]);
       await q("insert into iv.quota_ledger (tenant_id, kind, amount, order_id) values ($1, 'refund', $2, $3)", [o.tenant_id, -o.credits, o.id]);
@@ -159,14 +253,14 @@ async function refunds(q: Query, facts: Fact[], problems: Redone["problems"], do
   }
 }
 
-export async function status(q: Query): Promise<{ closed: boolean; redo: (Redone & { stopped: string }) | null }> {
+export async function status(q: Query): Promise<{ closed: boolean; redo: Pick<Redone, "problems" | "done" | "covered"> | null }> {
   if (!(await q("select to_regclass('iv_restore.log') is not null as ok"))[0]!.ok) fail("not_installed");
-  const [r] = await q("select detail from iv_restore.log where action = 'redo' and id > (select coalesce(max(id), 0) from iv_restore.log where action in ('stop', 'close')) order by id desc limit 1");
+  const [r] = await q("select detail from iv_restore.log where action = 'redo' and id > (select coalesce(max(id), 0) from iv_restore.log where action in ('stop', 'close', 'decide')) order by id desc limit 1");
   return { closed: (await q(CLOSED))[0]!.yes, redo: r?.detail ?? null };
 }
 /** 開放。沒有補做過一律不行；補做時有問題的，要有人確認並寫理由。 */
 export async function open(on: Db, reason: string | null): Promise<void> {
-  if (reason !== null && (!reason.trim() || reason.length > 300 || /[@＠]|(\p{Nd}[^\p{Nd}\p{Script=Han}]*){8}/u.test(reason))) fail("bad_reason");
+  if (reason !== null) fine(reason);
   await on.tx(async (q) => {
     // 和 redo 排隊：不會在補做到一半時，看著上一次的結果開放
     await q("select pg_advisory_xact_lock(hashtext('iv_restore.redo'))");
@@ -197,38 +291,70 @@ async function connect(name: string, group: "iv_owner" | "iv_journal"): Promise<
   };
 }
 
-const spoken = (r: Redone) => [`紀錄記到：${r.covered ?? "沒有"}`, `補做：${Object.entries(r.done).map(([k, n]) => `${k} ${n}`).join("、") || "沒有要補的"}`, ...r.problems.map((p) => `問題 ${p.code}${p.id ? ` ${p.id}` : ""}：${SAY[p.code]}`)];
-/** 結束碼：0 做完了，1 沒做成或還有問題，2 指令打錯（不連資料庫）。 */
+const NAME: Record<string, string> = { deleted: "刪除應徵者", closed: "結案", disabled: "到期停用", ended: "面試結束", withdrawn: "撤回同意", invite: "連結作廢", request: "應徵者的要求", job_closed: "職缺結束", company: "停權公司", member: "停用成員", member_ops: "營運停用成員",
+  not_admin: "取消管理員", not_hire: "取消可招募", job: "移出職缺", not_lead: "取消負責人", assignment: "取消指派" };
+const spoken = (r: Pick<Redone, "problems" | "done" | "covered">) => [`紀錄記到：${r.covered ?? "沒有"}`, `補做：${Object.entries(r.done).map(([k, n]) => `${k} ${n}`).join("、") || "沒有要補的"}`, ...r.problems.map((p) => `問題 ${p.code}${p.id ? ` ${p.id}` : ""}：${SAY[p.code]}`)];
+const item = (x: Item) => `${keyOf(x)}　${NAME[x.kind] ?? x.kind}，${x.at}${x.undone ? "，後來又恢復過" : ""}`;
+const long = (ms: number) => `${ms < 0 ? "早" : "晚"} ${Math.floor(Math.abs(ms) / 60_000)} 分 ${Math.floor(Math.abs(ms) / 1000) % 60} 秒`;
+const listed = (r: Redone) => [
+  ...(r.apart === null ? [] : [`最後一次紀錄比 --stopped ${long(r.apart)}${Math.abs(r.apart) > EVERY ? `。注意 stopped_far：${SAY.stopped_far}` : ""}`]),
+  ...r.gaps.map((g) => `紀錄檔換過：${g.from ?? "一開始"} 到 ${g.at}（${g.why}）`),
+  ...r.todo.map((x) => (x.early ? `不能不做 ${item(x)}。這是開始壞之前就決定的，改成 decide yes` : `要決定 ${item(x)}`)),
+  ...r.auto.map((x) => `會照做 ${item(x)}`), ...r.off.map((x) => `不做 ${item(x)}`), ...r.ignored.map((x) => `之後的放寬不採信 ${item(x)}`),
+  ...spoken(r)
+];
+const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,6})?)?(Z|[+-]\d\d:\d\d)$/;
+/** 連到的是哪一個。Neon 的分支和正式的資料庫名一樣，看主機才分得出來。 */
+async function where(on: Db): Promise<{ db: string; line: string }> {
+  const [r] = await on.tx((q) => q("select current_database()::text as db, (select to_char(max(at) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') from iv.audit) as at"));
+  const url = process.env.RESTORE_DATABASE_URL?.trim() ?? "";
+  return { db: r!.db, line: `主機 ${URL.canParse(url) ? new URL(url).hostname : "不明"}｜資料庫 ${r!.db}｜最近一次稽核 ${r!.at ?? "沒有"}` };
+}
+/** 結束碼：0 做完了（或只看了會怎樣，而且沒有要處理的），1 沒做成、還有要決定的或還有問題，2 指令打錯（不連資料庫）。 */
 export async function main(args: string[], say: (line: string) => void, link = connect): Promise<number> {
   const [what, ...rest] = args, flags = new Map<string, string | true>(), plain: string[] = [];
-  const takes: Record<string, string[]> = { install: [], stop: [], journal: ["--new"], backup: [], load: [], close: [], redo: ["--stopped"], status: [], open: ["--yes", "--confirm", "--reason"] };
+  const takes: Record<string, string[]> = { install: [], stop: [], journal: ["--new", "--resume", "--restart", "--yes"], backup: [], load: [], close: ["--yes"], redo: ["--stopped", "--damaged", "--stopped-ok", "--yes"], decide: ["--reason"], status: [], open: ["--yes", "--confirm", "--reason"] };
   const wrong = () => { say(HELP); return 2; };
   if (!what || !Object.hasOwn(takes, what)) return wrong();
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
     if (!a.startsWith("-")) { plain.push(a); continue; }
     if (!takes[what]!.includes(a) || flags.has(a)) return wrong();
-    const value = a === "--stopped" || a === "--reason" ? rest[++i] : true;
+    const value = ["--stopped", "--damaged", "--reason"].includes(a) ? rest[++i] : true;
     if (value === undefined || (typeof value === "string" && value.startsWith("--"))) return wrong();
     flags.set(a, value);
   }
-  const when = flags.get("--stopped"), reason = flags.get("--reason"), file = process.env.JOURNAL_FILE?.trim() ?? "";
-  if (plain.length !== (what === "backup" || what === "load" ? 1 : 0)) return wrong();
-  if (what === "redo" && !(typeof when === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,6})?)?(Z|[+-]\d\d:\d\d)$/.test(when))) return wrong();
-  if (what === "open" && (!flags.has("--yes") || flags.has("--confirm") !== (typeof reason === "string"))) return wrong();
+  const stopped = String(flags.get("--stopped")), damaged = String(flags.get("--damaged")), reason = flags.get("--reason"), yes = flags.has("--yes"), file = process.env.JOURNAL_FILE?.trim() ?? "";
+  const how = (["new", "resume", "restart"] as How[]).filter((x) => flags.has(`--${x}`));
+  if (what === "decide" ? plain.length < 2 || (plain[0] !== "yes" && plain[0] !== "no") || typeof reason !== "string" : plain.length !== (what === "backup" || what === "load" || (what === "close" && yes) ? 1 : 0)) return wrong();
+  if (what === "journal" && (how.length > 1 || (yes && how[0] !== "restart"))) return wrong();
+  if (what === "redo" && (!TIME.test(stopped) || (damaged !== "none" && !TIME.test(damaged)))) return wrong();
+  if (what === "open" && (!yes || flags.has("--confirm") !== (typeof reason === "string"))) return wrong();
   let on: Db | undefined;
   try {
-    if ((what === "journal" || what === "redo") && !file) throw new Error("JOURNAL_FILE is missing");
+    if (["journal", "redo", "decide"].includes(what) && !file) throw new Error("JOURNAL_FILE is missing");
+    if (how[0] === "restart" && !yes) { say("還沒有做。會把現在的紀錄檔封存（改名、唯讀、內容不動），再從資料庫開一個新檔，並記下缺口。先弄清楚為什麼壞；確定的話加上 --yes"); return 1; }
     on = await link(what === "journal" ? "JOURNAL_DATABASE_URL" : "RESTORE_DATABASE_URL", what === "journal" ? "iv_journal" : "iv_owner");
+    const at = ["stop", "close", "redo", "open"].includes(what) ? await where(on) : null;
+    if (at) say(at.line);
     switch (what) {
       case "install": await on.tx(install); say("裝好了"); return 0;
-      case "journal": { const r = await journal(on, file, flags.has("--new")); say(`記到 ${r.covered}，新增 ${r.added} 筆`); return 0; }
+      case "journal": { const r = await journal(on, file, how[0]); say(`記到 ${r.covered}，新增 ${r.added} 筆${r.archived ? `。舊檔封存成 ${r.archived}，不要改也不要刪` : ""}`); return 0; }
       case "backup": say(`備份時間 ${(await backup(on, plain[0]!)).at}`); return 0;
       case "load": say(`還原到 ${(await restore(on, plain[0]!, shut)).at}，現在是關著的，下一步 redo`); return 0;
-      case "stop": say(`停止時間 ${await on.tx(halt)}。過一分鐘再執行 journal；這個時間給 redo --stopped 用`); return 0;
-      case "close": await on.tx(shut); say("關起來了，下一步 redo"); return 0;
-      case "redo": { const r = await redo(on, file, new Date(when as string)); spoken(r).forEach(say); return r.problems.length ? 1 : 0; }
-      case "status": { const s = await on.tx(status); say(s.closed ? "關著" : "開放中"); if (s.redo) spoken(s.redo).forEach(say); return 0; }
+      case "stop": say(`停止時間 ${await on.tx(halt)}。過一分鐘再執行 journal；這個時間給 redo --stopped 用。從現在起不要再對這個資料庫下營運指令`); return 0;
+      case "close":
+        if (!yes) { say(`還沒有關。關掉之後，用這個資料庫的網站馬上不能用。確定是還原出來的那一個：close --yes ${at!.db}`); return 1; }
+        if (plain[0] !== at!.db) fail("wrong_database");
+        await on.tx(shut); say("關起來了，下一步 redo"); return 0;
+      case "decide": await decide(on, file, plain[0] as "yes" | "no", plain.slice(1), reason as string); say(`記下了 ${plain.length - 1} 項。全部決定完再執行 redo`); return 0;
+      case "redo": {
+        const r = await redo(on, file, { stopped: new Date(stopped), damaged: damaged === "none" ? null : new Date(damaged), yes, far: flags.has("--stopped-ok") });
+        for (const x of listed(r)) say(x);
+        say(r.applied ? "補做完了" : yes ? `undecided：${SAY.undecided}` : `還沒有做，上面是會做的。${r.todo.length ? "先用 decide 決定，再" : "確定的話，"}同一行加上 --yes`);
+        return r.problems.length || r.todo.length ? 1 : 0;
+      }
+      case "status": { const s = await on.tx(status); say(s.closed ? "關著" : "開放中"); if (s.redo) for (const x of spoken(s.redo)) say(x); return 0; }
       default: await open(on, typeof reason === "string" ? reason : null); say("開放了。AI 與登記還是停止的，用 scripts/ops.ts 恢復"); return 0;
     }
   } catch (e) {

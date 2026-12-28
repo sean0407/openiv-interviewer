@@ -20,6 +20,9 @@ const HELP = `用法：node scripts/ops.ts <指令>
   invoice-ecpay <訂單編號>
   invoice-hand <訂單編號> issued <發票號碼> <開立時間，例如 2027-03-03T14:05，台灣時間>
   invoice-hand <訂單編號> void｜allowance
+還原之後，或已經在綠界後台退過而這裡對不起來的退款；先在綠界後台看到結果。只改資料庫，不會送退款
+  settle-refund <訂單編號> refunded［<綠界交易編號> <付款時間>，這裡還沒付款的才要］
+  settle-refund <訂單編號> refunded-kept｜not-refunded
 理由會永久留在紀錄：不要寫人名、電話、Email 或統編。`;
 
 const STATUS: Record<string, string> = { pending: "等付款", paid: "已付款", failed: "付款失敗", expired: "逾時沒付", refunding: "退款處理中", refunded: "退款完成", active: "使用中", suspended: "停用中" };
@@ -129,6 +132,13 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
       if (!ORDER.test(x) || !(y === "issued" ? n === 4 && /^[A-Z]{2}\d{8}$/.test(z) && at : n === 2 && (y === "void" || y === "allowance"))) return null;
       return hand("invoice-hand", y === "issued" ? `發票已開立，號碼 ${z}，${when(at!)}` : y === "void" ? "發票已作廢" : "發票已開折讓",
         "pay_invoice_by_hand($1, $2, $3, $4, $5, now())", y === "issued" ? [y, z, at] : [y, null, null]);
+    }
+    case "settle-refund": {
+      const at = moment(v), full = y === "refunded" && n === 4;
+      if (!ORDER.test(x) || !(full ? /^[A-Za-z0-9]{1,20}$/.test(z) && at : n === 2 && ["refunded", "refunded-kept", "not-refunded"].includes(y))) return null;
+      const to = y === "not-refunded" ? "狀態與場次都不變，只留紀錄（你已經在綠界後台確認錢沒有退）"
+        : `退款完成（你已經在綠界後台確認錢退了）；${full ? `綠界交易編號 ${z}，${when(at!)} 付款；沒有加過場次，所以不扣` : y === "refunded" ? "收回這一包的場次" : "場次已經用掉，不收回"}。不會向綠界送退款`;
+      return { action: "settle-refund", target: x, look: order(to), go: async (q, run) => { await q("select iv.ops_settle_refund($1, $2, $3, $4, $5)", [run, x, y, full ? z : null, full ? at : null]); return []; } };
     }
   }
   return null;
