@@ -37,8 +37,8 @@ fn another_site_goes_to_the_browser_and_a_test_opens_nothing() {
     assert!(may(app.handle(), &ours.parse().unwrap()));
     assert!(!may(app.handle(), &bad.parse().unwrap()));
     assert_eq!((opened(other), opened(ours), opened(bad)), (1, 0, 0));
-    desk_settings();
-    assert!(opened("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") > 0);
+    for what in [None, Some("sound")] { desk_settings(what.map(String::from)).unwrap(); }
+    for page in ["Privacy_Microphone", "Privacy_ScreenCapture"] { assert!(opened(&format!("x-apple.systempreferences:com.apple.preference.security?{page}")) > 0, "{page}"); }
 }
 
 #[test]
