@@ -132,6 +132,16 @@ describe("看到的、送出的、存著的", () => {
     for (const x of ["已婚", "孩子", "佛教"]) assert.ok(!JSON.stringify([shown, draft]).includes(x), x);
   });
 
+  test("只拿掉一部分的也算一處；留下的軍職工作，AI 引用了照樣採用", LIMIT, async () => {
+    const work = "負責後勤補給與 12 人班務", item = { ask: "12 人的班務怎麼分工？", quote: work };
+    for (const line of [`兵役：役畢，志願役上士，${work}`, `佛學社社長，${work}`]) {
+      await write(one, between(line));
+      const { shown, draft } = await send(one, bot(() => ({ follow_ups: [item] })));
+      assert.equal(shown.removed, 1, line);
+      assert.deepEqual(draft, { follow_ups: [item], dropped: 0 });
+    }
+  });
+
   test("系統裡的履歷不改：負責人與面試官看到的還是原文", LIMIT, async () => {
     await write(one, MIXED);
     await send(one);
