@@ -824,7 +824,7 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 - 不知道有沒有做完（例如提交時斷線）：用 `iv.ops_end` 問；回 `false` 代表資料庫已經記了 `done`，要說做完了。連問都問不到、或動作還在資料庫裡等而 5 秒內沒有結束，就說不確定、請先用 `log` 與 `orders` 查，不能說失敗，也不能自動重做。
 
 ### 解除 Google 綁定（`db/0017_unbind.sql`，回復檔 `db/rollback/0017_unbind.sql`）
-換了 Google 帳號或綁錯人時用。檢查在 `tests/ops-unbind.test.ts`、`tests/unbind-login.test.ts`。
+換了 Google 帳號或綁錯人時用。檢查在 `tests/ops-unbind.test.ts`、`tests/unbind-parallel.test.ts`、`tests/unbind-login.test.ts`。
 
 - **綁定跟著帳號，不是跟著公司**：同一個 Email 在好幾家公司是同一個帳號，解除後每一家都要重新登入。還有別家公司的成員資格（停用的也算）時，沒寫 `all` 就丟 `unbind_shared`，什麼都不動，句子要說別家公司也會受影響、確定的話加 `all`；不說是哪幾家。
 - 帳號一定要是指定的那家公司的成員（停用的也可以），公司要是使用中或停權；不是就 `not_found`。沒有綁定是 `ops_same`。
@@ -836,7 +836,9 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
   - 登入 App 的代碼（60 秒）也帶 `key`，從 cookie 來：`deskCode({ me, tenant, key }, …)`。`deskToken` **先寫入憑證、再比 `key`**，不同就整個取消並丟 `state`：寫入會等公司的鎖，先比的話，等鎖時解除的看不到。沒有 `key` 時，`act()` 給的 `who` 不能多出這一欄（`tests/act.test.ts` 比對整個物件）。
 - **還原**：`unbound`（帳號代號、`unbound_at`）加進 `iv_restore.facts()`、紀錄檔的種類、補做與 `RESTORE.md` 的總表；補做是再解除一次，已經是那一次或更新的不動。還原後第一次真的補做時，把所有帳號的 `login_key` 換新，和電腦憑證一樣全部登出；再補做不能又換（重複執行不能有影響）。
 - 回復檔要比 0011 的先執行；有 `member.unbind` 的操作紀錄就不能回復（丟 `ops_log_exist`）。
-- 上線順序：先套 0017，再上新版網站，之後才能用這個指令；舊版網站不看 `login_key`，解除了也不會登出。
+- **紀錄檔要重新 `install`**：已經裝過還原紀錄的資料庫，套用 0017 之後要用新版程式再執行一次 `scripts/restore.ts install`；回復 0017 之後，要換回 0017 之前的程式再 `install`（新版的會用到已經不在的欄位，裝不上去）。沒做的話，解除不會記進紀錄檔。兩個檔的開頭都要寫。
+  - `install` 把 `scripts/restore.sql` 的 SHA-256（十六進位）寫成 schema `iv_restore` 的註解。`journal` 每次先比，沒有或不同就丟 `old_install`、什麼都不寫、結束碼 1：寧可停下來讓人看到，也不能說記好了卻漏一種。重新 `install` 之後會把漏掉的補上。這一版上線時，每一個裝過的資料庫都要再 `install` 一次。
+- 上線順序：先套 0017，再重新 `install`，再上新版網站，之後才能用這個指令；舊版網站不看 `login_key`，解除了也不會登出。
 
 ### 停止開關
 - `iv.switch_on('ai' 或 'signup')`：`true` 才是開著。少了那一列、名稱不對都是 `false`。網站每次都重新問，不能快取，所以停止不必重新部署，下一個要求就生效。
@@ -896,7 +898,7 @@ idle(): Promise<void>;                                           // 所有還沒
 - 平常接著記時，最後一筆稽核可能跟著刪掉的公司一起沒了：編號空著、之後又真的有 `tenants.purge`，也算接得上。
 - 補做只收緊、不放寬、可以重複執行，全部在一個交易裡；不呼叫綠界，也不寄信。唯一的例外是公司取消刪除：那是一定要補的。
 - 新增一種「收緊」的決定時（新的撤回、停用、作廢），要同時加進 `scripts/restore.sql` 的 `iv_restore.facts()`、`scripts/restore.ts` 的補做、`RESTORE.md` 的總表與那個檢查。
-- `scripts/restore.sql` 在自己的 schema `iv_restore`，不占 `db/` 的編號，也不改 `iv` 的表；`iv_journal` 只執行得了三個只回編號與時間的函式。改了 `iv` 裡它用到的欄位，要重新 `install`。
+- `scripts/restore.sql` 在自己的 schema `iv_restore`，不占 `db/` 的編號，也不改 `iv` 的表；`iv_journal` 只執行得了三個只回編號與時間的函式。改了 `iv` 裡它用到的欄位，或改了這個檔，要重新 `install`；沒有的話 `journal` 會說 `old_install`。
 
 **上線要做**
 1. 套用 0011，再上新版。替每位營運人員開一個 `NOINHERIT`、只屬於 `iv_ops` 的登入帳號；密碼不經過聊天，也不進網站環境。
@@ -940,6 +942,7 @@ idle(): Promise<void>;                                           // 所有還沒
 - 只有 `mismatch` 是以前手動套用的：看不出內容是不是和檔案一樣，不猜，也沒有「直接補紀錄」的選項；開一個新的空資料庫重新套用。
 - 同時執行：從檢查到做完都占著同一條連線上的鎖（`pg_try_advisory_lock`），拿到鎖之後才讀紀錄。
 - 失敗：那一個檔整個取消，前面的留著，後面的不做；印 `沒有做（failed）：`、檔名與五碼的 SQLSTATE。改好再執行一次，從那一個接著做。還沒套用成功的檔可以改內容。提交時斷線印 `unsure`，再執行一次（沒有 `--yes`）就看得到有沒有做完。
+- **斷線**：套件會自己換一條新連線，鎖和交易都不在了，新連線上的 `commit` 也會「成功」。所以每一個檔的內容與提交，都要由資料庫在同一句裡確認還是原來那條連線才做；不能先問、下一句才做。確定是原來那條連線提交的才能說 `檔名 套用好了`、結束碼 0；不確定就是 `unsure`。檔案絕對不在自己的交易外面執行。只有資料庫回的才是 SQLSTATE：`EPIPE` 也是五個字，但那是斷線。
 
 ### 在真的 Postgres 上跑隔離與並行測試（`tests/outside.ts`、`tests/remote-verify.ts`）
 檢查在 `tests/outside.test.ts`。`TEST_DATABASE_URL=<網址> node tests/remote-verify.ts`：一次一個檔，跑 `isolation` 與全部 `*parallel` 測試，全過而且沒有略過才印 `VERIFY cases=N`。後面加名稱只跑那幾個，不印 `VERIFY`。沒設網址是結束碼 2，不會改用內建的 Postgres。
@@ -957,7 +960,7 @@ idle(): Promise<void>;                                           // 所有還沒
 | `shared_server` | 同一台伺服器上，沒有註解的資料庫用到 `iv_*` 身分：那可能就是正式的，身分是整台共用的 |
 | `busy` | 另一次測試正在用 |
 
-- 上一次中途斷掉留下的（有註解的 `iv_test_*` 與 `iv_*` 身分）下次開始時清掉。
+- 上一次中途斷掉留下的（有註解的 `iv_test_*` 與 `iv_*` 身分）下次開始時清掉。剛好停在「開好資料庫」和「加註解」之間的，會留下一個沒有註解的 `iv_test_*`：工具不刪沒有註解的，要自己確認是空的再手動刪；它的擁有者是 `iv_boss`，刪掉之前會一直說 `shared_server`。
 - **還不能說在 Neon 通過**：現在只用另一台本機 Postgres 當外部的試過。Neon 對密碼強度、看別人連線與切斷連線的權限可能不同，拿到帳號後要真的跑一次。
 
 ## 範圍

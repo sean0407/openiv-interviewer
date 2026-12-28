@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -157,6 +158,75 @@ test("做到一半斷線：沒有記成做完；再執行一次接得上", T, as
   assert.deepEqual(await applied(d.sql), [A]);
   assert.equal((await run(d.url, GO, dir)).exit, 0);
   assert.deepEqual(await applied(d.sql), [A, B, C]);
+});
+
+/** 真的做成了哪些：內容與紀錄要一起在或一起不在，不然就是檔案在自己的交易外面跑過。 */
+async function truth(sql: Sql, at: string) {
+  const noted = (await applied(sql)) ?? [], made = (await sql.unsafe("select relname as t from pg_class where relnamespace = to_regnamespace('iv') and relkind = 'r' order by 1")).map((r) => `iv.${r.t}`);
+  assert.deepEqual(made, noted.map((f) => `iv.${f.slice(5, 6)}`), `${at}：內容和紀錄對不起來`);
+  return noted;
+}
+/** 說的要和真的一樣：說做好的真的在，說取消的真的不在。 */
+function honest(r: { exit: number; text: string }, noted: string[], files: string[], at: string) {
+  for (const l of r.text.split("\n").filter((x) => x.includes("好了"))) for (const f of files) if (l.includes(f)) assert.ok(noted.includes(f), `${at}：說 ${f} 套用好了，其實沒有\n${r.text}`);
+  if (r.exit === 0) assert.deepEqual(noted, files, `${at}：結束碼 0，其實沒有做完\n${r.text}`);
+  const no = /沒有做（(\w+)）：(\d{4}_\w+\.sql)?/.exec(r.text);
+  if (r.exit !== 0) assert.ok(no, `${at}：沒有說沒做成\n${r.text}`);
+  if (no?.[1] === "failed") assert.ok(!noted.includes(no[2]!), `${at}：說取消了，其實提交了\n${r.text}`);
+}
+
+test("在任何兩句之間斷線，套件自己換了一條新連線：不會說做好了，檔案不會跑在交易外面；再執行一次接得上", { timeout: 60_000 }, async () => {
+  await tool();
+  const files = { [A]: SMALL[A]!, [B]: SMALL[B]! }, names = [A, B], dir = folder(files), then = Promise.prototype.then;
+  let cut = true;
+  for (let k = 1; cut; k++) {
+    assert.ok(k < 100, "停不下來");
+    const d = await empty(), at = `第 ${k} 句之後斷線`;
+    await d.sql.unsafe("select 1");
+    let n = 0, busy = false;
+    cut = false;
+    // 每一句的結果交給程式之前先停一下，第 k 句停的時候把連線切斷，等這一邊也知道斷了
+    Promise.prototype.then = function (this: Promise<any>, ok: any, no: any) {
+      if (busy || cut || this.constructor.name !== "Query" || typeof ok !== "function" || ++n !== k) return then.call(this, ok, no) as any;
+      return then.call(this, async (v: unknown) => {
+        busy = cut = true;
+        await d.sql.unsafe("select pg_terminate_backend(pid, 2000) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()");
+        await sleep(20);
+        busy = false;
+        ok(v);
+      }, no) as any;
+    };
+    let r;
+    try { r = await run(d.url, GO, dir); } finally { Promise.prototype.then = then; }
+    honest(r, await truth(d.sql, at), names, at);
+    const again = await run(d.url, GO, dir);
+    assert.equal(again.exit, 0, `${at}：${again.text}`);
+    assert.deepEqual(await truth(d.sql, at), names);
+    if (!cut) assert.ok(k > 8, "沒有真的切到");
+  }
+});
+
+test("送出那一句時斷線（EPIPE 也是五個字，但不是資料庫說的）：提交已經送到的說 unsure，還沒提交的說 failed，不把它當成 SQLSTATE 印", T, async () => {
+  await tool();
+  const write = Socket.prototype.write;
+  for (const [what, code, left] of [[/\bcommit\b/i, "unsure", [A]], [/create table iv\.a/, "failed", []]] as const) {
+    const d = await empty(), dir = folder({ [A]: SMALL[A]! }), port = Number(new URL(d.url).port);
+    await d.sql.unsafe("select 1");
+    let hit = false;
+    Socket.prototype.write = function (this: Socket, data: any, ...more: any[]) {
+      const sent = (write as any).call(this, data, ...more);
+      if (!hit && this.remotePort === port && what.test(Buffer.from(data).toString("latin1"))) { hit = true; setImmediate(() => this.destroy(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }))); }
+      return sent;
+    } as typeof write;
+    let r;
+    try { r = await run(d.url, GO, dir); } finally { Socket.prototype.write = write; }
+    assert.ok(hit, "沒有切到");
+    for (let i = 0; (await d.sql.unsafe("select 1 from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and state <> 'idle'")).length; i++) { assert.ok(i < 300); await sleep(10); }
+    assert.deepEqual(await truth(d.sql, code), left, "這個案例沒有測到要測的");
+    assert.equal(r.exit, 1);
+    assert.match(r.text, new RegExp(`沒有做（${code}）：${A}`));
+    assert.ok(!r.text.includes("EPIPE"), r.text);
+  }
 });
 
 test("兩個人同時執行：一個做，另一個馬上被告知，每個檔只套用一次", T, async () => {

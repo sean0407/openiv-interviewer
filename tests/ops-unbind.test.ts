@@ -1,23 +1,19 @@
 // 解除 Google 綁定（db/0017_unbind.sql、scripts/ops.ts 的 member-unbind）。約定見 CONTRACT.md「解除 Google 綁定」。寫功能的人不能改 tests/ops*。
-// 網站那一邊（cookie、Google 登入、App 的代碼）在 tests/unbind-login.test.ts。
+// 網站那一邊（cookie、Google 登入、App 的代碼）在 tests/unbind-login.test.ts；同時發生的在 tests/unbind-parallel.test.ts。
 import assert from "node:assert/strict";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { setTimeout as sleep } from "node:timers/promises";
 import { as, type Db } from "../core/db.ts";
-import { codeOf, MESSAGES } from "../core/errors.ts";
-import { deskCode, deskToken, deviceOwner } from "../core/live.ts";
+import { MESSAGES } from "../core/errors.ts";
 import { backup, restore } from "../scripts/restore-copy.ts";
 import { journal } from "../scripts/restore-journal.ts";
 import { install, redo, shut } from "../scripts/restore.ts";
 import { act, begin, clean, firm, log, openOps, part, type Firm, type World } from "./ops-kit.ts";
-import { openPostgres, settle } from "./quota-kit.ts";
+import { openPostgres } from "./quota-kit.ts";
 
-process.env.AUTH_SECRET = "k".repeat(32);
-const kept = globalThis as unknown as { ivDb?: Promise<Db> };
 let w: World, has = false;
 before(async () => { w = await openOps(); has = (await w.sys("select to_regprocedure('iv.ops_unbind(uuid, text, boolean)') is not null as ok"))[0]!.ok; }, { timeout: 60_000 });
 after(() => w?.close());
@@ -141,42 +137,6 @@ check("資料庫自己擋：要先有自己的紀錄、同一次只能用一次�
   assert.equal((await as(f.iv, (q) => q("select iv.login_key($1) as k", [f.iv.me]), w.app))[0]!.k, (await account(f.iv.me)).login_key);
 });
 
-/** 提交之前停住，直到 go()。 */
-function stopped(db: Db) {
-  let go!: () => void, got!: () => void;
-  const gate = new Promise<void>((r) => { go = r; }), reached = new Promise<void>((r) => { got = r; });
-  return { go, reached, db: { end: async () => {}, tx: (run) => db.tx(async (q) => { const r = await run(q); got(); await gate; return r; }) } as Db };
-}
-const stuck = async () => { for (let i = 0; !(await w.sys("select 1 from pg_locks where not granted")).length; i++) { assert.ok(i < 300, "第二個沒有等第一個"); await sleep(10); } };
-function exchange(x: Who, on: Db) {
-  const verifier = randomBytes(32).toString("base64url"), code = deskCode(x, createHash("sha256").update(verifier).digest("base64url"));
-  kept.ivDb = Promise.resolve(on);
-  return settle(deskToken(code, verifier));
-}
-check("App 換憑證和解除同時發生：不管誰先，舊的登入都換不到能用的憑證", async () => {
-  const f = await firm(w);
-  await bind(f.iv);
-  // 換憑證先寫、還沒提交：解除要等它，等到之後一起作廢
-  const a = stopped(w.app), got = exchange(f.iv, a.db);
-  await a.reached;
-  const off = unbind(f.iv); off.catch(() => {});
-  try { await stuck(); } finally { a.go(); }
-  await off;
-  const { value } = await got;
-  assert.ok(value, "先做的應該換得到");
-  kept.ivDb = Promise.resolve(w.app);
-  assert.equal(codeOf(await deviceOwner(`Bearer ${value.token}`).then(() => null, (e) => e)), "signed_out");
-  // 解除先做、還沒提交：換憑證等到之後要被拒絕
-  await bind(f.lead);
-  const { run } = await begin(w.sean, "member.unbind", key(f.lead)), b = stopped(w.sean), first = b.db.tx((q) => q("select iv.ops_unbind($1, $2, false)", [run, key(f.lead)]));
-  await b.reached;
-  const late = exchange(f.lead, w.app);
-  try { await stuck(); } finally { b.go(); }
-  await first;
-  assert.equal(codeOf((await late).error), "state");
-  assert.deepEqual(await w.sys("select 1 from iv.devices where account_id = $1", [f.lead.me]), []);
-});
-
 check("還原之後：補做再解除一次，舊的 Google 帳號進不來；每個人的登入都失效", async () => {
   const home = mkdtempSync(join(tmpdir(), "iv-unbind-")), dir = join(home, "copy"), file = join(home, "journal");
   try {
@@ -203,6 +163,36 @@ check("還原之後：補做再解除一次，舊的 Google 帳號進不來；�
     } finally { await to.close(); }
   } finally { rmSync(home, { recursive: true, force: true }); }
 }, 120_000);
+
+check("還原的紀錄要重新 install：舊的還裝著時，journal 說 old_install、什麼都不寫，不會安靜地漏掉解除；裝好之後補得上", async () => {
+  const text = (path: string) => readFileSync(join(import.meta.dirname, "..", path), "utf8"), home = mkdtempSync(join(tmpdir(), "iv-old-")), file = join(home, "journal"), w2 = await openOps();
+  try {
+    const sql = text("scripts/restore.sql");
+    // 0017 之前裝的那一份：沒有解除這一種
+    const old = sql.split("\n").filter((l) => !l.includes("'unbound'")).join("\n");
+    assert.notEqual(old, sql);
+    await w2.owner.tx((q) => q(old));
+    const link = await w2.login("journal_mac", "iv_journal"), mine: Db = { end: async () => {}, tx: (run) => link.db.tx(async (q) => { await q("set local role iv_journal"); return run(q); }) };
+    const code = (how?: "new") => journal(mine, file, how).then(() => "記了", (e: Error) => e.message);
+    assert.equal(await code("new"), "old_install");
+    assert.ok(!existsSync(file), "拒絕了還是開了檔");
+    await w2.owner.tx(install);
+    assert.equal(await code("new"), "記了");
+    const f = await firm(w2), had = readFileSync(file, "utf8");
+    await w2.sys("update iv.accounts set google_sub = 'google-x' where id = $1", [f.iv.me]);
+    await act(w2.sean, "member.unbind", key(f.iv), "ops_unbind($1, $2, $3)", [key(f.iv), false], "customer_request");
+    // 之後 restore.sql 又改了、忘了再裝：註解裡是別的雜湊
+    const mark = async (v: string) => w2.owner.tx((q) => q(`comment on schema iv_restore is '${v}'`));
+    await mark(createHash("sha256").update(old).digest("hex"));
+    assert.deepEqual([await code(), readFileSync(file, "utf8")], ["old_install", had]);
+    await w2.owner.tx(install);
+    assert.equal(await code(), "記了");
+    assert.match(readFileSync(file, "utf8"), new RegExp(`"k":"unbound","id":"${f.iv.me}:`), "停著的那段時間解除的沒有補上");
+    assert.equal((await w2.owner.tx((q) => q("select obj_description('iv_restore'::regnamespace) as v")))[0]!.v, createHash("sha256").update(sql).digest("hex"));
+    assert.match(text("scripts/restore.ts"), /old_install: "[^"]*install/, "要說得出怎麼辦");
+  } finally { await w2.close(); rmSync(home, { recursive: true, force: true }); }
+  for (const path of ["db/0017_unbind.sql", "db/rollback/0017_unbind.sql"]) assert.match(text(path).split("\n").filter((l) => l.startsWith("--")).join(), /restore\.ts install/, `${path} 開頭沒有說要重新 install`);
+});
 
 check("回復檔：有解除過的紀錄就拒絕；沒有就回到 0016 的樣子，還能再套用", async () => {
   const text = (path: string) => readFileSync(join(import.meta.dirname, "..", path), "utf8");
