@@ -40,11 +40,12 @@ export function fakeSender(): Sender & { mails: Mail[]; mode: "ok" | "fail" | "h
   };
   return box;
 }
+/** 只收一個信箱；空的、寫錯、不只一個都是 null。 */
+export const mailbox = (v: string | undefined): string | null => { const to = v?.trim() ?? ""; return /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(to) ? to : null; };
 /** 只讀 ALERT_TO，只收一個信箱。wrong 只說變數名稱，不帶值。 */
 export function setup(env: Record<string, string | undefined>): { to: string | null; wrong: string | null } {
-  const to = env.ALERT_TO?.trim();
-  if (!to) return { to: null, wrong: null };
-  return /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(to) ? { to, wrong: null } : { to: null, wrong: "ALERT_TO is invalid" };
+  const to = mailbox(env.ALERT_TO);
+  return { to, wrong: to || !env.ALERT_TO?.trim() ? null : "ALERT_TO is invalid" };
 }
 
 // next 會把模組載入好幾份，狀態放在 globalThis 才是同一份

@@ -2,7 +2,7 @@
 // 這裡不碰 next/*：讀 cookie、讀標頭、轉頁都在 app/signup/actions.ts。
 import { createHmac, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
-import { tell } from "./alert.ts";
+import { mailbox, tell } from "./alert.ts";
 import { as, type Db, type Query } from "./db.ts";
 import { codeOf, messageOf, UserError } from "./errors.ts";
 import { markKey } from "./leave.ts";
@@ -120,10 +120,13 @@ const SAY: Record<string, string> = {
 };
 /** 給人看的一句話，包含下一步。errors.ts 有的用那一句；這裡另外有 signup_off、signup_ip、signup_lost、signup_other、signup_mail、signup_unsure。 */
 export const say = (code: string): string => (Object.hasOwn(SAY, code) ? SAY[code]! : messageOf(code || "unavailable")!);
+/** 統編被別人先註冊時，請對方寄信到哪裡。沒設或寫錯是 null：不能答應有地方可以申訴。 */
+export const claimTo = (env: Record<string, string | undefined> = process.env): string | null => mailbox(env.CLAIM_EMAIL);
 /** 輸入驗證碼那一頁，按下確認或重寄之後的說明。換了新版時 data 是 tick，畫面要給回去勾選的連結。開通可能已經成立、只是沒收到回覆時，data 是 login，畫面要給登入的連結。只看代碼，不會透露別人的統編或 Email 註冊過沒有。 */
 export function afterEnter(code: string): { error: string; data?: "login" | "tick" } {
   if (code === "agree_changed") return { error: say("signup_retick"), data: "tick" };
-  return { error: say(code), ...(["signup_expired", "signup_unsure", "tax_id_taken"].includes(code) && { data: "login" as const }) };
+  const to = code === "tax_id_taken" ? claimTo() : null;
+  return { error: say(code) + (to ? `如果你們公司沒有人註冊過，請寄信到 ${to}。` : ""), ...(["signup_expired", "signup_unsure", "tax_id_taken"].includes(code) && { data: "login" as const }) };
 }
 
 /**
