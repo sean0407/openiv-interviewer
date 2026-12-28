@@ -44,7 +44,9 @@ create table iv.alerts (
   last_at timestamptz not null,
   orders text[] not null default '{}' check (cardinality(orders) <= 20),
   sent_at timestamptz,
-  trying_at timestamptz
+  trying_at timestamptz,
+  -- 最近加過的批號：網站不確定上次有沒有提交時會用同一個批號再送，認得就不再加
+  batches uuid[] not null default '{}' check (cardinality(batches) <= 100)
 );
 alter table iv.alerts enable row level security;
 
@@ -291,15 +293,31 @@ end $$;
 -- 現在該不該寄：同一種一小時最多寄一次；寄到一半失敗的，5 分鐘後可以再試
 create function iv.alert_due(a iv.alerts, p_now timestamptz) returns boolean language sql immutable set search_path = pg_catalog, pg_temp as $$
   select a.count > 0 and coalesce(a.sent_at <= p_now - interval '1 hour', true) and coalesce(a.trying_at <= p_now - interval '5 minutes', true) $$;
-create function iv.alert_add(p_code text, p_trade_no text, p_now timestamptz) returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
-declare a iv.alerts; v_no text[] := array(select trade_no from iv.pay_orders where trade_no = p_trade_no);
+-- 一批一次加上去；同一批（p_batch）再送一次不會重複加。p_items 是 JSON：code, count, first_at, last_at, orders，
+-- 以及網站自己在資料庫連不上時寄過（sent_at）、試過（trying_at）的時間：count 可以是 0，只帶時間。一個代碼只能出現一次。
+-- 一律照代碼的順序鎖，兩台同時寫才不會互相等。回傳有沒有現在該寄的
+create function iv.alert_add(p_batch text, p_items text, p_now timestamptz) returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare i record; a iv.alerts; v_batch uuid := p_batch; v_due boolean := false;
 begin
-  insert into iv.alerts as x (code, count, first_at, last_at, orders)
-    values (case when p_code in ('db_down', 'db_error', 'page_error', 'ai_failed', 'ai_usage_lost', 'mail_failed', 'pay_config', 'pay_error', 'pay_stuck', 'sweep_stopped') then p_code else 'other' end, 1, p_now, p_now, v_no)
-    on conflict (code) do update set count = x.count + 1, first_at = case when x.count = 0 then p_now else x.first_at end, last_at = p_now,
-      orders = case when x.orders @> v_no or cardinality(x.orders) >= 20 then x.orders else x.orders || v_no end
-    returning * into a;
-  return iv.alert_due(a, p_now);
+  for i in
+    select case when x.code in ('db_down', 'db_error', 'page_error', 'ai_failed', 'ai_usage_lost', 'mail_failed', 'pay_config', 'pay_error', 'pay_stuck', 'sweep_stopped') then x.code else 'other' end as code,
+        x.count, x.first_at, x.last_at, x.sent_at, x.trying_at, array(select o.trade_no from iv.pay_orders o where o.trade_no = any (x.orders) order by o.trade_no limit 20) as orders
+      from jsonb_to_recordset(p_items::jsonb) as x(code text, count integer, first_at timestamptz, last_at timestamptz, orders text[], sent_at timestamptz, trying_at timestamptz)
+      order by x.code collate "C"
+  loop
+    insert into iv.alerts as x (code, count, first_at, last_at, orders, sent_at, trying_at, batches)
+      values (i.code, i.count, i.first_at, i.last_at, i.orders, i.sent_at, i.trying_at, array[v_batch])
+      on conflict (code) do update set
+        count = x.count + case when v_batch = any (x.batches) then 0 else excluded.count end,
+        first_at = case when x.count = 0 then excluded.first_at when excluded.count = 0 then x.first_at else least(x.first_at, excluded.first_at) end,
+        last_at = case when excluded.count = 0 then x.last_at else greatest(x.last_at, excluded.last_at) end,
+        orders = case when v_batch = any (x.batches) then x.orders else (x.orders || array(select o from unnest(excluded.orders) o where o <> all (x.orders)))[1:20] end,
+        sent_at = greatest(x.sent_at, excluded.sent_at), trying_at = greatest(x.trying_at, excluded.trying_at),
+        batches = case when v_batch = any (x.batches) then x.batches else (excluded.batches || x.batches)[1:100] end
+      returning * into a;
+    v_due := v_due or iv.alert_due(a, p_now);
+  end loop;
+  return v_due;
 end $$;
 -- 領出現在該寄的。寄成功要叫 alert_sent；沒叫就是沒寄成，次數留著，5 分鐘後再領得到
 create function iv.alert_take(p_now timestamptz) returns table (code text, count integer, first_at timestamptz, last_at timestamptz, orders text[]) language sql volatile security definer set search_path = pg_catalog, pg_temp as $$
