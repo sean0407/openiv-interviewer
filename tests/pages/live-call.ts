@@ -367,6 +367,57 @@ async function call(t: Pages) {
     await until("回到最新的字", end);
   });
 
+  await step("14 很矮的視窗（App 最小是 360x560，檢查到 360x480）：捲到哪裡、有沒有紅字、新的字進來，都看得到也按得到「開始收音」或「停止收音」；往上看的人不拉回去", async () => {
+    const id = await meet("最矮的視窗測試"), page = await open(id), later = page.getByRole("button", { name: "跳到最新的字" });
+    const all = Array.from({ length: 30 }, (_, i) => ({ client_id: randomUUID(), speaker: i % 2 ? "candidate" : "interviewer", text: `第 ${i} 句，一般長度的回答。`, start_ms: i * 1000, end_ms: i * 1000 + 900, saved: false }));
+    const hit = (name: string) => button(page, name).evaluate((e) => { const r = e.getBoundingClientRect(), mid = (r.left + r.right) / 2; return r.left >= 0 && r.right <= innerWidth && [r.top + 4, r.bottom - 4].every((y) => { const top = y >= 0 && y <= innerHeight ? document.elementFromPoint(mid, y) : null; return !!top && e.contains(top); }); });
+    const y = () => page.evaluate(() => scrollY), end = () => page.evaluate(() => scrollY + innerHeight >= document.documentElement.scrollHeight - 2);
+    const settle = () => page.evaluate(() => new Promise((r) => setTimeout(r, 300)));
+    const calm = { interview: id, way: "call", lines: all, partials: [], sending: "ok", waiting: 0, dropped: 0, problem: null, sides: { candidate: "ok", interviewer: "ok" } };
+    const cases: [string, string, object][] = [
+      ["開始", "開始收音", { phase: "idle" }],
+      ["開始-問不到", "開始收音", { phase: "idle", sides: null, problem: "consent_unknown", waiting: 3, sending: "offline" }],
+      ["開始-沒有麥克風", "開始收音", { phase: "idle", sides: null, problem: "no_device" }],
+      ["停止", "停止收音", { phase: "listening" }],
+      ["停止-最多字", "停止收音", { phase: "listening", problem: "lang_failed", waiting: 120, sending: "offline", sides: { candidate: "no_permission", interviewer: "no_permission" } }],
+      ["停止-面對面", "停止收音", { phase: "listening", way: "room", sides: null, problem: "lang_failed", waiting: 120, sending: "offline" }]
+    ];
+    const bad: string[] = [];
+    for (const [width, height] of [[320, 480], [360, 480], [375, 480], [360, 560]] as const) for (const [what, name, more] of cases) {
+      const at = `${what} ${width}x${height}`, see = async (where: string) => { if (!(await hit(name))) bad.push(`${at} ${where}`); };
+      await page.setViewportSize({ width, height });
+      await push(page, { ...calm, ...more });
+      if (name === "開始收音") await way(page).selectOption("call");
+      await button(page, name).waitFor();
+      // 先到最下面，再像人一樣往上捲
+      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+      await settle();
+      await see("最下面");
+      await page.screenshot({ path: `shots/call-short-${what}-end-${width}x${height}.png` });
+      await page.mouse.move(100, 60);
+      for (const [where, up] of [["中間", -500], ["最上面", -9000]] as const) {
+        await page.mouse.wheel(0, up);
+        await later.waitFor();
+        await settle();
+        await see(where);
+        const was = await y();
+        await push(page, { lines: [{ client_id: randomUUID(), speaker: "candidate", text: `又說了一句。${LONG}`, start_ms: 90_000, end_ms: 91_000, saved: false }], partials: [{ speaker: "candidate", text: LONG }] });
+        await settle();
+        if ((await y()) !== was) bad.push(`${at} ${where}：新的字把人拉走，${was} → ${await y()}`);
+        await see(`${where}，新的字進來後`);
+      }
+      await page.screenshot({ path: `shots/call-short-${what}-top-${width}x${height}.png` });
+      await later.click();
+      await until("回到最新的字", end);
+      await push(page, { partials: [{ speaker: "candidate", text: `${LONG}${LONG}` }] });
+      await settle();
+      if (!(await end())) bad.push(`${at}：沒有跟著最新的字`);
+      await see("跟著最新的字");
+      await push(page, { gone: await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("[data-line]")].map((e) => e.dataset.line)) });
+    }
+    assert.ok(!bad.length, bad.join("；"));
+  });
+
   await step("12 換語言：先顯示選的；換不成回到原本的，之後再選同一個或選回來都會送", async () => {
     const id = await meet("語言測試"), page = await open(id), lang = page.getByLabel("語言");
     await push(page, { interview: id, phase: "listening", way: "call", lang: "zh-TW", sides: { candidate: "ok", interviewer: "ok" } });

@@ -203,20 +203,23 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
           {partials.map((p) => <p key={p.speaker} aria-live="off" className={`long ${css.partial}`}><strong>{SPEAKER[p.speaker]}：</strong>{p.text}</p>)}
         </div>
       </section>
-      <div className={css.panel}>
-        {away && <button type="button" className={css.latest} onClick={back}>跳到最新的字</button>}
+      {/* 平常整塊貼在底部；視窗很矮時只有 panel 貼著，紅字跟著內容捲（見 CSS），按鈕才不會被擠出去，也不會蓋住名字 */}
+      <div className={css.foot}>
         {(said || failed) && (
           <div role="alert" className={`note bad ${css.alert}`}>
             {said && <p><strong>{said.what}</strong>{said.next}</p>}
             {failed && <p>{failed}</p>}
           </div>
         )}
-        {(settings || signIn) && <div className={css.buttons}>
-          {signIn && <button type="button" onClick={() => send("desk_sign_in")}>重新登入</button>}
-          {settings && <button type="button" onClick={() => send("desk_settings", settings === "sound" ? { what: "sound" } : undefined)}>打開系統設定</button>}
-          {(denied || deaf) && <button type="button" onClick={recheck}>我改好了</button>}
-        </div>}
-        {controls()}
+        <div className={css.panel}>
+          {away && <button type="button" className={css.latest} onClick={back}>跳到最新的字</button>}
+          {(settings || signIn) && <div className={css.buttons}>
+            {signIn && <button type="button" onClick={() => send("desk_sign_in")}>重新登入</button>}
+            {settings && <button type="button" onClick={() => send("desk_settings", settings === "sound" ? { what: "sound" } : undefined)}>打開系統設定</button>}
+            {(denied || deaf) && <button type="button" onClick={recheck}>我改好了</button>}
+          </div>}
+          {controls()}
+        </div>
       </div>
     </div>
   );

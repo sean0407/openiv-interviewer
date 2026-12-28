@@ -28,10 +28,14 @@
 .by select:hover { border-color: var(--edge); }
 .partial { padding-left: var(--s3); border-left: 3px solid var(--ok); }
 
-.panel { position: sticky; bottom: 0; z-index: 1; display: flex; flex-direction: column; gap: var(--s2); margin-inline: calc(-1 * var(--s4)); padding: var(--s3) var(--s4) calc(var(--s3) + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--edge); }
-.panel:empty { display: none; }
-/* 視窗很矮、又有紅字時，貼在底部會蓋住應徵者的名字，改成跟著內容捲；收音中還是貼著，停止鈕要一直在 */
-@media (max-height: 520px) { .panel:has(.alert):not(:has(.now)) { position: relative; } }
+.foot, .panel { display: flex; flex-direction: column; gap: var(--s2); }
+.foot { position: sticky; bottom: 0; z-index: 1; margin-inline: calc(-1 * var(--s4)); padding: var(--s3) var(--s4) calc(var(--s3) + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--edge); }
+.foot:has(> .panel:only-child:empty) { display: none; }
+/* 視窗很矮、又有紅字時，整塊貼在底部會蓋住應徵者的名字：紅字跟著內容捲，按鈕那一塊照樣貼著。不能整塊都不貼，人往上捲就按不到按鈕 */
+@media (max-height: 520px) {
+  .foot:has(> .alert) { display: contents; }
+  .foot > .alert + .panel { position: sticky; bottom: 0; z-index: 1; margin-inline: calc(-1 * var(--s4)); padding: var(--s3) var(--s4) calc(var(--s3) + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--edge); }
+}
 .alert { max-height: 30svh; overflow-y: auto; }
 .alert strong { display: block; font-weight: 600; }
 .latest { position: absolute; right: var(--s4); bottom: calc(100% + var(--s2)); background: var(--card); }
