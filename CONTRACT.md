@@ -451,7 +451,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
   - 本機：`IV_FAKE_LEGAL` 是一個 JSON 檔（和 `TEXTS` 同樣子，可以有 `測試用`），每次重新讀，讀不到或不完整是 `missing`；沒設就是 `off`，不擋。
 - `missing` 時網站照常啟動（應徵者還要能撤回），但是不能註冊（`signup_off`，不碰資料庫、不寄信），誰都不能同意，所以公司的人都不能輸入（`legal_missing`）。啟動時 `checkLegal()` 記一行 `[legal]` 與欄位名稱。
 
-**在伺服器擋**：`context()`、`forForm()`、`desk()` 預設都擋，新的頁面、動作、網址不用記得加。先核對登入與公司，再看同意，然後才做事、問 AI 或說內容哪裡不對。頁面轉到 `/agree`。
+**在伺服器擋**：`context()`、`forForm()`、`desk()` 預設都擋，新的頁面、動作、網址不用記得加；不擋的要自己寫明（`core/session.ts` 的 `Open`，頁面的 `<Shell open>` 給一樣的值）。`signedIn()` 不看同意，只給選公司與允許 App 登入用。先核對登入與公司，再看同意，然後才做事、問 AI 或說內容哪裡不對。頁面轉到 `/agree`。
 | 狀況 | 代碼 |
 |---|---|
 | 自己還沒同意現在這一版；或我是管理員而公司那一份還沒同意 | `agree_first` |
@@ -463,7 +463,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 - 動作：登入、登出、切換公司、允許 App 登入、登出電腦、結案、刪除應徵者、代為撤回同意、作廢連結、停止使用的全部、註冊與應徵者的動作。
 - 網址：結案與公司的匯出、`/api/desk/token`、`/api/desk/session`、Google 登入、各個排程與付款通知。
 
-**換了新版**：下一次使用就要再同意，沒有寬限期。以前同意過舊版的人（自己和公司兩份都要有過），已經開始的那一場可以做完：App 的查詢、重送開始、存字、改說話的人、結束，網頁的那一場面試、結束、改說話的人。還沒開始的不能開始，其他都要先同意。從來沒同意過的，進行中的也不行。`missing` 時也照這樣算，舊的不作廢。
+**換了新版**：下一次使用就要再同意，沒有寬限期。以前同意過舊版的人（自己和公司兩份都要有過），已經開始的那一場可以做完：App 的查詢、重送開始、存字、改說話的人、結束，網頁的那一場面試、結束、改說話的人。還沒開始的不能開始，其他都要先同意。從來沒同意過的，進行中的也不行。`missing` 時也照這樣算，舊的不作廢。只限指派給自己的那一場；結束後再留一小時，讓最後幾句送得到、畫面看得到已經結束，之後就和其他的一樣要先同意（`core/legal.ts` 的 `blocked`）。
 
 **`/agree`**
 - 直接看得到全文與版本，純文字，不用點開；`/legal` 不用登入也能重看。都回 200；不需要同意的人打開 `/agree`，寫已經同意。
@@ -951,5 +951,5 @@ idle(): Promise<void>;                                           // 所有還沒
 驗收：`node tests/ops-verify.ts`，全過才印 `VERIFY cases=N`。
 
 ## 範圍
-`db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`scripts/`、`components/`、`next.config.mjs`、`proxy.ts`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
+`db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`core/legal.ts`、`core/legal-text.ts`、`app/agree/`、`app/legal/`、`scripts/`、`components/`、`next.config.mjs`、`proxy.ts`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
 `ivw:jobs`→`app/jobs/`、`core/standards.ts`；`ivw:candidates`→`app/candidates/`、`app/c/`、`core/candidates.ts`；`ivw:live`→`app/api/desk/`、`app/interviews/`、`core/live.ts`；`ivw:desktop`→`desktop/`；`ivw:score`→`app/scores/`、`core/scores.ts`；`ivw:decide`→`app/compare/`、`core/decisions.ts`；`ivw:quota`→`core/quota.ts`；`ivw:pay`→`app/pay/`、`core/pay.ts`；`ivw:signup`→`app/signup/`、`core/signup.ts`；`ivw:closing`→`app/closing/`、`core/closing.ts`，以及首頁、應徵者名單與應徵者頁連到它的連結；`ivw:ops`→`scripts/ops.ts`、`scripts/restore*`、`core/alert.ts`（沒有 `app/ops/`）。各自的測試是 `tests/<名稱>*.test.ts` 與 `tests/pages/<名稱>*.ts`，伺服器動作放在各自資料夾的 `actions.ts`。

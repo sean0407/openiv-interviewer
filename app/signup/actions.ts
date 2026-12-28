@@ -22,12 +22,12 @@ async function waiting(f: FormData): Promise<Waiting | null> {
 
 /** 填表送出。成功（包括信沒寄出）就轉到 /signup/code。 */
 export async function apply(f: FormData): Promise<Result> {
-  const form = { company: f.get("company"), tax: f.get("tax"), email: f.get("email"), name: f.get("name") };
+  const form = { company: f.get("company"), tax: f.get("tax"), email: f.get("email"), name: f.get("name"), agreed: f.get("agreed") };
   const r = await start(await deps(), form);
   if (!r.ok) return { error: say(r.code) };
   // 收下的欄位一定是文字。去掉多餘的空白，cookie 才不會超過 4 KB 被瀏覽器丟掉
-  const { company, tax, name } = form as Waiting["form"];
-  await keep({ token: r.token, email: r.email, sent: r.sent, form: { company: company.trim(), tax: tax.normalize("NFKC").replace(/[\s-]/g, ""), email: r.email, name: name.trim() } });
+  const { company, tax, name, agreed } = form as Waiting["form"];
+  await keep({ token: r.token, email: r.email, sent: r.sent, form: { company: company.trim(), tax: tax.normalize("NFKC").replace(/[\s-]/g, ""), email: r.email, name: name.trim(), ...(agreed && { agreed }) } });
   redirect("/signup/code");
 }
 /** 輸入驗證碼。 */

@@ -37,10 +37,10 @@ function Close({ p }: { p: Person }) {
 }
 
 export default async function One({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params, { run, inApp } = await context();
+  const { id } = await params, { run, inApp } = await context(true);
   const p = await run((q) => person(q, id)).catch((e) => { if (e instanceof UserError) notFound(); throw e; });
   return (
-    <Shell>
+    <Shell open>
       <div>
         <div className="head"><h1>{p.name}</h1><span className={`chip ${TONE[p.status]}`}>{STATUS[p.status]}</span></div>
         <p>應徵：{p.job_title}</p>

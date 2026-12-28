@@ -21,12 +21,12 @@ const now = (p: Person) => (p.status === "closed" ? (p.kept ? "同意留用" : p
 const owing = (p: Person) => (p.locked ? "你還沒交評分" : p.owing[0] ? `還沒交評分：${p.owing.map((o) => o.name ?? "已離開的成員").join("、")}` : "");
 
 export default async function Closing({ searchParams }: { searchParams: Promise<{ deleted?: string }> }) {
-  const { deleted } = await searchParams, { run, here } = await context();
+  const { deleted } = await searchParams, { run, here } = await context(true);
   const { jobs, people } = await run(overview);
   const leads = jobs.some((j) => j.mine), busy = jobs.filter((j) => j.still_open || j.waiting || j.disabled || j.asked);
   if (!here.is_admin && !leads) notFound();
   return (
-    <Shell>
+    <Shell open>
       <h1>結案與刪除</h1>
       {deleted !== undefined && <p role="status" className="note ok">已刪除這位應徵者的資料。</p>}
       {leads && !people[0] && <p className="card">目前沒有要處理的應徵者。</p>}

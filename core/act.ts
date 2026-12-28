@@ -2,7 +2,7 @@
 import { revalidatePath } from "next/cache";
 import { as, type Query } from "./db.ts";
 import { codeOf, messageOf } from "./errors.ts";
-import { forForm, forLeaveForm } from "./session.ts";
+import { forForm, forLeaveForm, type Open } from "./session.ts";
 
 /** 給畫面的結果：error 或 ok 是一句話；problems 是內容哪裡有問題，data 是動作明確要交給畫面的值。 */
 export type Result<D = unknown, P = unknown> = { error?: string; ok?: string; problems?: P[]; data?: D };
@@ -42,14 +42,14 @@ async function settle<R>(ok: string, open: () => Promise<(f: (q: Query) => Promi
 }
 
 type Me = { me: string; tenant: string };
-/** 登入的人用。f 在資料庫交易裡執行，不能在裡面等 AI（問 AI 用 core/ask.ts）。 */
-export const act = <R,>(ok: string, form: FormData, f: (q: Query, who: Me) => Promise<R>) => staff(ok, form, f, false);
+/** 登入的人用。還沒同意說明與條款的一律擋下，open 是例外（core/session.ts）。f 在資料庫交易裡執行，不能在裡面等 AI（問 AI 用 core/ask.ts）。 */
+export const act = <R,>(ok: string, form: FormData, f: (q: Query, who: Me) => Promise<R>, open?: Open) => staff(ok, form, f, false, open);
 /** 和 act 一樣，但桌面 App 的登入不能做（代碼 browser_only）：成員管理、購買與退款、發布告知頁、允許別的 App 登入、登出電腦。 */
-export const actInBrowser = <R,>(ok: string, form: FormData, f: (q: Query, who: Me) => Promise<R>) => staff(ok, form, f, true);
-async function staff<R>(ok: string, form: FormData, f: (q: Query, who: Me) => Promise<R>, browserOnly: boolean): Promise<ResultOf<R>> {
+export const actInBrowser = <R,>(ok: string, form: FormData, f: (q: Query, who: Me) => Promise<R>, open?: Open) => staff(ok, form, f, true, open);
+async function staff<R>(ok: string, form: FormData, f: (q: Query, who: Me) => Promise<R>, browserOnly: boolean, open?: Open): Promise<ResultOf<R>> {
   let who: Me;
   return settle(ok, async () => {
-    const c = await forForm(form.get("tenant"), browserOnly);
+    const c = await forForm(form.get("tenant"), browserOnly, open);
     who = c.who;
     return c.run;
   }, (q) => f(q, who));

@@ -129,7 +129,12 @@ export const MESSAGES: Record<string, string> = {
   leave_started: "已經開始刪除，不能取消了。",
   export_expired: "這次匯出已經超過 24 小時，不能再下載。請重新產生一次。",
   export_changed: "產生之後資料有變動，這幾份接不起來。請重新產生一次。",
-  company_deleted: "這家公司的資料已經刪除，不能恢復或更改。"
+  company_deleted: "這家公司的資料已經刪除，不能恢復或更改。",
+  agree_first: "要先看過並同意 OpenSaid 的說明與條款，才能繼續，這次沒有儲存。請先複製你的內容，再重新整理。",
+  agree_admin: "公司的管理員還沒有代表公司同意資料處理約定，所以還不能使用，這次沒有儲存。請先複製你的內容，再請管理員登入處理。",
+  agree_tick: "還沒有勾選同意，所以沒有送出。請看過說明與條款，勾選之後再按一次。",
+  agree_changed: "說明與條款剛換了新版，所以沒有送出。請重新整理，或回到勾選的那一頁，看過新版再勾選一次。",
+  legal_missing: "OpenSaid 的說明與條款還沒準備好，所以暫時不能使用，這次沒有儲存。請先複製你的內容，晚一點再試。"
 };
 
 export class UserError extends Error {

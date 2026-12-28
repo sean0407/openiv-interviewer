@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { cache } from "react";
 import { as, type Query } from "./db.ts";
 import { UserError } from "./errors.ts";
+import { blocked } from "./legal.ts";
 import { devAllowed, isFresh, open, seal, type Session } from "./token.ts";
 
 const HOURS = 12;
@@ -45,16 +46,21 @@ const current = cache(async () => {
 });
 const enter = <W extends { me: string; tenant: string }>(who: W) => ({ who, run: <T,>(f: (q: Query) => Promise<T>) => as(who, f) });
 
-/** 頁面用：沒登入或沒有公司就轉走。 */
+/** 沒同意說明與條款也能用的（CONTRACT.md「在伺服器擋」列的那些）：true 是一律可以；interview 是換了新版時，進行中的那一場做得完。沒寫就是要擋。 */
+export type Open = true | { interview: unknown };
+const stopped = cache((me: string, tenant: string, interview?: unknown) => as({ me, tenant }, (q) => blocked(q, interview)));
+
+/** 頁面用：沒登入或沒有公司就轉走。這裡不看同意了沒有，一般的頁面要用 context()。 */
 export async function signedIn() {
   const s = (await current()) ?? redirect("/login");
   if (!s.all[0]) redirect("/login?error=not_allowed");
   return s;
 }
-/** inApp：桌面 App 的登入。管理的頁面在 App 裡不能用，看到它就改畫 components/browser-only.tsx。 */
-export async function context() {
+/** inApp：桌面 App 的登入。管理的頁面在 App 裡不能用，看到它就改畫 components/browser-only.tsx。還沒同意說明與條款就轉到 /agree，open 是例外。 */
+export async function context(open?: Open) {
   const { me, all, here, device } = await signedIn();
   if (!here) redirect("/choose");
+  if (open !== true && (await stopped(me, here.tenant_id, open?.interview))) redirect("/agree");
   return { here, all, inApp: device !== undefined, ...enter({ me, tenant: here.tenant_id }) };
 }
 /** 停止使用那一頁：公司停權也進得來，所以不看 my_tenants，只看我管理哪幾家。沒登入是 null。 */
@@ -75,11 +81,13 @@ export async function forLeaveForm(tenant: unknown, needFresh = false) {
   if (needFresh && !s.fresh) throw new UserError("login_again");
   return enter({ me: s.me, tenant: at.tenant_id });
 }
-/** 表單用：不轉走，讓畫面留著使用者打的字。表單是替哪家公司開的，就只能寫進那一家。browserOnly：App 的登入不能做的事。 */
-export async function forForm(tenant: unknown, browserOnly = false) {
+/** 表單用：不轉走，讓畫面留著使用者打的字。表單是替哪家公司開的，就只能寫進那一家。browserOnly：App 的登入不能做的事。open：沒同意說明與條款也能做的。 */
+export async function forForm(tenant: unknown, browserOnly = false, open?: Open) {
   const s = await current();
   if (!s) throw new UserError("signed_out");
   if (browserOnly && s.device) throw new UserError("browser_only");
   if (!s.here || s.here.tenant_id !== tenant) throw new UserError("other_company");
+  const why = open === true ? null : await stopped(s.me, s.here.tenant_id, open?.interview);
+  if (why) throw new UserError(why);
   return enter({ me: s.me, tenant: s.here.tenant_id });
 }

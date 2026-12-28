@@ -6,7 +6,7 @@ import { forForm } from "../../../../core/session.ts";
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }): Promise<Response> {
   if (!sameSite(request)) return no("forbidden");
   try {
-    const sent = await fields(request), { id } = await params, { run } = await forForm(sent.get("tenant"), true);
+    const sent = await fields(request), { id } = await params, { run } = await forForm(sent.get("tenant"), true, true);
     return send(await run((q) => exportFile(q, id, sent.get("kind"))));
   } catch (e) {
     return failed(e);

@@ -2,7 +2,8 @@
 // 紀錄只由 codeOf 寫代碼，不寫內容與憑證。
 import { tell } from "../../../core/alert.ts";
 import { as, type Query } from "../../../core/db.ts";
-import { codeOf, messageOf } from "../../../core/errors.ts";
+import { codeOf, messageOf, UserError } from "../../../core/errors.ts";
+import { blocked } from "../../../core/legal.ts";
 import { deviceOwner, deviceRevoked, type Staff } from "../../../core/live.ts";
 
 const STATUS: Record<string, number> = { signed_out: 401, not_found: 404, state: 400, refused: 400, bad_mode: 400, bad_speaker: 400, "40P01": 503, unavailable: 503 };
@@ -51,10 +52,14 @@ export async function read(request: Request): Promise<Record<string, unknown>> {
 type At<P> = { params: Promise<P> };
 /** auth：這次帶來的裝置憑證，只用來問是哪一台。listening：App 說麥克風正開著（?listening=1），其他值都不算 */
 type Asked = { q: Query; who: Staff; auth: string | null; listening: boolean; id: string; line: string; body: Record<string, unknown> };
-/** 先核對憑證再讀內容；f 在一個交易裡執行，回傳要給 App 的內容。after 在交易外整理回覆。 */
+/** 先核對憑證再讀內容，再看同意了說明與條款沒有（進行中的那一場例外，見 core/legal.ts 的 blocked）；f 在一個交易裡執行，回傳要給 App 的內容。after 在交易外整理回覆。 */
 export const desk = <R extends object, P extends { id?: string; line?: string } = object>(f: (a: Asked) => Promise<R>, after: (r: R) => object = (r) => r) => (request: Request, at: At<P>) =>
   reply(async () => {
     const auth = request.headers.get("authorization"), who = await deviceOwner(auth), listening = new URL(request.url).searchParams.get("listening") === "1";
     const { id = "", line = "" }: { id?: string; line?: string } = (await at.params) ?? {}, body = request.method === "GET" ? {} : await read(request);
-    return say(after(await as(who, (q) => f({ q, who, auth, listening, id, line, body }))));
+    return say(after(await as(who, async (q) => {
+      const why = await blocked(q, id);
+      if (why) throw new UserError(why);
+      return f({ q, who, auth, listening, id, line, body });
+    })));
   }, request.headers.get("authorization"));
