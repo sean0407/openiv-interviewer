@@ -185,35 +185,39 @@ try {
     ok(`登入後的 ${pages.length} 頁：標頭與原始碼`);
     // 臨時：一條一條拿掉樣式，找出 WebKit 開評分頁為什麼會卡，查完就拿掉
     if (webkit) {
-      const path = pages.find((x) => /^\/scores\/./.test(x))!, html = await (await fetch(base + path, { headers: { cookie: `iv_session=${state.cookies[0]!.value}` } })).text();
-      const files = [...new Set([...html.matchAll(/\/_next\/static\/[^"\\]+?\.css/g)].map((m) => m[0]))], bare = html.replace(/<script[\s\S]*?<\/script>/g, "").replace(/<link[^>]*>/g, "");
+      const path = pages.find((x) => /^\/scores\/./.test(x))!;
+      const html = await (await fetch(base + path, { headers: { cookie: `iv_session=${state.cookies[0]!.value}` } })).text(), files = [...new Set([...html.matchAll(/\/_next\/static\/[^"\\]+?\.css/g)].map((m) => m[0]))];
       const blocks = (css: string) => { const out: string[] = []; let deep = 0, from = 0; for (let i = 0; i < css.length; i++) { if (css[i] === "{") deep++; else if (css[i] === "}" && --deep === 0) { out.push(css.slice(from, i + 1).trim()); from = i + 1; } } return out; };
       const flat = (css: string): string[] => blocks(css).flatMap((x) => { const m = /^(@(?:media|supports|layer)[^{]*)\{([\s\S]*)\}$/.exec(x); return m ? flat(m[2]!).map((y) => `${m[1]}{${y}}`) : [x]; });
-      const css = (await Promise.all(files.map(async (f) => (await fetch(base + f)).text()))).join("\n");
+      // 每條前面記是哪個檔案的，放回原本那個檔案
+      const all = (await Promise.all(files.map(async (f, i) => flat(await (await fetch(base + f)).text()).map((x) => `${i}|${x}`)))).flat(), began = Date.now();
       let tries = 0;
-      const once = async (body: string, style: string) => {
+      const one = async (items: string[] | null, more: { js?: boolean; noScript?: boolean } = {}) => {
         tries++;
-        const b = (await safari(""))!, page = await (await b.newContext({ javaScriptEnabled: false })).newPage();
-        await page.route("**/*", (r) => r.request().resourceType() === "document" ? r.fulfill({ contentType: "text/html; charset=utf-8", body: body.replace("</head>", () => `<style>${style}</style></head>`) }) : r.abort());
-        const ok = await page.goto("http://probe.test/", { waitUntil: "load", timeout: 4000 }).then(() => true, () => false);
-        await Promise.race([b.close(), new Promise((r) => setTimeout(r, 3000))]);
+        const b = (await safari(""))!, ctx = await b.newContext({ storageState: state, javaScriptEnabled: more.js !== false }), page = await ctx.newPage();
+        if (items) await ctx.route(/\.css/, (r) => { const n = files.indexOf(new URL(r.request().url()).pathname); return r.fulfill({ contentType: "text/css; charset=utf-8", body: items.filter((x) => x.startsWith(`${n}|`)).map((x) => x.slice(x.indexOf("|") + 1)).join("\n") }); });
+        if (more.noScript) await ctx.route(/\.js/, (r) => r.abort());
+        const ok = await page.goto(base + path, { waitUntil: "load", timeout: 5000 }).then(() => Promise.race([page.evaluate(() => 1).then(() => true, () => false), new Promise<boolean>((r) => setTimeout(r, 2000, false))]), () => false);
+        await Promise.race([b.close(), new Promise((r) => setTimeout(r, 2000))]);
         return !ok;
       };
+      // 會卡的試一次就知道；沒卡的多試一次，免得看錯
+      const once = async (items: string[]) => (await one(items)) || (await one(items));
+      for (const [name, items, more] of [["照舊", null, {}], ["樣式由這裡給", all, {}], ["不跑 JS", null, { js: false }], ["擋掉 JS 檔", null, { noScript: true }], ["沒有樣式", [], {}]] as const) console.log(`  probe ${name}：${await one(items as string[] | null, more) ? "卡" : "沒卡"} ${await one(items as string[] | null, more) ? "卡" : "沒卡"}`);
+      if (!(await once(all))) throw new Error("臨時：樣式由這裡給就不卡，縮不了");
       const small = async (items: string[], bad: (x: string[]) => Promise<boolean>) => {
-        for (let n = 2; items.length > 1;) {
+        for (let n = 2; items.length > 1 && Date.now() - began < 720_000;) {
           const size = Math.ceil(items.length / n); let cut = false;
           for (let i = 0; i < items.length; i += size) { const rest = [...items.slice(0, i), ...items.slice(i + size)]; if (await bad(rest)) { items = rest; n = Math.max(n - 1, 2); cut = true; break; } }
           if (!cut) { if (size === 1) break; n = Math.min(n * 2, items.length); }
         }
         return items;
       };
-      const all = flat(css);
-      console.log(`  probe 只有原始碼與樣式也會卡：${await once(bare, css)}；拆開再合起來：${await once(bare, all.join("\n"))}；沒有樣式：${await once(bare, "")}；共 ${all.length} 條`);
-      let rules = await small(all, (x) => once(bare, x.join("\n")));
+      let rules = await small(all, (x) => once(x));
       console.log(`  probe 最少的樣式（試了 ${tries} 次）：\n${rules.map((x) => `  probe   ${x}`).join("\n")}`);
       for (let i = 0; i < rules.length; i++) {
         const m = /^([\s\S]*\{)([^{}]*)(\}+)$/.exec(rules[i]!); if (!m) continue;
-        const say = (d: string[]) => m[1] + d.join(";") + m[3], d = await small(m[2]!.split(";").filter(Boolean), (x) => once(bare, rules.map((r, j) => (j === i ? say(x) : r)).join("\n")));
+        const say = (d: string[]) => m[1] + d.join(";") + m[3], d = await small(m[2]!.split(";").filter(Boolean), (x) => once(rules.map((r, j) => (j === i ? say(x) : r))));
         rules = rules.map((r, j) => (j === i ? say(d) : r));
       }
       console.log(`  probe 最少的宣告（試了 ${tries} 次）：\n${rules.map((x) => `  probe   ${x}`).join("\n")}`);
