@@ -1,57 +1,30 @@
 // 兩個人真的同時改：真的 Postgres、多條連線、網站身分。PGlite 一次只跑一個交易，測不出「先比對再寫入」中間的空隙。
 // 做法：第一個交易寫完先不提交，第二個交易這時才開始，等它卡住（或跑完）再放行。寫功能的人不能改這個檔。
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import EmbeddedPostgres from "embedded-postgres";
-import postgres from "postgres";
+import type postgres from "postgres";
 import { fakeAi } from "../core/ai.ts";
 import { as, type Db, type Query, type Row } from "../core/db.ts";
 import { codeOf } from "../core/errors.ts";
 import * as s from "../core/standards.ts";
 import { drafted, kit, reply, skills } from "./jobs-kit.ts";
+import { openPostgres } from "./quota-kit.ts";
 
-let dir: string, port: number, server: EmbeddedPostgres;
-let root: postgres.Sql, ownerSql: postgres.Sql, appSql: postgres.Sql, owner: Db, app: Db;
-const connect = (username: string, database: string, max: number) =>
-  postgres({ host: "127.0.0.1", port, username, password: "test-only", database, max, onnotice: () => {}, connection: { lock_timeout: 4000, statement_timeout: 5000 } });
+let pg: Awaited<ReturnType<typeof openPostgres>>;
+let root: postgres.Sql, owner: Db, app: Db;
+const connect = (username: string, max: number) => pg.link(username, { max, prepare: true, connection: { lock_timeout: 4000, statement_timeout: 5000 } });
 const asDb = (sql: postgres.Sql): Db => ({
   tx: (run) => sql.begin((t) => run(async (text, params) => [...(await t.unsafe(text, (params ?? []) as any[]))] as Row[])) as Promise<any>,
   end: () => sql.end()
 });
 before(async () => {
-  dir = mkdtempSync(join(tmpdir(), "iv-jobs-"));
-  port = await new Promise<number>((resolve, reject) => {
-    const x = createServer().once("error", reject);
-    x.listen(0, "127.0.0.1", () => { const p = (x.address() as AddressInfo).port; x.close(() => resolve(p)); });
-  });
-  server = new EmbeddedPostgres({
-    databaseDir: join(dir, "data"), port, user: "postgres", password: "test-only", persistent: false, initdbFlags: ["--encoding=UTF8", "--locale=C"],
-    postgresFlags: ["-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories=", "-c", "fsync=off", "-c", "deadlock_timeout=200ms"], onLog: () => {}, onError: () => {}
-  });
-  await server.initialise();
-  await server.start();
-  root = connect("postgres", "postgres", 2);
-  await root.unsafe("create role iv_boss login password 'test-only' nosuperuser createrole createdb nobypassrls noreplication");
-  await root.unsafe("create database iv owner iv_boss");
-  ownerSql = connect("iv_boss", "iv", 4);
-  owner = asDb(ownerSql);
-  const folder = join(process.cwd(), "db");
-  for (const name of readdirSync(folder).filter((f) => /^\d+_.*\.sql$/.test(f)).sort()) await ownerSql.begin((t) => t.unsafe(readFileSync(join(folder, name), "utf8")));
-  await ownerSql.unsafe("create role iv_login login noinherit password 'test-only'");
-  await ownerSql.unsafe("grant iv_app to iv_login");
-  appSql = connect("iv_login", "iv", 8);
-  app = asDb(appSql);
+  pg = await openPostgres();
+  root = pg.root;
+  owner = asDb(connect("iv_boss", 4));
+  app = asDb(connect("iv_login", 8));
 }, { timeout: 20000 });
-after(async () => {
-  await Promise.all([appSql?.end({ timeout: 2 }), ownerSql?.end({ timeout: 2 }), root?.end({ timeout: 2 })]);
-  await server?.stop();
-  if (dir) rmSync(dir, { recursive: true, force: true });
-});
+after(() => pg?.close());
 
 const k = kit(() => owner, () => app);
 type Step = (q: Query) => Promise<unknown>;
@@ -66,7 +39,7 @@ async function race(who: s.Staff, first: Step, second: Step) {
     let done = false;
     b = as(who, second, app).then((r) => ({ ok: (r as { ok?: boolean }).ok !== false, code: "" }), (e) => ({ ok: false, code: codeOf(e) })).finally(() => { done = true; });
     for (let i = 0; i < 300 && !done; i++) {
-      if ((await root`select 1 from pg_stat_activity where datname = 'iv' and wait_event_type = 'Lock'`).length) break;
+      if ((await root`select 1 from pg_stat_activity where datname = ${pg.database} and wait_event_type = 'Lock'`).length) break;
       await sleep(10);
     }
   } finally {
