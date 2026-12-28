@@ -151,8 +151,11 @@ test("一家鎖不到、一家太慢：都不擋後面的公司；留下代碼�
     const second = await go(60_000);
     assert.deepEqual([second.deleted, second.more, await k.status(next)], [1, true, "deleted"], "好的要先做");
     const third = await go(3000);
-    assert.deepEqual([third.deleted, third.failed, third.more, third.codes, await code(last)], [0, 2, false, ["57014"], "57014"], "每一家只試一次，不能一直繞");
-    assert.equal((await k.counts(slow.tenant)).candidates, 1, "整批退回");
+    assert.deepEqual([third.deleted, third.failed, third.more, third.codes, await code(last)], [0, 2, true, ["57014"], "57014"], "兩家都還有小批可以試");
+    const fourth = await go(3000), fifth = await go(3000);
+    assert.deepEqual([fourth.deleted, fourth.failed, fourth.more, fourth.codes], [0, 2, true, ["57014"]], "另一家的小批還沒試");
+    assert.deepEqual([fifth.deleted, fifth.failed, fifth.more, fifth.codes], [0, 2, false, ["57014"]], "每一家只試整批、小批各一次，不能一直繞");
+    for (const x of [slow, last]) assert.equal((await k.counts(x.tenant)).candidates, 1, "整批退回");
   } finally { await k.sys("drop trigger test_slow on iv.jobs"); await k.sys("drop function iv.test_slow()"); }
   assert.deepEqual(await l.sweep(k.job(), null), { deleted: 2, waiting: 0, failed: 0, done: true });
 });

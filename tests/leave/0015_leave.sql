@@ -31,6 +31,8 @@ create table iv.leavings (
   -- 上一次刪不動的時間與代碼（SQLSTATE）。只有代碼：錯誤內容可能帶到個資。刪完或取消就清掉
   failed_at timestamptz,
   failed_code text check (failed_code ~ '^[0-9A-Z]{5}$'),
+  -- 上一次是小批（最多 20 位）也太慢：這次排程不再試它。整批太慢的還是 false，同一次接著用小批試
+  failed_small boolean not null default false,
   check (canceled_at is null or (done_at is null and mark is null)),
   check (done_at is null or (asked_by is null and canceled_by is null)),
   foreign key (tenant_id, asked_by) references iv.memberships (tenant_id, account_id),
@@ -474,7 +476,8 @@ end $$;
 -- 刪一家的一批，刪完回 true；還有剩回 false，再叫會接著做。只給 iv.leave_run 用，公司要已經是 deleting。
 -- 一批最多 p_limit 位應徵者，而且總共約 p_limit × 100 列（至少 2000）：大公司的逐字稿、稽核有幾十萬列，一次刪會超過時間上限，整批退回，永遠刪不完。
 -- 順序不能換：後面的被前面的指著；稽核最後，因為上面每刪一列都會寫一筆
-create function iv.leave_purge(p_tenant uuid, p_limit integer) returns boolean language plpgsql set search_path = pg_catalog, pg_temp as $$
+-- 每次重新想怎麼查：同一條連線先刪過小公司，資料庫會記住「資料很少」時的查法，拿來刪大公司就每刪一列都翻一遍整張表
+create function iv.leave_purge(p_tenant uuid, p_limit integer) returns boolean language plpgsql set search_path = pg_catalog, pg_temp set plan_cache_mode = force_custom_plan as $$
 declare v_ids uuid[]; v_left integer := greatest(p_limit * 100, 2000); v_n integer; t text;
 begin
   if not iv.purging(p_tenant) then raise exception 'refused'; end if;
@@ -522,17 +525,19 @@ begin
 end $$;
 -- 排程叫的。一次一家公司的一批（最多 p_limit 位應徵者），more 是 true 就再叫一次；中斷再叫會接著做。
 -- waiting 是到期了但付款還沒處理完的，failed 是現在刪不動的有幾家（那一批整個退回，不擋別家），codes 是它們的 SQLSTATE；都看最後一次的數字。
--- 鎖最多等 5 秒。刪不動的下次排在最後面，好的先刪。時間到（57014）也記下來：這次呼叫的時間已經用完，馬上回，別家在下一次呼叫做；那一家之後一批最多 20 位。
+-- 鎖最多等 5 秒。刪不動的下次排在最後面，好的先刪。時間到（57014）也記下來：這次呼叫的時間已經用完，馬上回，別家在下一次呼叫做；那一家之後一批最多 20 位，
+-- 而且只剩它也會再叫（more 是 true），不用等隔天。小批也太慢才停。
 -- p_keep_years：付款與發票留幾年，null 是不刪（年限待法務）
 create function iv.leave_run(p_limit integer default 200, p_keep_years integer default null) returns table (deleted integer, waiting integer, failed integer, more boolean, codes text[])
 language plpgsql security definer set search_path = pg_catalog, pg_temp set lock_timeout = '5s' as $$
-declare c record; v_now timestamptz := clock_timestamp(); v_code text; v_did boolean := false; v_orders uuid[]; v_stuck uuid[] := '{}';
+declare c record; v_now timestamptz := clock_timestamp(); v_limit integer; v_code text; v_did boolean := false; v_orders uuid[]; v_stuck uuid[] := '{}';
 begin
   if (p_limit between 1 and 1000) is not true or p_keep_years not between 1 and 50 then raise exception 'refused'; end if;
   deleted := 0; waiting := 0; failed := 0; more := false;
   delete from iv.leave_exports where id in (select id from iv.leave_exports where expires_at <= v_now for update skip locked);
   for c in select l.tenant_id as id, l.failed_code as code from iv.leavings l where l.canceled_at is null and l.done_at is null and (l.due_at <= v_now or iv.purging(l.tenant_id)) order by l.failed_at nulls first, l.tenant_id loop
     v_code := null;
+    v_limit := case when c.code = '57014' then least(p_limit, 20) else p_limit end;
     -- 付款還沒處理完的先看再鎖：鎖會留到這一批結束，不能讓它擋住那家公司的取消與入帳
     if not iv.purging(c.id) and cardinality(iv.leave_stuck(c.id)) > 0 then v_stuck := v_stuck || c.id; waiting := waiting + 1; continue; end if;
     begin
@@ -544,7 +549,7 @@ begin
         update iv.leavings set credits_left = iv.balance(c.id) where tenant_id = c.id and canceled_at is null and done_at is null;
         update iv.tenants set status = 'deleting' where id = c.id;
       end if;
-      if iv.leave_purge(c.id, case when c.code = '57014' then least(p_limit, 20) else p_limit end) then deleted := 1; end if;
+      if iv.leave_purge(c.id, v_limit) then deleted := 1; end if;
       v_did := true;
     -- others 不含 query_canceled，要另外寫
     exception when query_canceled or others then v_code := sqlstate;
@@ -552,12 +557,13 @@ begin
     if v_did then more := true; exit; end if;
     failed := failed + 1;
     begin
-      update iv.leavings set failed_at = clock_timestamp(), failed_code = v_code where tenant_id = c.id and canceled_at is null and done_at is null;
+      update iv.leavings set failed_at = clock_timestamp(), failed_code = v_code, failed_small = v_code = '57014' and v_limit <= 20 where tenant_id = c.id and canceled_at is null and done_at is null;
     exception when others then null; -- 那一列也被鎖住：這次的數字還是會算到它
     end;
     if v_code = '57014' then
-      -- 還有這一小時沒試過的才再叫，不然會一直繞
-      more := exists (select 1 from iv.leavings l where l.canceled_at is null and l.done_at is null and (l.due_at <= v_now or iv.purging(l.tenant_id)) and l.tenant_id <> c.id and coalesce(l.failed_at, '-infinity') < v_now - interval '1 hour' and cardinality(iv.leave_stuck(l.tenant_id)) = 0);
+      -- 還有這一小時沒試過的、或還沒用小批試過的才再叫，不然會一直繞
+      more := exists (select 1 from iv.leavings l where l.canceled_at is null and l.done_at is null and (l.due_at <= v_now or iv.purging(l.tenant_id)) and cardinality(iv.leave_stuck(l.tenant_id)) = 0
+        and ((l.failed_code = '57014' and not l.failed_small) or (l.tenant_id <> c.id and coalesce(l.failed_at, '-infinity') < v_now - interval '1 hour')));
       exit;
     end if;
   end loop;
