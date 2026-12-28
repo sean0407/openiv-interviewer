@@ -29,7 +29,11 @@ describe("原始碼", () => {
     assert.deepEqual(having(/(?:insert\s+into|update|delete\s+from|merge\s+into|copy|truncate)\s+(?:only\s+)?(?:"?iv"?\s*\.\s*)?"?decisions/i), [CORE]);
     assert.equal([...code(CORE).matchAll(/insert\s+into\s+iv\.decisions/gi)].length, 1);
     // 表名用變數拼的寫法會讓上面掃不到
-    assert.deepEqual(having(/insert\s+into\s+(?:iv\.)?\$\{/i), []);
+    // 只有備份還原可以：每張表照備份原樣放回空的資料庫，由人用擁有者帳號執行，網站叫不到
+    const copy = "scripts/restore-copy.ts";
+    assert.deepEqual(having(/insert\s+into\s+(?:iv\.)?\$\{/i), [copy]);
+    assert.equal([...code(copy).matchAll(/insert\s+into/gi)].length, 1);
+    assert.deepEqual(having(/["'`][^"'`]*\/restore(?:-copy)?(?:\.ts)?["'`]/), ["scripts/restore.ts"]);
   });
 
   test("只有決定頁的伺服器動作能呼叫；比較與決定都不碰 AI、沒有給程式呼叫的網址", () => {

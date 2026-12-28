@@ -8,7 +8,9 @@ import { as, type Db, type Query, type Row } from "./db.ts";
 import { codeOf, UserError } from "./errors.ts";
 import { unfair } from "./fair.ts";
 import { id as uuid } from "./hiring.ts";
+import { personal } from "./private.ts";
 import { redact, type Person } from "./redact.ts";
+import { visible } from "./visible.ts";
 
 export type Staff = { me: string; tenant: string };
 /** 自己的進度：none 不用評分（沒被指派的負責人，或沒開始就取消的場次），todo 還沒寫，draft 有草稿，done 已交分。 */
@@ -86,8 +88,8 @@ async function others(q: Query, r: Row): Promise<Other[]> {
   return [...all.values()];
 }
 
-function hidden(lines: Said[]): number {
-  const sent = new Set(sendable(lines));
+function hidden(raw: Said[]): number {
+  const lines = seen(raw), sent = new Set(sendable(lines));
   return lines.filter((l) => l.speaker !== "interviewer" && !sent.has(l)).length;
 }
 
@@ -164,24 +166,9 @@ export async function submit(q: Query, who: Staff, interview: unknown, mark: unk
 }
 
 // ---- AI 參考分數 ----
-const COUNT = "[\\d〇零一二兩三四五六七八九十百]+多?", ALSO = "(?:自己|本身|其實|今年|現在|目前|已經|以前|之前|曾經|去年|最近|剛剛?|才|快要?|也|就|都|還|算|大概|差不多|滿|是|有){0,4}";
-const FAMILY = "(?:(?:小孩|孩子|兒子|女兒|寶寶|太太)(?!們|的?客)|老婆|妻子|先生(?![產成出])|老公|丈夫|男朋?友|女朋?友|另一半|未婚[夫妻]|婆婆|公公(?!司)|岳[父母])";
-const PLACE = "(?:[台臺][北中南東]|新北|基隆|桃園|新竹|苗栗|彰化|南投|雲林|嘉義|高雄|屏東|宜蘭|花蓮|澎湖|金門|馬祖|南部|北部|中部|東部|鄉下|本省|外省|客家|閩南|大陸|中國|香港|澳門|越南|印尼|菲律賓|泰國|馬來西亞|緬甸|日本|韓國|美國)";
-const PARENT = "(?:爸媽?|媽|父[親母]|母親|雙親|公婆|阿[公嬤媽]|爺爺|奶奶|外[公婆]|家人)", TENS = "(?:[二三四五六七]?十[一二三四五六七八九]?|[2-7]\\d)多?";
-const START = "(?:^|[，。！？、；\\s])";
-/** core/fair.ts 看的是對應徵者說的話（「你」）；這裡只補它認不得的：應徵者說自己，而且常常連「我」都省掉。寧可多擋。 */
-const MYSELF = new RegExp([
-  `我${ALSO}${COUNT} ?歲`, `${START}(?:今年|現在|目前|已經|快要?|剛?滿|都){0,3}${COUNT} ?歲(?=了|[，。！？、；\\s]|$)`, "我的?(?:年紀|年齡|歲數)", `${COUNT} ?年次`, "[年月日號]出生", `今年(?:快|剛?滿)${COUNT}(?=了|[，。！？、；]|$)`, `我${ALSO}${TENS}(?=了|出頭|[，。！？、；]|$)`,
-  `${START}(?:我們?|家裡|家中|而且|因為|所以|然後|也|還|現在|目前|已經|對|那){0,4}(?:有|生了?|養了?|要[帶顧接])${COUNT}[個位](?:還?在?[^，。！？]{0,8}的)?(?:小孩|孩子|兒子|女兒|寶寶)(?!在[店門賣]|[跑哭吵玩來走客])`,
-  `我(?:的|家的?|們家的?)?${FAMILY}`, `${START}(?:我們?家?的?)?(?:小孩|小朋友|孩子|兒子|女兒|老大|老二)(?:現在|今年|目前|還|才|剛剛?|都|要|在|也|很){0,3}(?:[讀念唸]|上(?:小|國|高|大|幼|安親|學)|小(?=，|。|$)|滿?${COUNT} ?(?:歲|個月))`, `我(?:自己|一個人|獨自|一打二)帶${COUNT}個(?=[，。！？、；\\s]|$|小孩|孩子)`,
-  `我的?${PARENT}{1,2}[^。！？]{0,12}(?:身體|生病|住院|中風|失智|照顧|開刀|過世|洗腎|癌|長照)`, "(?:要|得|在家|回家)照顧(?:我|家裡|家人|爸|媽|父母)", "我是[^，。！？]{0,6}(?:小孩|孩子)的?[媽爸]", `我${ALSO}(?:一?[個位名])?單[親身]`, `我${ALSO}(?:身為|作為)?(?:一?[個位名])?[男女](?:生|性|人|孩子?)(?![意產用裝鞋客同顧會族])`, "我是[男女]?同志",
-  "當完?兵|退伍(?!軍)|役畢|免役|服完?(?:兵役|替代役)", `我(?:們家|家|老家)?${ALSO}(?:道地的?|土生土長的?)?${PLACE}[縣市]?(?:人(?![力事資壽氣潮流口])|出生|長大)`, "我的?(?:老家|家鄉|籍貫|娘家|祖籍)", `我從小在${PLACE}`,
-  `我${ALSO}(?:得過?|患有?|罹患|確診|被診斷)?(?!處理|照顧|服務|協助|幫|賣|負責|教|接|跟|看|推|介紹|陳列)[^，。！？]{0,5}(?:病(?![人患房床歷例])|症(?!下)|癌|過敏|氣喘|高血壓|中風|癲癇|障礙(?!排)|聽障|視障|重聽|色盲)(?!的[^，。！？]{0,4}(?:客|人|病|顧|會員|同|孩|者|學|民))`,
-  `我${ALSO}(?:生病|住院|開刀|動手術|坐輪椅|流產|坐月子|訂婚|喪偶|離過婚)`, "我[^，。！？]{0,5}(?:[動開做]過)(?:大|小)?(?:手術|刀)", "我的?(?:聽力|視力|身體)[^，。！？]{0,3}[不差弱]"
-].join("|"));
-/** 提到應徵者自己的私人事項。把「我」換成「你」再看一次，unfair 認得的多半是那種說法。 */
-const personal = (text: string) => MYSELF.test(text) || [text, text.replace(/我(?!們)/g, "你")].some((x) => unfair(x, "text") !== null);
-/** 可以送給 AI 的句子。面試官問到私人事項時，從那一句到下一個面試官句子之前都不送：只看「對，五個月了」看不出在說什麼。 */
+/** 看不見的字元會讓私事認不出來，也會讓引用對不上：判斷、送出、核對都用拿掉之後的。存著的不改。 */
+const seen = (lines: Said[]): Said[] => lines.map((l) => ({ ...l, text: visible(l.text) }));
+/** 可以送給 AI 的句子。先經過 seen。面試官問到私人事項時，從那一句到下一個面試官句子之前都不送：只看「對，五個月了」看不出在說什麼。 */
 function sendable(lines: Said[]): Said[] {
   let asked = false;
   return lines.filter((l) => {
@@ -302,7 +289,7 @@ function heard(sent: Said[]) {
 export async function whyNoAi(q: Query, interview: unknown): Promise<string | null> {
   try {
     const { r, have } = await gate(q, uuid(interview));
-    if (!have[0]) heard(sendable(await linesOf(q, r)));
+    if (!have[0]) heard(sendable(seen(await linesOf(q, r))));
     return null;
   } catch (e) {
     return e instanceof AiOff ? `ai_${e.why}` : codeOf(e);
@@ -317,7 +304,7 @@ export async function scoreByAi({ who, ai, on, signal }: { who: Staff; ai: Ai; o
     return { r, have, skills: await skillsOf(q, r), lines: await linesOf(q, r) };
   }, on);
   if (start.have[0]) return start.have;
-  const { r, skills, lines } = start, sent = new Set(sendable(lines)), person: Person = { name: r.candidate_name, email: r.email };
+  const { r, skills } = start, lines = seen(start.lines), sent = new Set(sendable(lines)), person: Person = { name: visible(r.candidate_name), email: visible(r.email) };
   heard([...sent]);
   const material: Material[] = [
     { label: "評分標準", text: skills.map((s, i) => [`能力 ${i + 1}：${s.name}`, `說明：${s.description}`, ...s.questions.map((x) => `題目：${x}`), ...s.levels.map((x, n) => `${n + 1} 分：${x}`)].join("\n")).join("\n\n") },
@@ -352,7 +339,7 @@ export async function scoreByAi({ who, ai, on, signal }: { who: Staff; ai: Ai; o
     await q("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`iv.ai_scores:${id}`]);
     const { have } = await gate(q, id);
     if (have[0]) return have;
-    const unchanged = async () => { if (talkOf(await linesOf(q, r)) !== talkOf(lines)) throw new UserError("changed"); };
+    const unchanged = async () => { if (talkOf(await linesOf(q, r)) !== talkOf(start.lines)) throw new UserError("changed"); };
     await unchanged();
     signal?.throwIfAborted();
     for (const [i, x] of rows.entries())

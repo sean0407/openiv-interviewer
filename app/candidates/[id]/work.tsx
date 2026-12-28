@@ -1,15 +1,17 @@
 "use client";
 // 履歷與追問點：兩張表單改的是同一筆資料，共用一個 mark，存好任何一張都要換成新的。
 // 正在寫的字都放在 useState，重新整理伺服器資料時不會被清掉，也不會拿到別人的新 mark 去蓋掉別人的修改。
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { AskNote, useAsk } from "../../../components/ask.tsx";
 import { Form } from "../../../components/form.tsx";
 import type { Result } from "../../../core/act.ts";
-import type { Draft, FollowUp } from "../../../core/candidates.ts";
+import type { Draft, FollowUp, Preview } from "../../../core/candidates.ts";
 import { preview, storeFollowUps, storeResume } from "../actions.ts";
 import css from "../candidates.module.css";
+import { Parts } from "./parts.tsx";
 
 const MOST = 30;
+const NONE: number[] = [];
 /** ai：從 AI 的草稿來、還沒存過。存的時候要再確認一次同意。 */
 type Row = { key: number; ask: string; quote: string | null; ai: boolean };
 const filled = (rows: Row[]) => rows.filter((r) => r.ask.trim());
@@ -35,8 +37,16 @@ export function Work({ id, body: firstBody, follow_ups, mark: firstMark, person,
   const [body, setBody] = useState(firstBody), [savedBody, setSavedBody] = useState(firstBody);
   const [rows, setRows] = useState(() => listed(follow_ups, false));
   /** 遮蔽後的履歷，等人看過確認。 */
-  const [looked, setShown] = useState<{ text: string; mark: string; seen: string; person: string } | null>(null);
+  const [looked, setShown] = useState<(Preview & { person: string }) | null>(null);
   const shown = looked?.person === person ? looked : null;
+  /** 設成不送的是哪幾段。記著是哪一份內容的：先不要送、失敗、取消後重看，同一份的選擇還在；內容不同就對不上，要重選。 */
+  const [picked, setPicked] = useState<{ seen: string; skip: number[] }>({ seen: "", skip: [] });
+  const seen = shown?.seen ?? "", same = picked.seen === seen, skip = same ? picked.skip : NONE;
+  const pick = useCallback((at: number, send: boolean) => setPicked((p) => {
+    const rest = p.seen === seen ? p.skip.filter((n) => n !== at) : [];
+    return { seen, skip: send ? rest : [...rest, at] };
+  }), [seen]);
+  const buttons = useRef<HTMLDivElement>(null);
   /** 被 AI 草稿換掉的內容，可以換回來。 */
   const [before, setBefore] = useState<Row[] | null>(null);
   /** 這份草稿拿掉了幾條問到個人事項的。 */
@@ -119,11 +129,17 @@ export function Work({ id, body: firstBody, follow_ups, mark: firstMark, person,
           {shown && (
             <div className="stack">
               <h3>這些內容會送給 AI</h3>
-              <p>姓名、電話、Email、地址這類資料已換成 [姓名] 這樣的標記。程式可能會漏，例如羅馬拼音的姓名，請看過一遍。如果還有不該送出的內容，請按「先不要送」，回到上面的履歷刪掉再儲存。</p>
-              <div className={`long ${css.peek}`} role="region" aria-label="遮蔽後的內容" tabIndex={0}>{shown.text}</div>
+              <p>程式可能會漏掉應徵者的私事，尤其是健康、年齡、外貌和說得含蓄的話。請自己看過，不該送的就取消勾選。存著的履歷不會改。</p>
+              <p>姓名、電話、Email、地址這類資料會換成 [姓名] 這樣的標記，也可能漏掉，例如羅馬拼音的姓名。</p>
+              {shown.removed > 0 && <p>程式先拿掉了 {shown.removed} 處個人事項，位置標著「已拿掉」。如果拿錯了，請修改上面的履歷再儲存。</p>}
+              {!same && picked.skip.length > 0 && <p className="note bad">會送出的內容和上次看的不一樣，剛才設的「不送」沒有留著。請重新看過。</p>}
+              <p><span id="sends">勾著的會送給 AI。</span>重新整理或換頁後，要重新選不送的句子。</p>
+              <button type="button" className={css.jump} onClick={() => buttons.current?.querySelector<HTMLButtonElement>("button:enabled")?.focus()}>跳到確認</button>
+              <Parts parts={shown.parts} skip={skip} about="sends" onPick={pick} />
+              <p role="status">{skip.length ? `你設了 ${skip.length} 段不送。` : "目前勾選的都會送。"}</p>
               <p>AI 的草稿會填進下面的格子，換掉目前寫的內容。要按「儲存追問」才會存起來。</p>
-              <div className="row">
-                <button type="button" className="main" disabled={why !== null} onClick={() => { setShown(null); setBefore(null); void ask.go({ candidate: id, mark: shown.mark, seen: shown.seen }); }}>確認，送給 AI</button>
+              <div className="row" ref={buttons}>
+                <button type="button" className="main" disabled={why !== null} onClick={() => { setShown(null); setBefore(null); void ask.go({ candidate: id, mark: shown.mark, seen: shown.seen, skip }); }}>確認，送給 AI</button>
                 <button type="button" onClick={() => setShown(null)}>先不要送</button>
               </div>
             </div>

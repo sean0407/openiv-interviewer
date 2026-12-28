@@ -10,7 +10,7 @@ function half(c: string) {
   return (n >= 0x2010 && n <= 0x2015) || n === 0x2212 ? "-" : c;
 }
 /** at[i] 是副本第 i 個字在原文的位置。 */
-function fold(text: string) {
+export function fold(text: string) {
   const at: number[] = [];
   let flat = "";
   for (let i = 0; i < text.length; i += 1) {

@@ -6,6 +6,6 @@ import { suggestFollowUps } from "../../../core/candidates.ts";
 export const POST = (request: Request) => askRoute(request, async ({ who, signal, input }) => {
   const on = ai();
   if (!on) throw new AiOff("failed");
-  const { candidate, mark, seen } = (input ?? {}) as { candidate?: unknown; mark?: unknown; seen?: unknown };
-  return { ok: true, data: await suggestFollowUps({ who, ai: on, signal }, candidate, mark, seen ?? null) };
+  const { candidate, mark, seen, skip } = (input ?? {}) as { candidate?: unknown; mark?: unknown; seen?: unknown; skip?: unknown };
+  return { ok: true, data: await suggestFollowUps({ who, ai: on, signal }, candidate, mark, seen ?? null, skip ?? null) };
 });
