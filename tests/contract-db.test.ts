@@ -44,6 +44,7 @@ import { as, localDb, type Db, type Query, type Row, type Who } from "../core/db
 import * as h from "../core/hiring.ts";
 import { openCompany } from "../core/tenants.ts";
 import { erase, SHUT } from "./close.ts";
+import { taxId } from "./signup-kit.ts";
 
 let on: Db;
 const OLD = ["accounts", "tenants", "memberships", "jobs", "job_members", "audit"];
@@ -187,6 +188,11 @@ async function world(tag: string) {
   await add("leave_exports", { ...t, account_id: me.admin, expires_at: new Date(), people: [c1], parts: [1] });
   // db/0018_agree.sql 套用之後才有
   if ((await sys("select to_regclass('iv.agreements') is not null as ok"))[0]!.ok) await add("agreements", { ...t, account_id: me.iv1, kind: "user", version: "2026-01-05" });
+  // db/0019_tax.sql 套用之後才有：改過一次統編，現在有新的，才不會擋住下單
+  if ((await sys("select to_regclass('iv.tax_claims') is not null as ok"))[0]!.ok) {
+    await sys("update iv.tenants set tax_id = $2 where id = $1", [tenant, taxId()]);
+    await add("tax_claims", { ...t, tax_id: "90000001", reserved: false, closed_at: new Date() });
+  }
   await sys("insert into iv.quota_ledger (tenant_id, kind, amount, interview_id) values ($1, 'use', -1, $2) on conflict (interview_id) do nothing", [tenant, i1]);
   await add("ai_usage", { ...t, day: "2020-01-01", purpose: "resume", micro_usd: 10 });
   // 排程剛跑完，才能下單

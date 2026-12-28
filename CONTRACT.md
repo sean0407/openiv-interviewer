@@ -420,7 +420,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 | `iv.signup_purge()` | 清掉過期的，由 `GET /signup/sweep` 叫，排程**一定要接**，至少每小時一次；`signup_start` 只有申請成功時才順手清，被拒絕的那次會一起取消 | |
 
 - 分兩步是為了猜錯的次數一定記得到：對錯只有在次數提交之後才問得到，取消交易的人也得不到答案。
-- 統編：財政部檢查碼規則（來源寫在 SQL 檔），存成半形 8 碼，放在 `tenants.tax_id`，資料庫保證唯一，停權的公司也佔著。**只驗格式，不代表公司真的存在，也不代表申請人屬於那家公司**；付款時再核對。腳本開的舊公司沒有統編（`null`），所以擋不住同一家公司再註冊一次，要由人補上統編。
+- 統編：財政部檢查碼規則（來源寫在 SQL 檔），存成半形 8 碼，放在 `tenants.tax_id`，資料庫保證唯一，停權的公司也佔著。**只驗格式，不代表公司真的存在，也不代表申請人屬於那家公司**；付款時再核對。被別人先註冊了，見「營運工具」的「統編被別人先註冊」；保留給別人的統編，開通時也是 `tax_id_taken`。腳本開的舊公司沒有統編（`null`），所以擋不住同一家公司再註冊一次，要由人補上統編。
 - 試用每家公司最多一筆，資料庫保證。
 - Email：轉半形、小寫、去掉結尾的點。除了英數符號與它的全形，其他字（例如 `İ`、`ﬁ`、`①`）一律不收，不會自動換成像的英文字母。不收 `+` 標籤（Google 登入拿到的 Email 沒有標籤，會登不進來）、不收中文網域（程式不替使用者轉換，請他改填 `xn--` 開頭的英文寫法）。免費信箱清單寫在 `iv.free_email`，連子網域一起擋；要加網域就開新的 SQL 檔。清單不可能完整。
 - 驗證碼 10 分鐘有效、最多輸入 5 次（猜對的也算）；猜對之後要在申請後 1 小時內開通。只存雜湊，和沒有存的 `token` 一起算。
@@ -871,6 +871,8 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 | `company-stop`、`member-stop` | `customer_request`、`abuse` 濫用、`security`、`legal`、`other` |
 | `company-start`、`member-start` | `customer_request`、`our_error`、`resolved` 問題已經處理好、`legal`、`other` |
 | `member-unbind` | `customer_request`、`our_error`、`security`、`restored`、`legal`、`other` |
+| `tax-release` | `customer_request`、`abuse`、`our_error`、`restored`、`legal`、`other` |
+| `tax-set` | `customer_request`、`our_error`、`restored`、`legal`、`other` |
 | `ai stop` | `maintenance` 維護、`cost` AI 費用異常、`abuse`、`security`、`legal`、`other` |
 | `signup stop` | `maintenance`、`abuse`、`security`、`legal`、`other` |
 | `ai start`、`signup start` | `resolved`、`maintenance`、`our_error`、`restored` 還原後照紀錄補記、`other` |
@@ -893,6 +895,7 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 | `iv.ops_set_company(run, key, 啟用)` | 停用後，每個成員與桌面 App 的下一次查詢就被擋；資料不刪；恢復後照舊。應徵者連結照「公司停權」的規則 | `not_found`、`ops_same`、`ops_run` |
 | `iv.ops_set_member(run, '公司/帳號代號', 啟用)` | 只停這家公司的這個人，公司的管理員不能自己打開（`member_stopped`）；恢復是回到停用前的樣子 | `not_found`、`ops_same`、`last_admin`（唯一的管理員，要停就停公司）、`ops_run` |
 | `iv.ops_unbind(run, '公司/帳號代號', 全部公司)` | 解除 Google 綁定，見下面「解除 Google 綁定」 | `not_found`、`ops_same`、`unbind_shared`、`ops_run` |
+| `iv.ops_tax(run, 公司)`、`iv.ops_tax_release(…)`、`iv.ops_tax_set(…)` | 見下面「統編被別人先註冊」 | |
 | `iv.ops_switch(run, 'ai' 或 'signup', 停止)` → 有沒有變 | 已經是那樣也算成功 | `ops_run` |
 
 ### 指令（`scripts/ops.ts`）
@@ -905,6 +908,7 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 | `refund <訂單編號>` | 代為退款 |
 | `company-stop｜company-start <key>`、`member-stop｜member-start <key> <帳號代號>` | 停用、恢復 |
 | `member-unbind <key> <帳號代號> [all]` | 解除 Google 綁定；`all` 是知道別家公司也會受影響 |
+| `tax-release <公司代號> <統編> <Email>`、`tax-set <公司代號> <統編>` | 統編被別人先註冊、改正填錯的；只收公司代號 |
 | `ai stop｜start`、`signup stop｜start` | 停止開關 |
 | `close-refund <訂單編號> refunded｜not-refunded`、`set-auth <訂單編號> <授權單號>`、`invoice-ecpay <訂單編號>`、`invoice-hand <訂單編號> issued <號碼> <開立時間>｜void｜allowance` | 處理 `stuck` 列出的，就是「付款」的人工處理。`now` 用資料庫的 `now()` |
 | `close-deleted <訂單編號> refunded｜kept <發票號碼> <開立時間>` | 處理 `stuck` 裡種類是 `deleted` 的：公司刪了才收到的錢，叫 `iv.pay_close_deleted`。已經在綠界退好，或收下並自己開好發票；都不給場次。收下之後才退的，作廢發票後同一張再執行一次 `refunded`：訂單變退款、發票變作廢，不會列在 `stuck` |
@@ -931,6 +935,62 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 - **紀錄檔要重新 `install`**：已經裝過還原紀錄的資料庫，套用 0017 之後要用新版程式再執行一次 `scripts/restore.ts install`；回復 0017 之後，要換回 0017 之前的程式再 `install`（新版的會用到已經不在的欄位，裝不上去）。沒做的話，解除不會記進紀錄檔。兩個檔的開頭都要寫。
   - `install` 把 `scripts/restore.sql` 的 SHA-256（十六進位）寫成 schema `iv_restore` 的註解。`journal` 每次先比，沒有或不同就丟 `old_install`、什麼都不寫、結束碼 1：寧可停下來讓人看到，也不能說記好了卻漏一種。重新 `install` 之後會把漏掉的補上。這一版上線時，每一個裝過的資料庫都要再 `install` 一次。
 - 上線順序：先套 0017，再重新 `install`，再上新版網站，之後才能用這個指令；舊版網站不看 `login_key`，解除了也不會登出。
+
+### 統編被別人先註冊（`db/0019_tax.sql`，回復檔 `db/rollback/0019_tax.sql`）
+註冊只驗統編的格式（見「公司註冊」），所以誰都能先用別人的統編開通，真正的公司就開不了。這裡讓營運人員在系統外核對證明文件之後處理。檢查在 `tests/ops-tax.test.ts`、`tests/tax-parallel.test.ts`、`tests/signup-claim.test.ts`、`tests/pages/tax.ts`。
+
+**決定：把統編放出來，不把公司轉過去。** 原本那家失去統編、其他都留著；真正的公司自己照一般流程註冊，是一家全新的公司。所以真正的公司不會拿到別人的應徵者與面試，原本那家也不會知道是誰、什麼時候來的。
+
+| 指令 | 函式（都只給 `iv_ops`） | 做什麼 | 會丟的代碼 |
+|---|---|---|---|
+| `tax-release <公司代號> <統編> <真正公司的 Email>` | `iv.ops_tax_release(run, 公司, 統編, email)`，動作 `tax.release` | 從那家公司拿掉統編，保留給那個 Email 開通。已經保留的再做一次，是換 Email（公司刪完了也可以） | `not_found`、`tax_id_other`（現在登記的不是這個）、`ops_same`、`bad_signup_email`、`free_email`、`ops_run` |
+| `tax-set <公司代號> <統編>` | `iv.ops_tax_set(run, 公司, 統編)`，動作 `tax.set` | 改正填錯的統編，或把拿掉的還給它 | `not_found`、`ops_same`、`bad_tax_id`、`tax_id_held`（別家公司登記著）、`tax_id_reserved`（保留給別人）、`ops_run` |
+| 兩個的預覽 | `iv.ops_tax(run, 公司)` | 遮住的名稱與統編、狀態、剩幾場、已付款與還沒付款的訂單各幾張、還沒開的發票幾張、是不是在等刪除 | `ops_run` |
+
+- **公司代號和統編都要對**，只收公司代號（不收統編或訂單編號，算打錯）。這是防止重做：真正的公司開通之後，同一個統編已經是它的，只打統編就會拿掉真正公司的。
+- Email 要能註冊（和註冊頁同一套規則）。只存雜湊；印出來的、操作紀錄、稽核、錯誤都不寫 Email 與統編。理由、預覽、斷線、紀錄照其他營運指令；情形與文件用 `--ticket` 對到工單。
+- **一個交易**：鎖公司 → 鎖保留的那一列 → 改 `tenants.tax_id`、清掉等待刪除時留的比對值、記 `iv.tax_claims`、記稽核 `tenants.tax`（對象是公司代號，`actor` 空的，`detail` 只有欄位名稱）→ 記 `done`。
+
+**保留**（`iv.tax_claims`）：一家公司失去一個統編就一列；RLS 開著、沒有任何規則，`iv_app` 沒有權限。`closed_at` 空的是還保留著，一個統編最多一列。沒有期限：真正的公司沒來，就用 `tax-set` 還回去或 `tax-release` 換 Email。
+- `iv.signup_open` 在**寫入公司之後**才查保留：寫入會等正在取消的交易，先查的話看不到剛取消的。Email 不對，丟和已經註冊**一樣的** `tax_id_taken`，不說是保留。對了就關掉保留，之後和一般公司完全一樣。所以原本那家、第三者都搶不走。
+- 稽核觸發器只記新增。關掉保留或換 Email 不寫進原本那家的稽核，不然它的管理員看得出對方什麼時候來開通。
+
+**原本那家會怎樣**
+
+| | 決定 | 為什麼 |
+|---|---|---|
+| 登入、資料、成員、匯出、停止使用 | 照常 | 核對的只是統編是誰的，不證明是惡意；應徵者的撤回與要求也要有人處理 |
+| 面試 | 用剩下的場次照常（贈送的與買的都算） | 已經排好的應徵者不該受影響；場次是它自己的 |
+| 確定是冒名騙應徵者 | 另外用 `company-stop --reason abuse` | 停權是另一個決定，不能藏在這個指令裡 |
+| 購買 | 不行，自己填買受統編也不行（`tax_id_lost`，資料庫擋）。本來就沒有統編的舊公司不受影響 | 發票要開給誰已經說不清楚 |
+| 已付款 | 不自動退。7 天內沒用過的照平常自己退，或 `refund`；超過的由人決定，在綠界後台退好再 `settle-refund` | 錢是它付的、場次它能用；這個指令不動錢 |
+| 訂單與已經開的發票 | 一個字都不改，退款後的作廢、折讓照常用原本的統編 | 那是當時的憑證 |
+| 還沒開的發票，買受統編是失去的那一個 | 停著不自動開，不擋別家的；24 小時後列在 `stuck`，在綠界後台開好用 `invoice-hand`。統編還回去就自動接著開 | 不能再開新的發票到真正公司的統編上。取消之前下單、之後才付款的也算 |
+| 3 場試用 | 不收回；真正的公司照樣有自己的 3 場 | 是兩家公司。正在等刪除的，比對值一起清掉，不然刪完之後真正的公司就沒有試用 |
+
+- **管理員看到的**（只有管理員；`iv.tax_lost()`）：每一頁最上面（`/pay` 也是，那一頁不再列方案；剩幾場、購買紀錄與退款照常）和下單被擋時，都是同一句 `tax_id_lost`：「公司登記的統一編號經核對後已經取消，現在不能購買場次。資料、成員、剩下的場次和退款都照常。如果是號碼填錯，或你認為弄錯了，請準備公司的證明文件聯絡我們。」不說有別家公司來過。
+- **刪除公司**：刪完時它關掉的紀錄一起刪；還保留著的留到真正的公司開通，開通時刪掉。刪除中、刪完的公司不能再拿掉或登記統編（`not_found`）。
+- **已知的限制**：原本那家在處理之前就自己刪完的，統編本來就空出來，真正的公司可以直接註冊，但不送試用、也沒有保留。
+
+**申訴信箱**：`CLAIM_EMAIL`，`core/signup.ts` 的 `claimTo(env)` 讀；只收一個信箱，規則和 `ALERT_TO` 一樣，沒設或寫錯是 `null`。設了，`afterEnter("tax_id_taken")` 在原本那一句後面加「如果你們公司沒有人註冊過，請寄信到 …。」；沒設就和現在一字不差，不能答應有地方可以申訴。這一句只有驗證過 Email 的人看得到。
+
+**操作步驟**
+1. 在系統外核對：對方是這家公司的人、統編是這家的、來信的公司 Email 是他的。文件留在工單，不放進系統。
+2. `company <統編> --ticket <單號>` 查公司代號、狀態與名稱。已經是同一個人的公司就不用做，請他直接登入。
+3. 判斷是哪一種：
+   - 別人占了：`tax-release <公司代號> <統編> <對方的 Email> --reason customer_request --ticket <單號>`。
+   - 自己填錯、沒有人在等：`tax-set <公司代號> <對的統編>`。舊號碼不保留，誰都能註冊。
+   - 自己填錯、真正的公司在等：先 `tax-release`，再對同一家 `tax-set <對的統編>`。
+4. 看預覽：公司對不對、有沒有付過款、有沒有還沒開的發票、是不是在等刪除。確定才在同一行加 `--yes`。
+5. 請對方用**那個 Email** 照一般流程註冊。打錯 Email，用對的再 `tax-release` 一次。
+6. 有付過款的：照上表決定退不退；隔天看 `stuck` 有沒有停著的發票。冒名的另外 `company-stop`。
+7. 弄錯了：對方還沒註冊，`tax-set <原本的公司代號> <統編>`。對方已經註冊，先查它的公司代號，`tax-release <它的公司代號> <統編> <原本那家管理員的 Email>`，再 `tax-set <原本的公司代號> <統編>`；只有以前用過這個統編的公司拿得回來，對方那家照上表變成沒有統編。
+8. 說不確定有沒有做完：先用 `log` 看結果。再做一次也安全：做完了會說 `ops_same` 或 `tax_id_other`，不會動到真正的公司。
+
+- **還原**：`tax_lost`（公司、哪一次、有沒有保留）加進 `iv_restore.facts()`、紀錄檔的種類、補做與 `RESTORE.md`；**不寫統編與 Email**。後來還回去的不算。補做在刪除公司的三步之前：拿掉還原回來的統編；保留的繼續保留，但沒有 Email，誰都開不了，列成 `tax_by_hand`，營運照工單重新做 `tax-release` 或 `tax-set`（理由 `restored`）才消失。還原之後營運已經處理過的，再補做不能又拿掉。備份之後才註冊的真正公司不在了，要請它再註冊一次。
+- **已經有 0018 的資料庫**：只加東西，不改任何一家公司的資料，沒有人會被登出；沒有用指令之前，行為都和原本一樣。舊版網站照常能用，只是看不到上面那段說明。
+- **上線順序**：先套 0019，再用新版程式重新 `scripts/restore.ts install`（沒做的話 `journal` 說 `old_install`），再上新版網站，之後才用指令。
+- 回復檔要比 0017 的先執行；有 `tax.*` 的操作紀錄或 `iv.tax_claims` 有任何一列就不能回復（`ops_log_exist`），不然保留的統編誰都搶得走。回復後換回 0019 之前的程式再 `install`。兩個檔的開頭都要寫。
 
 ### 停止開關
 - `iv.switch_on('ai' 或 'signup')`：`true` 才是開著。少了那一列、名稱不對都是 `false`。網站每次都重新問，不能快取，所以停止不必重新部署，下一個要求就生效。

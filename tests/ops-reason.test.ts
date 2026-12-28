@@ -13,7 +13,7 @@ const check = (name: string, f: () => Promise<void>) => test(name, { timeout: 12
 /** 理由不能是這些；other 也不能附說明。 */
 const FREE = ["王小明要求退款", "客服要求", "Wang Xiaoming", "ming@example.com", "0912-345-678", "12345675", "other 王小明", "other: 王小明", "other\n王小明", " other", "Other", "customer_request,王小明", "", "   ", "長".repeat(501)];
 const TICKETS = ["王小明", "ming@example.com", "CS 1024", " CS-1024", "CS-1024 ", "CS-1024\n", "CS_1024", "CS－1024", "", "C1" + "x".repeat(31), "wang-xiaoming", "0912-345-678", "0912345678", "12345675"];
-const WRITES = ["refund", "company.stop", "company.start", "member.stop", "member.start", "member.unbind", "ai.stop", "ai.start", "signup.stop", "signup.start", "close-refund", "set-auth", "invoice-ecpay", "invoice-hand", "settle-refund", "close-deleted"];
+const WRITES = ["refund", "company.stop", "company.start", "member.stop", "member.start", "member.unbind", "tax.release", "tax.set", "ai.stop", "ai.start", "signup.stop", "signup.start", "close-refund", "set-auth", "invoice-ecpay", "invoice-hand", "settle-refund", "close-deleted"];
 const LOOKS = ["orders", "orders.reveal", "company", "company.reveal", "ai-cost", "status", "stuck", "log"];
 
 check("自由文字、人名、Email：每一種指令都不收，只記代碼不存內容，那一次不能用，動作沒有發生", async () => {
