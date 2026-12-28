@@ -75,9 +75,10 @@ button:disabled { opacity: .55; cursor: default; }
 .sure > p { white-space: pre-line; }
 .sure > div { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s4); }
 
-.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
-.stack > button { justify-self: start; }
-.login .stack > button { justify-self: stretch; white-space: normal; padding-block: var(--s2); }
+/* 直的一排用 flex，不要用單欄 grid：頁面包很多層時，WebKit（Safari、Mac 的 App）每多一層 grid 就多重算好幾次，會很慢，五層以上會整頁當掉 */
+.stack { display: flex; flex-direction: column; gap: var(--s4); }
+.stack > button { align-self: start; }
+.login .stack > button { align-self: stretch; white-space: normal; padding-block: var(--s2); }
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: var(--s4); }
 .row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s3); }
 .row label { flex: 1 1 200px; }

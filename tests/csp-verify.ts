@@ -183,28 +183,8 @@ try {
     for (const path of ["/", "/members", "/pay"]) assert.ok(pages.includes(path));
     for (const path of pages) assert.equal((await get(path, { headers: { cookie: `iv_session=${state.cookies[0]!.value}` } }, path === "/pay" ? [ECPAY.live] : [])).status, 200, path);
     ok(`登入後的 ${pages.length} 頁：標頭與原始碼`);
-    // 臨時：量每一頁在 WebKit 排一次版要多久，查完就拿掉
-    if (webkit) {
-      const time = async (path: string, more = "", copies = 1) => {
-        const b = (await safari(""))!, page = await (await b.newContext({ storageState: state })).newPage();
-        if (more) await page.route(/\.css/, async (r) => { const got = await r.fetch(); await r.fulfill({ response: got, body: (await got.text()) + more }); });
-        const run = (async () => {
-          await page.goto(base + path, { waitUntil: "load", timeout: 8000 });
-          return page.evaluate((n) => {
-            for (const ul of document.querySelectorAll("main ul, main ol, main fieldset")) { const all = [...ul.children]; for (let i = 1; i < n; i++) for (const c of all) ul.append(c.cloneNode(true)); }
-            const from = performance.now(); for (let i = 0; i < 5; i++) { document.body.style.width = `${700 + i}px`; void document.body.offsetHeight; }
-            return Math.round((performance.now() - from) / 5);
-          }, copies);
-        })().catch(() => -1);
-        const ms = await Promise.race([run, new Promise<number>((r) => setTimeout(r, 12_000, -1))]);
-        await Promise.race([b.close(), new Promise((r) => setTimeout(r, 2000))]);
-        return ms;
-      };
-      console.log(`  probe WebKit ${webkit.version()}`);
-      for (const path of pages) console.log(`  probe ${path.replace(/[0-9a-f-]{36}/g, "#")}：${await time(path)} ms；資料三倍 ${await time(path, "", 3)} ms`);
-    }
     await each(async (browser, engine) => {
-      const shown = new Set<string>();
+      const shown = new Set<string>(), slow = { ms: 0, path: "" };
       for (const path of pages) {
         const ctx = await browser.newContext({ storageState: state }), page = await ctx.newPage(), bad = errors(ctx);
         await ctx.addInitScript(LISTEN);
@@ -215,11 +195,15 @@ try {
         assert.deepEqual(bad, [], `${engine} ${path} 主控台有錯誤`);
         await healthy(page, `${engine} ${path}`);
         for (const what of await told(page)) shown.add(what);
+        // 重新排版一次要多久：格線包太多層時，WebKit 會慢到整頁當掉。正常不到 0.1 秒
+        const ms = await page.evaluate(() => { const from = performance.now(); for (let i = 0; i < 3; i++) { document.body.style.width = `${700 + i}px`; void document.body.offsetHeight; } return Math.round((performance.now() - from) / 3); });
+        assert.ok(ms < 1000, `${engine} ${path} 排版一次要 ${ms} 毫秒`);
+        if (ms > slow.ms) Object.assign(slow, { ms, path });
         await ctx.close();
         assert.deepEqual((await attack(browser, base + path, { state })).hits, [], `${engine} ${path} 擋不住`);
       }
       assert.deepEqual(TOLD.filter((x) => !shown.has(x)), [], `${engine}：這些資料沒有出現在任何一頁，等於沒檢查到`);
-      ok(`${engine}：登入後的 ${pages.length} 頁有資料、沒有違規、沒有主控台錯誤，塞進來的都不跑`);
+      ok(`${engine}：登入後的 ${pages.length} 頁有資料、沒有違規、沒有主控台錯誤，塞進來的都不跑；排版最慢的是 ${slow.path.replace(/[0-9a-f-]{36}/, "…")}，${slow.ms} 毫秒`);
 
       // 按選單換頁；最後到付款頁，表單送得到綠界（由這裡接住；萬一沒接到，代理是壞的，也連不出去）
       const ctx = await browser.newContext({ storageState: state, viewport: { width: 1366, height: 800 }, proxy: { server: "http://127.0.0.1:1", bypass: "127.0.0.1" } }), page = await ctx.newPage(), bad = errors(ctx);

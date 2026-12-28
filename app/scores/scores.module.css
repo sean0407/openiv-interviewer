@@ -1,5 +1,4 @@
-/* 評分頁。顏色與間距沿用 globals.css 的變數。
-   直的一排用 flex，不要用單欄 grid：這一頁包很多層，WebKit（Safari、Mac 的 App）每多一層 grid 就多重算好幾次，五層就整頁當掉。 */
+/* 評分頁。顏色與間距沿用 globals.css 的變數。直的一排用 flex，原因見 .stack。 */
 .tight { margin: 0; }
 .sides { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-content: start; }
 .side { display: flex; flex-direction: column; gap: var(--s4); }

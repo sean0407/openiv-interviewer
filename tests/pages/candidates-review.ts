@@ -340,7 +340,7 @@ async function review(t: Pages) {
     assert.deepEqual(await asked(), ["年資寫錯了", "年資寫錯了，學歷也是"]);
   });
 
-  for (let i = 0; i < 12; i++) await step("送出中又打的字：履歷、追問、告知頁、同意的勾選", async () => {
+  await step("送出中又打的字：履歷、追問、告知頁、同意的勾選", async () => {
     const id = await make(), { token } = await f.link(tenant, id, notice);
     await to(lead, id);
     const resume = lead.getByLabel("履歷內容"), first = lead.getByRole("textbox", { name: /^追問/ }).first();
@@ -355,6 +355,8 @@ async function review(t: Pages) {
     assert.deepEqual([await first.inputValue(), await follow(id)], ["第二版追問", ["第一版追問"]]);
 
     await admin.goto(`${t.base}/candidates/notice`);
+    // 等網頁程式接手再打字：接手的那一刻會清掉選取，新的字就變成插在舊的前面
+    await admin.waitForFunction(() => Object.keys(document.querySelector("textarea[name=body]") ?? {}).some((k) => k.startsWith("__reactFiber")));
     const words = admin.getByLabel("告知內容");
     await words.fill("送出的告知");
     await during(admin, press(admin, /^發布/), () => words.fill("送出後又改的告知"));
@@ -387,6 +389,6 @@ async function review(t: Pages) {
     assert.equal(await first.inputValue(), "自己寫的追問");
   });
 
-  console.log(`  probe 沒過 ${failed.length}：${failed.join("\n  probe ")}`);
+  assert.deepEqual(failed, []);
 }
 export default strict(review);

@@ -38,17 +38,14 @@ async function walk(t: Pages, browser: Browser, engine: "chrome" | "webkit") {
   const state = async (id: string) => Object.fromEntries((await t.db("select distinct on (item) item, granted from iv.consents where candidate_id = $1 order by item, seq desc", [id])).map((r) => [r.item, r.granted]));
   const rows = async (table: "consents" | "requests", id: string, only = "true") => (await t.db(`select 1 from iv.${table} where candidate_id = $1 and ${only}`, [id])).length;
 
-  const trace: string[] = [], errors: string[] = [], elsewhere: string[] = [], leaked: string[] = [];
+  const errors: string[] = [], elsewhere: string[] = [], leaked: string[] = [];
   const phone = async () => {
     // 一倍解析度：告知很長，三倍時整頁截圖超過瀏覽器的上限，最下面的表單會拍不到
     const page = await (await browser.newContext({ ...devices["iPhone 13"], deviceScaleFactor: 1, viewport: { width: 375, height: 700 } })).newPage();
-    page.on("pageerror", (e) => errors.push(e.message));
-    // 臨時：查 [object Event] 是哪個檔案
-    const from = Date.now(), cut = (u: string) => u.replace(t.base, "").slice(0, 160), say = (x: string) => trace.push(`${Date.now() - from} ${x}`);
-    page.on("pageerror", (e) => say(`錯誤 ${e.message} ${cut(page.url())}`)); page.on("framenavigated", (f) => say(`換頁 ${cut(f.url())}`));
-    page.on("requestfailed", (q) => say(`沒載到 ${q.resourceType()} ${q.failure()?.errorText} ${cut(q.url())}`)); page.on("console", (m) => { if (m.text().startsWith("probe")) say(m.text()); });
-    page.on("request", (q) => { if (q.resourceType() === "stylesheet" || q.resourceType() === "document" || q.method() === "POST") say(`${q.method()} ${q.resourceType()} ${cut(q.url())}`); });
-    await page.addInitScript(() => addEventListener("unhandledrejection", (e) => { const x = e.reason as Event; if (x instanceof Event) console.log("probe", x.type, (x.target as Element)?.outerHTML?.slice(0, 300), document.readyState); }));
+    const cut: string[] = [];
+    page.on("requestfailed", (r) => cut.push(`${r.resourceType()} ${r.url().replace(t.base, "").slice(0, 120)} ${r.failure()?.errorText}`));
+    // 只說 [object Event] 的是有檔案沒載到，要說得出是哪一個
+    page.on("pageerror", (e) => errors.push(e.message === "[object Event]" ? `${e.message}，沒載到：${cut.slice(-5).join("；") || "沒有"}` : e.message));
     page.on("request", (r) => {
       if (/^https?:/.test(r.url()) && new URL(r.url()).origin !== t.base) elsewhere.push(r.url());
       if (r.headers().referer?.includes("/c/")) leaked.push(r.url());
@@ -174,7 +171,6 @@ async function walk(t: Pages, browser: Browser, engine: "chrome" | "webkit") {
   await page.getByText(/失效|無法使用|過期/).first().waitFor();
   assert.equal((await state(a.id)).transcript, false);
 
-  if (errors.length) console.log(`  probe 出錯的經過：\n${trace.map((x) => `  probe   ${x}`).join("\n")}`);
   assert.deepEqual({ errors, elsewhere, leaked }, { errors: [], elsewhere: [], leaked: [] });
   for (const p of [page, bad]) await p.context().close();
   if (engine === "webkit") return;
@@ -263,8 +259,7 @@ async function visit(t: Pages) {
   });
   if (!safari) return;
   try {
-    for (let i = 0; i < 10; i++) console.log(`  probe 第 ${i + 1} 次 ${await walk(t, safari, "webkit").then(() => "過", (e: Error) => `沒過 ${e.message.replaceAll("\n", " ").slice(0, 300)}`)}`);
-    throw new Error("臨時：查完了，停在這裡");
+    await walk(t, safari, "webkit");
   } finally {
     await safari.close();
   }

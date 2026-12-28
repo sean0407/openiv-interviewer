@@ -12,7 +12,8 @@
 .skills { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s5); }
 .slot, .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
 .body[hidden] { display: none; }
-.body > button, .add { justify-self: start; }
+.body > button { justify-self: start; }
+.add { align-self: start; }
 .skill { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); border-top: 2px solid var(--edge); padding-top: var(--s3); }
 .top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s3); }
 .top h3 { margin: 0; min-width: 0; font-size: var(--fs-lg); line-height: 1.4; font-weight: 600; padding-top: 7px; }
