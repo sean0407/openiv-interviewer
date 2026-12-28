@@ -38,7 +38,7 @@ export const SAY: Record<string, string> = {
   journal_other: "紀錄檔和這個資料庫對不起來，可能是別的網站的",
   refund_gone: "這張訂單退過款，但資料庫裡沒有這張：到綠界確認錢退了就不用處理",
   no_admin: "這家公司補做後沒有管理員",
-  refund_by_hand: "這張訂單退過款，但資料庫裡不是已付款、場次不夠收回，後來又說不退了，或看不出人說沒退的是哪一次：到綠界核對後用 scripts/ops.ts settle-refund；資料庫裡還在退的用 close-refund",
+  refund_by_hand: "這張訂單退過款，但資料庫裡不是已付款、場次不夠收回，後來又說不退了，或看不出人說沒退的是哪一次：到綠界核對後用 scripts/ops.ts settle-refund；已經刪掉的公司沒有場次可以收回，已付款的用 settle-refund … refunded-kept；資料庫裡還在退的用 close-refund",
   leave_left: "這家公司早就刪完了，這裡卻刪不掉。沒刪完不能開放，寫理由也不行：找出原因再 redo 一次",
   leave_gap: "這家公司在等待刪除，但有一段沒有記到：那段時間可能取消了，也可能已經刪完。先問這家公司，問到之前不要重開 /leave/sweep",
   leave_mark: "沒有 LEAVE_MARK_KEY，這家公司的統編沒有留下比對值，之後同一個統編回來會再送一次試用。設好和網站同一把再從還原那一步重來，或確認過就算了",
@@ -100,7 +100,8 @@ const fine = (reason: string) => { if (!reason.trim() || reason.length > 300 || 
 
 type Item = Fact & { undone?: boolean };
 export type Redone = {
-  problems: { code: string; id?: string }[]; done: Record<string, number>; covered: string | null;
+  /** state：刪不掉的原因，只有資料庫的代碼 */
+  problems: { code: string; id?: string; state?: string }[]; done: Record<string, number>; covered: string | null;
   /** 還要有人決定的。early：開始壞之前就決定的，不能選不做 */
   todo: (Item & { early?: boolean })[];
   /** 開始壞之後的：沒有人說不做，所以會照做的；決定不做的；放寬不採信的 */
@@ -204,6 +205,8 @@ async function again(on: Db, file: string, j: Journal | null, { stopped, damaged
       if (devices.length) done.device = devices.length;
       if (problems.length) { const links = await q("update iv.invites set revoked_at = now() where revoked_at is null returning 1"); if (links.length) done.invite = (done.invite ?? 0) + links.length; }
       const all = [...sure, ...ask];
+      // 還原到還沒開發票的時候，那張可能早就開好了：當成送過一次，排程才會先問綠界；退款的也才不會記成沒開過
+      await q("update iv.pay_invoices set tries = 1 where status = 'todo' and tries = 0");
       if (j) { await refunds(q, j, damaged, problems, done); await gone(q, j, problems, done); }
       await remains(q, kept, !!window, (key ?? "").length >= 32, (was?.detail.problems ?? []) as Redone["problems"], problems);
       const touched = JSON.stringify(all.filter((x) => ["member", "member_ops", "not_admin"].includes(x.kind)).map((x) => x.id.split(":")[0]));
@@ -291,6 +294,9 @@ async function would<T extends Fact>(q: Query, facts: T[], key: string | null): 
     for (const id of await step(q, x, facts, key)) hit.add(`${x[0]}:${id}`);
     await q("rollback to savepoint would");
   }
+  // 刪公司可能這裡刪不掉，看不出會改到東西。只要公司還在就算，不然會以為沒事
+  const gone = facts.filter((x) => x.kind === "leave_deleted");
+  if (gone.length) for (const { id } of await q("select w.id from jsonb_to_recordset($1::jsonb) w (id text, a text) join iv.tenants t on t.id::text = w.a and t.status <> 'deleted'", [JSON.stringify(gone.map((x) => ({ id: x.id, a: x.id.split(":")[0] })))])) hit.add(`leave_deleted:${id}`);
   return facts.filter((x) => hit.has(keyOf(x)));
 }
 
@@ -363,8 +369,8 @@ async function gone(q: Query, j: Journal, problems: Redone["problems"], done: Re
 /** 公司停止使用補完之後還不對的：沒刪掉的、沒有比對值的；有一段不知道時，每一家還在等的都要先問。 */
 async function remains(q: Query, kept: Fact[], unknown: boolean, able: boolean, before: Redone["problems"], problems: Redone["problems"]) {
   const mine = JSON.stringify(kept.filter((x) => x.kind === "leave_asked" || x.kind === "leave_deleted").map((x) => { const [tenant, id] = x.id.split(":"); return { tenant, id, kind: x.kind }; }));
-  for (const x of await q(`select w.tenant, w.kind, t.status, t.tax_id is not null as taxed, l.canceled_at is null as there, l.id, l.mark from jsonb_to_recordset($1::jsonb) w (tenant text, id text, kind text) join iv.tenants t on t.id::text = w.tenant left join iv.leavings l on l.id::text = w.id order by 1, 2`, [mine])) {
-    if (x.kind === "leave_deleted" && x.status !== "deleted") problems.push({ code: "leave_left", id: x.tenant });
+  for (const x of await q(`select w.tenant, w.kind, t.status, t.tax_id is not null as taxed, l.canceled_at is null as there, l.id, l.mark, l.failed_code from jsonb_to_recordset($1::jsonb) w (tenant text, id text, kind text) join iv.tenants t on t.id::text = w.tenant left join iv.leavings l on l.id::text = w.id order by 1, 2`, [mine])) {
+    if (x.kind === "leave_deleted" && x.status !== "deleted") problems.push({ code: "leave_left", id: x.tenant, ...(x.failed_code && { state: x.failed_code }) });
     // 有密鑰還是沒有的，是公司本來就沒有統編；刪完就看不出來了，所以上一次說過的還要再說
     else if (x.id && x.there && !x.mark && (!able || x.taxed || before.some((p) => p.code === "leave_mark" && p.id === x.tenant))) problems.push({ code: "leave_mark", id: x.tenant });
   }
@@ -414,7 +420,7 @@ async function connect(name: string, group: "iv_owner" | "iv_journal"): Promise<
 
 const NAME: Record<string, string> = { deleted: "刪除應徵者", closed: "結案", disabled: "到期停用", ended: "面試結束", withdrawn: "撤回同意", invite: "連結作廢", request: "應徵者的要求", job_closed: "職缺結束", company: "停權公司", member: "停用成員", member_ops: "營運停用成員",
   not_admin: "取消管理員", not_hire: "取消可招募", job: "移出職缺", not_lead: "取消負責人", assignment: "取消指派", leave_asked: "公司要求刪除，恢復等待", leave_canceled: "公司取消刪除", leave_deleted: "公司刪完了，整家再刪一次；不做就當作取消那次要求", gap: "紀錄檔換過，拿封存的舊檔核對過才 decide yes", unread: "換檔時舊檔讀不到的那一段，核對過才 decide yes" };
-const spoken = (r: Told) => [`紀錄記到：${r.covered ?? "沒有"}`, ...(r.window ? [`不知道的空窗：${r.window.from ?? "一開始"} 到 ${r.window.to}。這段時間的決定，包括公司要求刪除、取消、刪完，都沒有記到`] : []), `補做：${Object.entries(r.done).map(([k, n]) => `${k} ${n}`).join("、") || "沒有要補的"}`, ...r.problems.map((p) => `問題 ${p.code}${p.id ? ` ${p.id}` : ""}：${SAY[p.code]}`)];
+const spoken = (r: Told) => [`紀錄記到：${r.covered ?? "沒有"}`, ...(r.window ? [`不知道的空窗：${r.window.from ?? "一開始"} 到 ${r.window.to}。這段時間的決定，包括公司要求刪除、取消、刪完，都沒有記到`] : []), `補做：${Object.entries(r.done).map(([k, n]) => `${k} ${n}`).join("、") || "沒有要補的"}`, ...r.problems.map((p) => `問題 ${p.code}${p.id ? ` ${p.id}` : ""}${p.state ? `（${p.state}）` : ""}：${SAY[p.code]}`)];
 const item = (x: Item) => `${keyOf(x)}　${NAME[x.id.endsWith(":unread") ? "unread" : x.kind] ?? x.kind}，${x.at}${x.undone ? "，後來又恢復過" : ""}`;
 const long = (ms: number) => `${ms < 0 ? "早" : "晚"} ${Math.floor(Math.abs(ms) / 60_000)} 分 ${Math.floor(Math.abs(ms) / 1000) % 60} 秒`;
 const listed = (r: Redone) => [
@@ -483,8 +489,9 @@ export async function main(args: string[], say: (line: string) => void, link = c
     }
   } catch (e) {
     // 資料庫與檔案的錯誤內容可能帶到資料，只印認得的
-    const text = String((e as Error)?.message), code = (e as { code?: unknown })?.code;
+    const text = String((e as Error)?.message), { code, lock } = (e ?? {}) as { code?: unknown; lock?: string };
     say(/^(backup file is damaged|the schema |the database is not empty|restored rows differ|tables refer)/.test(text) ? text : SAY[text] ? `${text}：${SAY[text]}` : / is missing$/.test(text) && !code ? text : `沒有做成（${typeof code === "string" && /^[A-Z0-9_]{1,30}$/.test(code) ? code : "unknown"}）`);
+    if (lock) say(`鎖檔 ${lock}。確認沒有別的 journal 或 redo 在跑（別台電腦也要看），把這個檔移到垃圾桶再執行一次；還在跑就等它做完`);
     return 1;
   } finally { await on?.end(); }
 }

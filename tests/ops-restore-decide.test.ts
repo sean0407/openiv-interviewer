@@ -12,7 +12,7 @@ import { closeCandidates, deleteCandidate } from "../core/closing.ts";
 import { as, type Db, type Query } from "../core/db.ts";
 import { setStatus } from "../core/hiring.ts";
 import { endInterview, startInterview } from "../core/quota.ts";
-import { decide, install, main, open, redo, shut } from "../scripts/restore.ts";
+import { decide, install, main, open, redo, SAY, shut } from "../scripts/restore.ts";
 import { backup, restore } from "../scripts/restore-copy.ts";
 import { journal, keyOf, readJournal, split } from "../scripts/restore-journal.ts";
 import { fixtures } from "./candidates-kit.ts";
@@ -620,4 +620,19 @@ test("提交之後、換上紀錄檔之前斷電：不能開放，寫理由也�
     assert.equal((await cli(to, file, ["open", "--yes", HOST])).exit, 0);
     assert.equal((await cli(to, file, ["journal"])).exit, 0);
   });
+});
+
+test("鎖看不出還有沒有人在用時：不搶，說出鎖檔在哪裡、寫了什麼、怎麼處理；移走之後就能再跑", T, async () => {
+  w.need();
+  const file = path("journal"), at = `${file}.lock`;
+  await journal(reader, file, "new");
+  const held = JSON.stringify({ pid: 4242, host: "old-name.example.com", boot: 1, id: "x" });
+  writeFileSync(at, held);
+  const r = await cli(w, file, ["journal"]);
+  assert.equal(r.exit, 1); assert.match(r.text, /journal_busy/);
+  for (const x of [at, held, "垃圾桶"]) assert.ok(r.text.includes(x), `沒有說 ${x}：${r.text}`);
+  assert.equal(readFileSync(at, "utf8"), held, "自己搶走了");
+  rmSync(at);
+  assert.equal((await cli(w, file, ["journal"])).exit, 0);
+  assert.match(SAY.refund_by_hand!, /已經刪掉的公司.*refunded-kept/);
 });

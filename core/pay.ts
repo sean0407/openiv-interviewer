@@ -461,6 +461,8 @@ async function cancelInvoice(d: Open, i: Row): Promise<"void" | "allowance"> {
     if (Number(r.RtnCode) !== 1) throw new Unclear(`invoice_void_${r.RtnCode}`);
     return "void";
   }
+  // 刪掉的公司沒有 Email，再送只會一直被拒；剩餘是 0 就是還原之前已經折讓完了
+  if (!i.email && String(now!.left) === "0") return "allowance";
   const r = await bill(d, "/B2CInvoice/Allowance", { InvoiceNo: i.number, InvoiceDate: at, AllowanceNotify: "E", NotifyMail: i.email, AllowanceAmount: i.amount, Items: line(i) });
   // 2000035：可折讓的金額已經是 0，也就是上次其實做成了。先查到的剩餘也要是 0；其他代碼都不算
   if (Number(r.RtnCode) !== 1 && !(Number(r.RtnCode) === 2000035 && String(now!.left) === "0")) throw new Unclear(`invoice_allowance_${r.RtnCode}`);

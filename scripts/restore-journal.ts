@@ -148,7 +148,7 @@ export function lock(file: string): () => void {
       try { linkSync(mine, at); break; } catch (e) { if ((e as { code?: string }).code !== "EEXIST") throw e; }
       const had = read(at);
       if (had === null) continue;
-      if (alive(had)) throw new Error("journal_busy");
+      if (alive(had)) throw Object.assign(new Error("journal_busy"), { lock: `${at}：${had.slice(0, 300)}` });
       // 先搬開再看一次：搬到的如果是別人剛接手的，放回去
       const aside = beside(file, "lock");
       try { renameSync(at, aside); } catch (e) { if ((e as { code?: string }).code === "ENOENT") continue; throw e; }
@@ -218,8 +218,8 @@ async function write(on: Db, file: string, how?: How) {
     const lines: Line[] = [
       // 退款的時間變了，是中間結掉過、又退了一次：要記新的時間，補做才分得出和人工決定的先後
       ...now.filter((x) => !had.has(keyOf(x)) || (MONEY.includes(x.kind) && had.get(keyOf(x)) !== x.at)).map((x) => ({ at: x.at, k: x.kind, id: x.id, on: true })),
-      // 補做後第一次記，以補做好的資料庫為準：決定不做的才會拿掉
-      ...base.facts.filter((x) => !have.has(keyOf(x)) && (redone || !FOREVER.includes(x.kind))).map((x) => ({ at: m.now, k: x.kind, id: x.id, on: false })),
+      // 補做後第一次記，以補做好的資料庫為準：決定不做的才會拿掉。刪完的公司要真的有人說不刪（記成取消）才拿掉
+      ...base.facts.filter((x) => !have.has(keyOf(x)) && (redone ? x.kind !== "leave_deleted" || have.has(`leave_canceled:${x.id}`) : !FOREVER.includes(x.kind))).map((x) => ({ at: m.now, k: x.kind, id: x.id, on: false })),
       { at: m.now, k: "seen", audit: m.audit, audit_at: m.audit_at }
     ], done = { added: lines.length - 1, covered: m.now };
     if (!old || !how) { put(file, render(base, lines), old ? "a" : "ax"); return { ...done, archived: null }; }

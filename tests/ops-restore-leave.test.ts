@@ -210,3 +210,65 @@ test("平常：最後一筆稽核跟著公司刪掉了，紀錄檔照樣接得�
     await assert.rejects(journal(await reads(to.owner), file), /database_went_back/);
   });
 });
+
+test("開始壞之後才刪完、還沒決定、這裡又刪不掉的公司：一定列出來，不能當成沒事就開放；決定要刪還是刪不掉，說得出代碼", T, async () => {
+  w.need();
+  while ((await k.once()).more);
+  const a = await k.small(), file = path("journal"), dir = path("copy");
+  await journal(reader, file, "new"); await backup(w.owner, dir); await journal(reader, file);
+  const damaged = new Date(); await sleep(20);
+  await k.asks(a); await k.due(a); while ((await k.once()).more);
+  await journal(reader, file);
+  const item = keyOf(readJournal(file)!.facts.find((x) => x.kind === "leave_deleted" && x.id.startsWith(a.tenant))!);
+  await fresh(async (to, sys) => {
+    await restore(to.owner, dir, shut);
+    await sys("create table public.holds (job uuid references iv.jobs (id))");
+    await sys("insert into public.holds select id from iv.jobs where tenant_id = $1", [a.tenant]);
+    const ask = all({ stopped: new Date(), damaged }), see = await redo(to.owner, file, ask);
+    assert.deepEqual([see.applied, see.todo.map(keyOf)], [false, [item]], "刪不掉的沒有列出來，會以為沒事");
+    for (const reason of [null, "我確認過了"]) await assert.rejects(open(to.owner, reason, file), /no_redo/);
+    await decide(to.owner, file, "yes", [item], "真的要刪");
+    const r = await redo(to.owner, file, ask), left = r.problems.filter((p) => p.code === "leave_left");
+    assert.deepEqual([r.applied, left], [true, [{ code: "leave_left", id: a.tenant, state: "23503" }]]);
+    await assert.rejects(open(to.owner, "我確認過了", file), /leave_left/);
+    const out: string[] = [], was = { ...process.env };
+    try {
+      process.env.RESTORE_DATABASE_URL = "postgres://boss:test-only@branch.example.com/iv";
+      await main(["status"], (s) => { out.push(s); }, async () => ({ tx: (f) => to.owner.tx(f), end: async () => {} }));
+    } finally { process.env = was; }
+    assert.ok(out.join("\n").includes(`leave_left ${a.tenant}（23503）`), out.join("\n"));
+    clean("輸出", out.join("\n"), [a.name, "holds", "jobs"]);
+    await sys("drop table public.holds");
+    assert.deepEqual((await redo(to.owner, file, ask)).problems.filter((p) => p.code === "leave_left"), []);
+    assert.equal(await stateOf(sys, a.tenant), "deleted");
+    await open(to.owner, "都問過了", file);
+    // 萬一公司還是回來了：沒有人說不刪，開放後第一次記也不能當成取消
+    for (const x of ["alter table iv.tenants disable trigger user", "alter table iv.leavings disable trigger user"]) await sys(x);
+    await sys("update iv.tenants set status = 'active' where id = $1", [a.tenant]); await sys("delete from iv.leavings where tenant_id = $1", [a.tenant]);
+    await journal(await reads(to.owner), file);
+    assert.ok(readJournal(file)!.facts.map(keyOf).includes(item), "刪完的紀錄被當成取消了");
+  });
+});
+
+test("還原到還沒開發票的時候：那張可能早就開好了。補做後先查再開；補記退款的也要查，不能當成沒開過", T, async () => {
+  w.need();
+  while ((await k.once()).more);
+  const [gone, back] = [await k.small(), await k.small()], file = path("journal"), dir = path("copy");
+  const [a, b] = [await k.buy(gone, { bill: "todo" }), await k.buy(back, { bill: "todo" })];
+  await journal(reader, file, "new"); await backup(w.owner, dir);
+  for (const id of [a, b]) await k.sys("update iv.pay_invoices set status = 'issued', number = $2, issued_at = now() where order_id = $1", [id, `CD${String(++n).padStart(8, "0")}`]);
+  await k.sys("update iv.pay_orders set status = 'refunded', refund_at = now(), refunded_at = now() where id = $1", [b]);
+  await k.asks(gone); await k.due(gone); while ((await k.once()).more);
+  await journal(reader, file);
+  await fresh(async (to, sys) => {
+    await restore(to.owner, dir, shut);
+    // 已付款、場次夠收回，才會自己補成退完
+    await sys("insert into iv.quota_ledger (tenant_id, kind, amount, order_id) select tenant_id, 'purchase', credits, id from iv.pay_orders o where id = $1 and not exists (select 1 from iv.quota_ledger l where l.order_id = o.id)", [b]);
+    assert.equal((await redo(to.owner, file, all())).applied, true);
+    assert.equal(await stateOf(sys, gone.tenant), "deleted");
+    assert.equal((await sys("select status from iv.pay_orders where id = $1", [b]))[0]!.status, "refunded");
+    const work: Record<string, unknown> = {};
+    for (;;) { const [x] = await sys("select order_id, work, tries, email from iv.pay_invoice_next(now())"); if (!x) break; work[x.order_id as string] = [x.work, (x.tries as number) > 1]; }
+    assert.deepEqual([work[a], work[b]], [["issue", true], ["cancel", true]], "沒有先查綠界有沒有開過");
+  });
+});

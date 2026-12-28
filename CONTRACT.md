@@ -676,8 +676,9 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 | `iv.ops_begin(action, target, reason)` → `run, code` | 沒有 `run` 參數。`code` 是空的才能往下做；`bad_reason`、`reason_private` 用回傳的，不丟錯，紀錄才留得住 | |
 | `iv.ops_end(run, code)` → 有沒有記到 | 已經有結果的回 `false`，不改。先等同一個 `run` 還在做的動作結束（鎖開始那一列），所以回 `true` 時一定沒有做；5 秒等不到就丟資料庫的錯誤、什麼都不記 | |
 | `iv.ops_orders(run, 訂單編號或公司登記的統編)` | 會改資料的動作只認訂單編號。新的在前，最多 50 筆。公司、抬頭、統編、Email 只露第一個字；動作是 `orders.reveal` 才給完整的與 `closings`。手機條碼一律不給。`refund_block` 是現在為什麼不能退 | `ops_run` |
-| `iv.ops_company(run, key)`、`iv.ops_people(run, key)` | 公司現況、成員。`key` 是訂單編號、統編或公司代號；完整的要 `company.reveal`。沒有職缺、應徵者與面試 | `ops_run` |
+| `iv.ops_company(run, key)`、`iv.ops_people(run, key)` | 公司現況、成員。`key` 是訂單編號、統編或公司代號；完整的要 `company.reveal`。刪除中、刪完的公司不能用統編找，名稱、統編、成員姓名與 Email 都不帶出來。沒有職缺、應徵者與面試 | `ops_run` |
 | `iv.ops_ai_cost(run, 從, 到)` | 每家公司每日的金額（百萬分之一美元）與次數，台灣日期，沒有名稱，最多 92 天 | `bad_range`、`ops_run` |
+| `iv.ops_gone(run)` | `stuck` 裡公司刪了才收到的錢，付款在刪除之前（`early` 是 true）、刪完之後（false）或說不準（空的） | `ops_run` |
 | `iv.ops_status(run)`、`iv.ops_history(run, 筆數)` | 兩個開關的現況；操作紀錄，新的在前，最多 500 筆，`code` 是空的代表沒有結果 | `ops_run` |
 | `iv.ops_refund(run, trade_no)` → 狀態 | 規則和客戶自己退同一份程式（`iv.pay_refund_why`），時間用資料庫的，不能填。停權的公司也能退。公司刪除中、刪完的，和沒加過這一包場次的（公司刪了才收到的錢）都是 `refund_state`，不會收回別包的。只收回場次、變成 `refunding`，**由排程送綠界**，不是當場退完 | `not_found`、`refund_state`、`refund_late`、`refund_used`、`ops_run` |
 | `iv.ops_set_company(run, key, 啟用)` | 停用後，每個成員與桌面 App 的下一次查詢就被擋；資料不刪；恢復後照舊。應徵者連結照「公司停權」的規則 | `not_found`、`ops_same`、`ops_run` |

@@ -75,7 +75,7 @@ create or replace function iv_restore.known(p_marks jsonb, p_purged boolean defa
     or (p_purged and exists (select 1 from jsonb_to_recordset(p_marks) m (audit bigint, audit_at text) join iv.audit p on p.action = 'tenants.purge' and p.id > m.audit and iv_restore.utc(p.at) > m.audit_at where not exists (select 1 from iv.audit a where a.id = m.audit))) $$;
 
 -- 補做：早就刪完的公司再刪一次，回傳真的刪完的。用刪除公司自己的函式，刪完的時間照紀錄的。
--- 一家刪不掉只退回那一家。在這裡接住錯，不在程式裡：連線那一邊有查詢失敗過，就算接住了，整筆交易還是會取消
+-- 一家刪不掉只退回那一家，原因的代碼（只有 SQLSTATE）記在那一次要求上，和每天刪除的排程一樣。在這裡接住錯，不在程式裡：連線那一邊有查詢失敗過，就算接住了，整筆交易還是會取消
 create or replace function iv_restore.purge(p_rows jsonb) returns setof text language plpgsql set search_path = pg_catalog, pg_temp as $$
 declare w record;
 begin
@@ -88,7 +88,7 @@ begin
         if not found then raise exception 'not finished'; end if;
         return next w.id;
       end if;
-    exception when others then null;
+    exception when others then update iv.leavings set failed_at = clock_timestamp(), failed_code = sqlstate where id::text = w.b;
     end;
   end loop;
 end $$;

@@ -170,3 +170,38 @@ test("刪除中、刪完的公司：訂單查得到，但名稱、統編、買�
   assert.equal((await go("close-deleted", late.no, "refunded", ...WHY, "--yes")).exit, 0);
   assert.ok(!(await go("stuck")).text.includes(late.no), "處理完了還列在 stuck");
 });
+
+test("刪除中、刪完的公司：用統編查不到；用公司代號或訂單編號查，要理由的那一種也不帶出名稱、統編、成員姓名與 Email", { timeout: 120_000 }, async () => {
+  w.need();
+  const go = async (...args: string[]) => { const out: string[] = []; const exit = await ops(args, { on: w.sean, say: (l) => { out.push(l); } }); return { exit, text: out.join("\n") }; };
+  const f = await firm(w), o = await paid(w, f), names = ["虛構成員姓名"];
+  await w.sys("update iv.memberships set name = $2 where tenant_id = $1", [f.tenant, names[0]]);
+  assert.ok((await go("company", f.tax, "--reveal", ...WHY)).text.includes(f.name), "沒在刪的照常");
+  await w.sys("insert into iv.leavings (tenant_id, asked_by, asked_at, due_at) values ($1, $2, now() - interval '8 days', now() - interval '1 day')", [f.tenant, f.admin.me]);
+  await w.sys("update iv.tenants set status = 'deleting' where id = $1", [f.tenant]);
+  const check = async (what: string) => {
+    for (const more of [[], ["--reveal", ...WHY]]) {
+      for (const cmd of ["orders", "company"]) { const r = await go(cmd, f.tax, ...more); assert.ok(!r.text.includes(o.no) && !r.text.includes(f.tenant), `${what}：用統編還查得到 ${r.text}`); }
+      for (const key of [f.tenant, o.no]) {
+        const r = await go("company", key, ...more);
+        assert.ok(r.text.includes(f.tenant) && r.text.includes("已刪除的公司"), r.text);
+        clean(`${what}的公司`, r.text, [...f.secrets, ...names, f.name[0] + "***", f.tax[0] + "***"]);
+      }
+    }
+  };
+  await check("刪除中");
+  await w.sys("grant iv_job to current_user with inherit false, set true");
+  while ((await jobDb(w.owner).tx((q) => q("select more from iv.leave_run()")))[0]!.more);
+  await check("刪完");
+});
+test("stuck 分得出公司刪除之前就付的、刪完之後才付的，和說不準的", { timeout: 120_000 }, async () => {
+  w.need();
+  const go = async (...args: string[]) => { const out: string[] = []; await ops(args, { on: w.sean, say: (l) => { out.push(l); } }); return out; };
+  const f = await firm(w), [early, mid, late] = [await unpaid(f, "expired"), await unpaid(f, "expired"), await unpaid(f, "expired")];
+  await w.sys("insert into iv.leavings (tenant_id, asked_by, asked_at, due_at) values ($1, $2, now() - interval '9 days', now() - interval '2 days')", [f.tenant, f.admin.me]);
+  await w.sys("grant iv_job to current_user with inherit false, set true");
+  while ((await jobDb(w.owner).tx((q) => q("select more from iv.leave_run()")))[0]!.more);
+  for (const [o, ago] of [[early, "3 days"], [mid, "1 day"], [late, "0"]] as const) await w.sys("select iv.pay_paid($1, 2490, $2, null, clock_timestamp() - $3::text::interval)", [o.no, o.ec, ago]);
+  const lines = await go("stuck"), line = (no: string) => lines.find((x) => x.includes(no)) ?? "";
+  assert.match(line(early.no), /刪除之前就付了.*發票.*kept/); assert.match(line(late.no), /刪完之後才付/); assert.match(line(mid.no), /分不出/);
+});

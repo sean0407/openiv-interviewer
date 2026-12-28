@@ -97,7 +97,7 @@ begin
   select * into o from iv.pay_orders where id = p_order;
   if not found then return 'not_found'; end if;
   -- 公司開始刪之後不再退：場次帳正在刪或已經沒有了。錢由人到綠界後台處理
-  if o.status <> 'paid' or exists (select 1 from iv.tenants where id = o.tenant_id and status in ('deleting', 'deleted')) then return 'refund_state'; end if;
+  if o.status <> 'paid' or exists (select 1 from iv.tenants where id = o.tenant_id and status not in ('active', 'suspended')) then return 'refund_state'; end if;
   -- 沒加過這一包的場次（公司刪了才收到的錢）：沒有東西可以收回，不能拿別包的來扣
   if (to_jsonb(o) ->> 'gone_open')::boolean is true or not exists (select 1 from iv.quota_ledger l where l.order_id = o.id and l.kind = 'purchase') then return 'refund_state'; end if;
   if (p_now < o.paid_at + interval '168 hours') is not true then return 'refund_late'; end if;
@@ -145,9 +145,9 @@ end $$;
 -- 遮住：只留第一個字，長度也不透露
 create function iv.ops_mask(p text) returns text language sql immutable set search_path = pg_catalog, pg_temp as $$
   select case when p is null then null when length(p) <= 2 then '***' else left(p, 1) || '***' end $$;
--- 訂單編號、統編或公司代號 → 公司。找不到是空的
+-- 訂單編號、統編或公司代號 → 公司。找不到是空的。刪除中的公司還沒清掉統編，但已經不能用統編找
 create function iv.ops_company_of(p_key text) returns uuid language sql stable set search_path = pg_catalog, pg_temp as $$
-  select coalesce((select tenant_id from iv.pay_orders where trade_no = p_key), (select id from iv.tenants where tax_id = p_key),
+  select coalesce((select tenant_id from iv.pay_orders where trade_no = p_key), (select id from iv.tenants where tax_id = p_key and status in ('active', 'suspended')),
     (select id from iv.tenants where id::text = lower(p_key))) $$;
 -- 要記進紀錄的對象。貼錯東西時可能是 Email 或電話，所以對得到的才記，其他一律 unknown；統編換成公司代號
 create function iv.ops_target(p text) returns text language sql stable set search_path = pg_catalog, pg_temp as $$
@@ -213,8 +213,8 @@ begin
   return query select o.trade_no, o.tenant_id, case when g.gone then '已刪除的公司' when v_full then t.name else iv.ops_mask(t.name) end, case when g.gone then null when v_full then o.tax_id else iv.ops_mask(o.tax_id) end,
     case when g.gone then null when v_full then o.buyer_name else iv.ops_mask(o.buyer_name) end, case when g.gone then null when v_full then m.email else iv.ops_mask(m.email) end,
     o.plan, o.credits, o.amount, o.status, o.created_at, o.paid_at, o.refund_at, o.refunded_at, v.status, v.number, iv.pay_refund_why(o.id, now()), case when v_full then o.closings end
-    from iv.pay_orders o join iv.tenants t on t.id = o.tenant_id cross join lateral (select t.status in ('deleting', 'deleted') as gone) g left join iv.memberships m on m.tenant_id = o.tenant_id and m.account_id = o.created_by left join iv.pay_invoices v on v.order_id = o.id
-    where o.trade_no = p_key or (l.action in ('orders', 'orders.reveal') and t.tax_id = p_key) order by o.created_at desc, o.trade_no limit 50;
+    from iv.pay_orders o join iv.tenants t on t.id = o.tenant_id cross join lateral (select t.status not in ('active', 'suspended') as gone) g left join iv.memberships m on m.tenant_id = o.tenant_id and m.account_id = o.created_by left join iv.pay_invoices v on v.order_id = o.id
+    where o.trade_no = p_key or (l.action in ('orders', 'orders.reveal') and t.tax_id = p_key and not g.gone) order by o.created_at desc, o.trade_no limit 50;
 end $$;
 -- 一家公司的現況，和它的成員。stopped 是營運停的
 create function iv.ops_company(p_run uuid, p_key text) returns table (company uuid, name text, tax_id text, status text, created_at timestamptz, interviews_left bigint, ai_limit_micro_usd bigint)
@@ -222,7 +222,8 @@ language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 #variable_conflict use_column
 declare l iv.ops_log := iv.ops_use(p_run, array['company', 'company.reveal', 'company.stop', 'company.start'], p_key); v_full boolean := l.action = 'company.reveal';
 begin
-  return query select t.id, case when v_full then t.name else iv.ops_mask(t.name) end, case when v_full then t.tax_id else iv.ops_mask(t.tax_id) end, t.status, t.created_at, iv.balance(t.id), t.ai_limit_micro_usd
+  -- 刪除中、刪完的：名稱、統編、成員姓名與 Email 都不帶出來，和 ops_orders 一樣
+  return query select t.id, case when t.status not in ('active', 'suspended') then '已刪除的公司' when v_full then t.name else iv.ops_mask(t.name) end, case when t.status not in ('active', 'suspended') then null when v_full then t.tax_id else iv.ops_mask(t.tax_id) end, t.status, t.created_at, iv.balance(t.id), t.ai_limit_micro_usd
     from iv.tenants t where t.id = iv.ops_company_of(p_key);
 end $$;
 create function iv.ops_people(p_run uuid, p_key text) returns table (account uuid, name text, email text, is_admin boolean, can_hire boolean, active boolean, stopped boolean)
@@ -230,9 +231,19 @@ language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 #variable_conflict use_column
 declare l iv.ops_log := iv.ops_use(p_run, array['company', 'company.reveal', 'member.stop', 'member.start'], p_key); v_full boolean := l.action = 'company.reveal';
 begin
-  return query select m.account_id, case when v_full then m.name else iv.ops_mask(m.name) end, case when v_full then m.email else iv.ops_mask(m.email) end, m.is_admin, m.can_hire, m.active, m.ops_was_active is not null
-    from iv.memberships m where m.tenant_id = iv.ops_company_of(split_part(p_key, '/', 1)) and (p_key !~ '/' or m.account_id::text = lower(split_part(p_key, '/', 2)))
+  return query select m.account_id, case when t.status not in ('active', 'suspended') then null when v_full then m.name else iv.ops_mask(m.name) end, case when t.status not in ('active', 'suspended') then null when v_full then m.email else iv.ops_mask(m.email) end, m.is_admin, m.can_hire, m.active, m.ops_was_active is not null
+    from iv.memberships m join iv.tenants t on t.id = m.tenant_id where m.tenant_id = iv.ops_company_of(split_part(p_key, '/', 1)) and (p_key !~ '/' or m.account_id::text = lower(split_part(p_key, '/', 2)))
     order by m.is_admin desc, m.created_at, m.account_id;
+end $$;
+-- 公司刪了才收到、還沒處理的錢：付款是在刪除之前（true，可能早就開過發票）、刪完之後（false），還是說不準（空的，刪除那段時間）。0015 還沒套用時沒有這種錢
+create function iv.ops_gone(p_run uuid) returns table (trade_no text, early boolean) language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+#variable_conflict use_column
+begin
+  perform iv.ops_use(p_run, array['stuck'], null);
+  if to_regclass('iv.leavings') is null then return; end if;
+  -- 到期之前不可能開始刪
+  return query select o.trade_no, case when o.paid_at < l.due_at then true when o.paid_at >= l.done_at then false end
+    from iv.pay_orders o left join iv.leavings l on l.tenant_id = o.tenant_id and l.canceled_at is null where o.gone_open;
 end $$;
 -- AI 費用：每家公司、每日（台灣日期）的金額與次數，只有數字與公司代號。一次最多 92 天
 create function iv.ops_ai_cost(p_run uuid, p_from date, p_to date) returns table (day date, company uuid, micro_usd bigint, calls bigint)
@@ -388,10 +399,10 @@ create function iv.alert_sent(p_code text, p_count integer, p_orders text[], p_n
     where a.code = p_code and a.trying_at is not null $$;
 
 revoke all on function iv.switch_on(text), iv.ai_state(), iv.check_signup_switch(), iv.keep_stopped(), iv.pay_refund_why(uuid, timestamptz), iv.pay_refund_go(uuid, uuid, timestamptz, boolean), iv.ops_mask(text), iv.ops_company_of(text),
-  iv.ops_target(text), iv.ops_begin(text, text, text), iv.ops_use(uuid, text[], text), iv.ops_end(uuid, text), iv.ops_orders(uuid, text), iv.ops_company(uuid, text), iv.ops_people(uuid, text), iv.ops_ai_cost(uuid, date, date),
+  iv.ops_target(text), iv.ops_begin(text, text, text), iv.ops_use(uuid, text[], text), iv.ops_end(uuid, text), iv.ops_orders(uuid, text), iv.ops_company(uuid, text), iv.ops_people(uuid, text), iv.ops_gone(uuid), iv.ops_ai_cost(uuid, date, date),
   iv.ops_status(uuid), iv.ops_history(uuid, integer), iv.ops_refund(uuid, text), iv.ops_settle_refund(uuid, text, text, text, timestamptz), iv.ops_set_company(uuid, text, boolean), iv.ops_set_member(uuid, text, boolean), iv.ops_switch(uuid, text, boolean),
   iv.alert_due(iv.alerts, timestamptz), iv.alert_add(text, text, timestamptz), iv.alert_take(timestamptz), iv.alert_sent(text, integer, text[], timestamptz) from public;
 grant execute on function iv.switch_on(text), iv.ai_state(), iv.alert_add(text, text, timestamptz), iv.alert_take(timestamptz), iv.alert_sent(text, integer, text[], timestamptz) to iv_app;
-grant execute on function iv.ops_begin(text, text, text), iv.ops_end(uuid, text), iv.ops_orders(uuid, text), iv.ops_company(uuid, text), iv.ops_people(uuid, text), iv.ops_ai_cost(uuid, date, date),
+grant execute on function iv.ops_begin(text, text, text), iv.ops_end(uuid, text), iv.ops_orders(uuid, text), iv.ops_company(uuid, text), iv.ops_people(uuid, text), iv.ops_gone(uuid), iv.ops_ai_cost(uuid, date, date),
   iv.ops_status(uuid), iv.ops_history(uuid, integer), iv.ops_refund(uuid, text), iv.ops_settle_refund(uuid, text, text, text, timestamptz), iv.ops_set_company(uuid, text, boolean), iv.ops_set_member(uuid, text, boolean), iv.ops_switch(uuid, text, boolean) to iv_ops;
 reset role;

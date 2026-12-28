@@ -20,7 +20,7 @@ const HELP = `用法：node scripts/ops.ts <指令>
   invoice-ecpay <訂單編號>
   invoice-hand <訂單編號> issued <發票號碼> <開立時間，例如 2027-03-03T14:05，台灣時間>
   invoice-hand <訂單編號> void｜allowance
-stuck 的種類是 deleted 的：公司已經刪了才收到的錢。先在綠界後台退好，或決定收下並自己開好發票；兩種都不給場次
+stuck 的種類是 deleted 的：公司已經刪了才收到的錢。先到綠界查付款時間與發票：早就開過的用原本的號碼 kept；沒開過的，在後台退好，或決定收下並自己開好發票。兩種都不給場次
   close-deleted <訂單編號> refunded
   close-deleted <訂單編號> kept <發票號碼> <開立時間>
 還原之後，或已經在綠界後台退過而這裡對不起來的退款；先在綠界後台看到結果。只改資料庫，不會送退款
@@ -33,7 +33,11 @@ const LABEL: Record<string, string> = {
   trade_no: "訂單", company: "公司代號", company_name: "公司", tax_id: "統編", buyer_name: "抬頭", email: "Email", plan: "方案", credits: "場次", amount: "金額", status: "狀態",
   created_at: "建立", paid_at: "付款", refund_at: "開始退款", refunded_at: "退款完成", invoice: "發票", invoice_number: "發票號碼", refund_block: "現在不能退款，因為", closings: "處理紀錄",
   name: "名稱", interviews_left: "剩餘場次", ai_limit_micro_usd: "每月 AI 上限（百萬分之一美元）", account: "帳號代號", is_admin: "管理員", can_hire: "可招募", active: "啟用", stopped: "營運停用",
-  kind: "種類", since: "從", at: "時間", who: "誰", action: "動作", target: "對象", reason: "理由", code: "結果"
+  kind: "種類", since: "從", early: "先後", at: "時間", who: "誰", action: "動作", target: "對象", reason: "理由", code: "結果"
+};
+/** 公司刪了才收到的錢，付款在刪除的前面還是後面。 */
+const GONE: Record<string, string> = {
+  true: "公司刪除之前就付了，可能早就開過發票：先到綠界查，開過的用原本的號碼 kept", false: "公司刪完之後才付的", null: "付款在刪除的那段時間，分不出先後：到綠界看付款時間與發票"
 };
 const when = (d: Date) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei", dateStyle: "short", timeStyle: "medium" }).format(d);
 function cell(k: string, v: unknown): string {
@@ -93,7 +97,10 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
       action: "status", target: null,
       go: async (q, run) => (await q("select * from iv.ops_status($1)", [run])).map((r) => `${r.name}：${switched(r.stopped)}${r.changed_at ? `（${when(r.changed_at)}，${r.changed_by}）` : ""}`)
     };
-    case "stuck": return n ? null : { action: "stuck", target: null, go: async (q) => (await q("select kind, trade_no, since from iv.pay_stuck(now())")).map(show) };
+    case "stuck": return n ? null : { action: "stuck", target: null, go: async (q, run) => {
+      const rows = await q("select kind, trade_no, since from iv.pay_stuck(now())"), gone = new Map((await q("select * from iv.ops_gone($1)", [run])).map((r) => [r.trade_no, r.early as boolean | null]));
+      return rows.map((r) => show(r.kind === "deleted" ? { ...r, early: GONE[String(gone.get(r.trade_no) ?? null)] } : r));
+    } };
     case "log": return n > 1 || (n === 1 && !(/^\d{1,3}$/.test(x) && Number(x) >= 1 && Number(x) <= 500)) ? null : {
       action: "log", target: null,
       go: async (q, run) => (await q("select * from iv.ops_history($1, $2)", [run, n ? Number(x) : 50])).map((r) => show({ ...r, code: r.code ?? "沒有結果，要去查有沒有做完" }))

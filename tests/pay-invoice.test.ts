@@ -381,6 +381,24 @@ describe("退款之後的發票", () => {
       assert.equal((await w.show(o.id)).invoice!.status, "allowance");
       assert.deepEqual([only(w).allowances, only(w).void], [[2490], false]);
     }, { at: "2027-02-27T10:00:00+08:00" });
+  check("公司刪了、沒有 Email 可以通知：綠界已經折讓完的直接記好，不再送、不會卡住", async (w) => {
+    const o = await w.paid();
+    await w.sweep();
+    w.until("2027-03-05T10:00:00+08:00");
+    for (const path of [PATH.void, PATH.allow, PATH.find]) w.ec.trouble(path, "down", 99);
+    await w.refund(o.id); await w.sweep(); w.ec.calm();
+    w.until("2027-03-14T00:05:00+08:00"); await w.sweep();
+    assert.deepEqual(only(w).allowances, [2490]);
+    // 還原後：資料庫變回還沒折讓，下單的人也拿掉了
+    for (const x of ["disable", "enable"]) {
+      for (const t of ["pay_orders", "pay_invoices"]) await w.sys(`alter table iv.${t} ${x} trigger user`);
+      if (x === "disable") { await w.sys("update iv.pay_orders set created_by = null where id = $1", [o.id]); await w.sys("update iv.pay_invoices set status = 'issued', tries = 0, tried_at = null where order_id = $1", [o.id]); }
+    }
+    w.ec.trouble(PATH.allow, "refuse", 99);
+    await later(w);
+    assert.equal((await w.sys("select status from iv.pay_invoices where order_id = $1", [o.id]))[0]!.status, "allowance");
+    assert.deepEqual(only(w).allowances, [2490]);
+  }, { at: "2027-02-27T10:00:00+08:00" });
   check("11、12 月的發票跨年：1 月 14 日起改開折讓；折讓沒收到回覆也只開一次", async (w) => {
     const o = await w.paid();
     await w.sweep();
