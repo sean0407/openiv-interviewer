@@ -10,7 +10,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Page, type Request } from "playwright";
 import { ALIVE, attack, ATTACKS, ECPAY, LISTEN, nonceOf, wrong, type Page as Seen } from "./csp-kit.ts";
 import { seal } from "../core/token.ts";
 import { dbAt, type Pages } from "../scripts/pages-kit.ts";
@@ -75,6 +75,21 @@ const errors = (ctx: BrowserContext) => {
   ctx.on("console", (m) => { if (m.location().url !== `${base}/favicon.ico` && (m.type() === "error" || /Content Security Policy/i.test(m.text()))) out.push(`${m.text().slice(0, 300)} ${m.location().url}`); });
   ctx.on("weberror", (e) => out.push(String((e.error() as Error)?.message ?? e.error()).slice(0, 300)));
   return out;
+};
+/** 打開並等到沒有請求在跑。等不到時說出卡在哪裡：哪些請求沒結束、頁面載到哪、伺服器還回不回。 */
+const quiet = async (page: Page, path: string) => {
+  const open = new Map<Request, string>(), seen: string[] = [], from = Date.now(), at = () => `${Date.now() - from}ms`;
+  const name = (r: Request) => `${r.method()} ${r.resourceType()} ${r.url().replace(base, "")}`;
+  page.on("request", (r) => { open.set(r, at()); });
+  page.on("response", (r) => { seen.push(`${at()} ${r.status()} ${name(r.request())}`); });
+  for (const e of ["requestfinished", "requestfailed"] as const) page.on(e as "requestfinished", (r) => { open.delete(r); });
+  try {
+    return (await page.goto(base + path, { waitUntil: "networkidle" }))!;
+  } catch (e) {
+    const state = await Promise.race([page.evaluate(() => `${document.readyState} ${location.pathname}`).catch(String), new Promise((r) => setTimeout(r, 3000, "頁面沒有回應"))]);
+    const alive = await fetch(`${base}/login`, { signal: AbortSignal.timeout(5000) }).then((r) => r.status, String);
+    throw new Error(`${path} 等不到安靜：${(e as Error).message.split("\n")[0]}\n頁面：${state}；伺服器：${alive}\n沒結束：${[...open].map(([r, t]) => `${t} ${name(r)}`).join("\n") || "沒有"}\n回過：${seen.join("\n")}`);
+  }
 };
 /** 自己的程式有跑、沒有東西被擋，eval 不行。 */
 const healthy = async (page: Page, what: string) => {
@@ -173,7 +188,7 @@ try {
       for (const path of pages) {
         const ctx = await browser.newContext({ storageState: state }), page = await ctx.newPage(), bad = errors(ctx);
         await ctx.addInitScript(LISTEN);
-        const got = (await page.goto(base + path, { waitUntil: "networkidle" }))!;
+        const got = await quiet(page, path);
         assert.deepEqual([got.status(), new URL(page.url()).pathname], [200, new URL(base + path).pathname], `${path} 沒有真的打開`);
         // 先看錯誤再試 eval：被擋下來的 eval 自己也會印一行
         await page.waitForFunction(ALIVE, undefined, { timeout: 15_000 }).catch(() => {});
