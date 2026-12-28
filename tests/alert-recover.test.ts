@@ -138,6 +138,59 @@ test("其實提交了、但收不到結果：重試幾次都只加一次；這�
   await alert.flush();
   assert.deepEqual(await counts(), { ai_failed: 1, db_down: 2, pay_error: 1 });
 });
+test("提交之後才斷線，又從記憶體寄了：恢復後不再寄同一次；扣掉的回覆又斷了，也只扣一次，別台的不受影響", limit, async () => {
+  const f = await firm(w), one = await paid(w, f), two = await paid(w, f), s = await start(), cut = failing({ end: async () => {}, tx: (run) => mine.tx(run) }, /./, true);
+  s.on = cut;
+  await alert.tell("pay_error", one.no);
+  assert.equal(s.mails.length, 1);
+  assert.deepEqual(await counts(), { pay_error: 1 });
+  // 另一台也遇到，比較早發生
+  const at = new Date(T0 - MIN).toISOString();
+  await as({ me: null, tenant: null }, (q) => q("select iv.alert_add($1, $2, $3)", [randomUUID(), JSON.stringify([{ code: "pay_error", count: 2, first_at: at, last_at: at, orders: [two.no] }]), at]), other);
+  s.at += 10 * MIN;
+  await alert.flush();
+  await alert.flush();
+  s.on = mine;
+  await alert.flush();
+  const [r] = (await rows()).filter((x) => x.code === "pay_error");
+  assert.deepEqual([r!.count, r!.orders], [2, [two.no]]);
+  assert.equal(s.mails.length, 1);
+  s.at = T0 + HOUR;
+  await alert.flush();
+  assert.equal(s.mails.length, 2);
+  assert.match(s.mails[1]!.text, /次數：2\n/);
+  assert.ok(!s.mails[1]!.text.includes(one.no));
+});
+test("沒有提交、已經從記憶體寄了：恢復後只補還沒寄的；回覆斷掉再送也不會扣到別人的", limit, async () => {
+  const s = await start();
+  s.on = down;
+  await alert.tell("ai_failed");
+  assert.equal(s.mails.length, 1);
+  await alert.tell("ai_failed");
+  const at = new Date(T0).toISOString();
+  await as({ me: null, tenant: null }, (q) => q("select iv.alert_add($1, $2, $3)", [randomUUID(), JSON.stringify([{ code: "ai_failed", count: 3, first_at: at, last_at: at, orders: [] }]), at]), other);
+  s.on = failing({ end: async () => {}, tx: (run) => mine.tx(run) }, /./, true);
+  await alert.flush();
+  s.on = mine;
+  await alert.flush();
+  assert.equal((await counts()).ai_failed, 4);
+  s.at += HOUR;
+  await alert.flush();
+  assert.match(s.mails.at(-1)!.text, /ai_failed）\n次數：4\n/);
+});
+test("同一批再送：第一次與最後一次的時間不動；遠期的寄出時間最多算到現在", limit, async () => {
+  await start({ sender: null });
+  const id = randomUUID(), t = (m: number) => new Date(T0 + m * MIN).toISOString();
+  const add = (batch: string, now: string, more: object) => as({ me: null, tenant: null }, (q) => q("select iv.alert_add($1, $2, $3) as due", [batch, JSON.stringify([{ code: "ai_failed", count: 1, first_at: t(0), last_at: t(9), orders: [], ...more }]), now]), other);
+  await add(id, t(9), {});
+  await w.sys("update iv.alerts set first_at = $1, last_at = $2", [t(3), t(5)]);
+  await add(id, t(9), {});
+  const [r] = await rows();
+  assert.deepEqual([r!.count, r!.first_at.toISOString(), r!.last_at.toISOString(), r!.sent_at], [1, t(3), t(5), null]);
+  await add(randomUUID(), t(10), { sent_at: t(99999), trying_at: t(99999) });
+  assert.equal((await rows())[0]!.sent_at.toISOString(), t(10));
+  assert.equal((await add(randomUUID(), t(70), {}))[0]!.due, true, "一直不寄");
+});
 test("補寫比較舊的：最後一次取較晚的，第一次取較早的；上一輪寄完的不影響這一輪", limit, async () => {
   const s = await start({ sender: null }), time = async () => (await rows()).filter((r) => r.code === "ai_failed").map((r) => [r.first_at.getTime() - T0, r.last_at.getTime() - T0])[0];
   s.on = down;

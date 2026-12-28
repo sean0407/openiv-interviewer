@@ -49,8 +49,8 @@ export function setup(env: Record<string, string | undefined>): { to: string | n
 // next 會把模組載入好幾份，狀態放在 globalThis 才是同一份
 /** told：哪一次寄出的時間已經寫進資料庫。 */
 type Memo = Item & { sent: number; tried: number; told: number };
-/** 正要寫進資料庫的一批。沒寫成、或不確定有沒有寫成，都留著用同一個編號再送，資料庫認得就不會多加；fresh 是還沒算過 db_down 的筆數。 */
-type Batch = { id: string; items: Map<string, Item>; fresh: number };
+/** 正要寫進資料庫的一批。沒寫成、或不確定有沒有寫成，都留著用同一個編號再送，資料庫認得就不會多加；fresh 是還沒算過 db_down 的筆數。mailed：這一項已經從記憶體寄出，資料庫加過就扣掉、沒加過就不加；是編號，只扣一次。 */
+type Batch = { id: string; items: Map<string, Item & { mailed?: string }>; fresh: number };
 /** 通知正在用的那條連線。free：做完了，或逾時了；逾時的（stuck）沒有真的結束前還是占著。 */
 type Open = { stuck: boolean; free: Promise<void> };
 const kept = globalThis as unknown as { ivAlerts?: Alerts | null; ivAlertMemory?: Map<string, Memo>; ivAlertBusy?: Set<Promise<void>>; ivAlertQueue?: Item[]; ivAlertOpen?: Open; ivAlertBatch?: Batch; ivAlertPosting?: boolean; ivTell?: typeof tell };
@@ -150,7 +150,7 @@ async function deliverRemembered(a: Alerts) {
   if (!a.to || !a.sender || kept.ivAlertPosting || (kept.ivAlertOpen && !kept.ivAlertOpen.stuck)) return;
   const now = a.now(), items = kept.ivAlertBatch?.items;
   const due = [...memory().values()].flatMap((x) => {
-    const old = items?.get(x.code), all = join(old, x);
+    const old = items?.get(x.code), all = join(old?.mailed ? undefined : old, x);
     return all.count > 0 && x.sent <= now - HOUR && x.tried <= now - RETRY ? [{ x, old, all, count: x.count }] : [];
   });
   if (!due.length) return;
@@ -159,7 +159,7 @@ async function deliverRemembered(a: Alerts) {
   try {
     if (!(await post(a, due.map((d) => d.all)))) return;
     for (const { x, old, all, count } of due) {
-      if (old) Object.assign(old, { count: 0, orders: [] });
+      if (old) old.mailed ??= randomUUID();
       const m = memory().get(x.code);
       if (m) Object.assign(m, { sent: now, tried: -Infinity, count: m.count - count, first_at: m.last_at, orders: m.orders.filter((o) => !all.orders.includes(o)) });
     }
@@ -169,7 +169,7 @@ async function deliverRemembered(a: Alerts) {
 /** 下一批：上次沒寫成的那一批；沒有的話，把等著的和記憶體裡的全部收成一批，不管現在該不該寄。 */
 function batch(): Batch | undefined {
   if (kept.ivAlertBatch) return kept.ivAlertBatch;
-  const items = new Map<string, Item>(), fresh = queue().splice(0);
+  const items: Batch["items"] = new Map(), fresh = queue().splice(0);
   for (const x of memory().values()) if (x.count > 0 || x.sent > x.told) {
     items.set(x.code, join(undefined, x));
     Object.assign(x, { count: 0, orders: [] });

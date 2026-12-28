@@ -294,26 +294,29 @@ end $$;
 create function iv.alert_due(a iv.alerts, p_now timestamptz) returns boolean language sql immutable set search_path = pg_catalog, pg_temp as $$
   select a.count > 0 and coalesce(a.sent_at <= p_now - interval '1 hour', true) and coalesce(a.trying_at <= p_now - interval '5 minutes', true) $$;
 -- 一批一次加上去；同一批（p_batch）再送一次不會重複加。p_items 是 JSON：code, count, first_at, last_at, orders，
--- 以及網站自己在資料庫連不上時寄過（sent_at）、試過（trying_at）的時間：count 可以是 0，只帶時間。一個代碼只能出現一次。
+-- 以及網站自己在資料庫連不上時寄過（sent_at）、試過（trying_at）的時間：count 可以是 0，只帶時間；比 p_now 晚的當作 p_now。一個代碼只能出現一次。
+-- mailed 有值：這一項網站已經自己寄過了。這一批還沒加過就不加，加過就扣掉；它也是編號，同樣只扣一次
 -- 一律照代碼的順序鎖，兩台同時寫才不會互相等。回傳有沒有現在該寄的
 create function iv.alert_add(p_batch text, p_items text, p_now timestamptz) returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare i record; a iv.alerts; v_batch uuid := p_batch; v_due boolean := false;
 begin
   for i in
     select case when x.code in ('db_down', 'db_error', 'page_error', 'ai_failed', 'ai_usage_lost', 'mail_failed', 'pay_config', 'pay_error', 'pay_stuck', 'sweep_stopped') then x.code else 'other' end as code,
-        x.count, x.first_at, x.last_at, x.sent_at, x.trying_at, array(select o.trade_no from iv.pay_orders o where o.trade_no = any (x.orders) order by o.trade_no limit 20) as orders
-      from jsonb_to_recordset(p_items::jsonb) as x(code text, count integer, first_at timestamptz, last_at timestamptz, orders text[], sent_at timestamptz, trying_at timestamptz)
+        x.count, x.first_at, x.last_at, x.mailed,
+        case when x.sent_at is not null then least(x.sent_at, p_now) end as sent_at, case when x.trying_at is not null then least(x.trying_at, p_now) end as trying_at, array(select o.trade_no from iv.pay_orders o where o.trade_no = any (x.orders) order by o.trade_no limit 20) as orders
+      from jsonb_to_recordset(p_items::jsonb) as x(code text, count integer, first_at timestamptz, last_at timestamptz, orders text[], sent_at timestamptz, trying_at timestamptz, mailed uuid)
       order by x.code collate "C"
   loop
     insert into iv.alerts as x (code, count, first_at, last_at, orders, sent_at, trying_at, batches)
-      values (i.code, i.count, i.first_at, i.last_at, i.orders, i.sent_at, i.trying_at, array[v_batch])
+      values (i.code, case when i.mailed is null then i.count else 0 end, i.first_at, i.last_at, case when i.mailed is null then i.orders else '{}' end, i.sent_at, i.trying_at, array_remove(array[v_batch, i.mailed], null))
       on conflict (code) do update set
-        count = x.count + case when v_batch = any (x.batches) then 0 else excluded.count end,
-        first_at = case when x.count = 0 then excluded.first_at when excluded.count = 0 then x.first_at else least(x.first_at, excluded.first_at) end,
-        last_at = case when excluded.count = 0 then x.last_at else greatest(x.last_at, excluded.last_at) end,
-        orders = case when v_batch = any (x.batches) then x.orders else (x.orders || array(select o from unnest(excluded.orders) o where o <> all (x.orders)))[1:20] end,
+        count = case when v_batch <> all (x.batches) then x.count + excluded.count when i.mailed <> all (x.batches) then greatest(x.count - i.count, 0) else x.count end,
+        first_at = case when v_batch = any (x.batches) then x.first_at when x.count = 0 then excluded.first_at when excluded.count = 0 then x.first_at else least(x.first_at, excluded.first_at) end,
+        last_at = case when v_batch = any (x.batches) or excluded.count = 0 then x.last_at else greatest(x.last_at, excluded.last_at) end,
+        orders = case when v_batch <> all (x.batches) then (x.orders || array(select o from unnest(excluded.orders) o where o <> all (x.orders)))[1:20]
+          when i.mailed <> all (x.batches) then array(select o from unnest(x.orders) o where o <> all (i.orders)) else x.orders end,
         sent_at = greatest(x.sent_at, excluded.sent_at), trying_at = greatest(x.trying_at, excluded.trying_at),
-        batches = case when v_batch = any (x.batches) then x.batches else (excluded.batches || x.batches)[1:100] end
+        batches = (array(select b from unnest(excluded.batches) b where b <> all (x.batches)) || x.batches)[1:100]
       returning * into a;
     v_due := v_due or iv.alert_due(a, p_now);
   end loop;
