@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 import { Shell } from "../../../components/shell.tsx";
-import { ai } from "../../../core/ai.ts";
+import { ai, aiStopped } from "../../../core/ai.ts";
 import { messageOf, UserError } from "../../../core/errors.ts";
 import { sheet, whyNoAi, type Item, type Sheet, type Skill } from "../../../core/scores.ts";
 import { context } from "../../../core/session.ts";
@@ -70,7 +70,7 @@ function Machine({ x, why }: { x: Sheet; why: string | null }) {
 
 export default async function One({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const { run } = await context();
+  const { run, who } = await context();
   const { x, stop } = await run(async (q) => {
     const x = await sheet(q, id);
     // 還沒交分時連原因都不問：什麼都不能透露
@@ -79,7 +79,9 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
   const at = x.mine.progress;
   const why = stop === "ai_no_consent" ? "應徵者沒有同意 AI 輔助，或已經撤回，所以不能用 AI 評分。"
     : stop ? messageOf(stop)
-    : ai() === null ? "目前沒有開啟 AI 功能。" : null;
+    : ai() === null ? "目前沒有開啟 AI 功能。"
+    // 沒有要放按鈕就不用問
+    : x.rest && !x.rest.ai[0] && await aiStopped(who) ? "AI 目前暫停使用，所以現在不能用 AI 評分。面試官自己評分照常。" : null;
   return (
     <Shell>
       <div>

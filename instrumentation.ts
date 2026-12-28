@@ -1,4 +1,11 @@
 // 網站啟動時跑一次：收款設定缺值或寫錯時記一行變數名稱，只關掉付款，網站照常啟動。
 export async function register() {
-  if (process.env.NEXT_RUNTIME === "nodejs") (await import("./core/pay.ts")).checkPay();
+  if (process.env.NEXT_RUNTIME === "nodejs") {
+    await import("./core/alert.ts"); // 要先載入，core/errors.ts 才叫得到它
+    (await import("./core/pay.ts")).checkPay();
+  }
+}
+// 有一頁打不開：只通知代碼，錯誤內容與網址都不帶。
+export async function onRequestError() {
+  if (process.env.NEXT_RUNTIME === "nodejs") void (await import("./core/alert.ts")).tell("page_error");
 }

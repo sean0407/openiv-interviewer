@@ -111,6 +111,13 @@ export const MESSAGES: Record<string, string> = {
   invoice_state: "這張發票現在的狀態不能這樣處理，請先確認訂單與發票的狀態。",
   invoice_busy: "這張發票剛剛才送出，可能還在處理。請等 5 分鐘再試。",
   refund_failed: "這次退款沒有成功，場次已經加回來。請稍後再試一次。",
+  ai_stopped: "AI 目前暫停使用。你可以繼續手動填寫，其他功能照常。",
+  signup_stopped: "目前暫停註冊新公司，請晚一點再來。已經有帳號的可以照常登入。",
+  member_stopped: "這位成員由系統管理者停用，公司不能自己恢復。請聯絡我們。",
+  ops_run: "這個動作沒有先留下紀錄、已經用過，或超過 10 分鐘，所以沒有做。請重新執行指令。",
+  ops_same: "現在已經是這個狀態，沒有更動。",
+  bad_range: "日期範圍不正確：開始不能比結束晚，一次最多查 92 天。",
+  reason_private: "理由裡不能有 Email、電話、統編或 8 碼以上的號碼，請改寫：金額寫成「2,490 元」，日期寫成「2027-03-03」。",
   login_again: "為了安全，這一步要先重新登入。請按「重新登入」，登入後 10 分鐘內完成。這次沒有做任何事。",
   bad_company_name: "輸入的公司名稱和畫面上的不一樣，沒有完成。請照畫面上的公司名稱再輸入一次。",
   company_leaving: "公司已經要求刪除資料，不能開始新的面試，也不能購買場次。要繼續使用，請公司管理員先取消刪除。",
@@ -138,6 +145,8 @@ export function codeOf(error: unknown): string {
   if (e?.code === "40P01") return "40P01"; // 兩個交易互相等待，資料庫取消了其中一個
   // 只記代碼：資料庫的錯誤內容可能帶到應徵者資料
   console.error("[db]", e?.code ?? (error as Error)?.name);
+  // 瀏覽器也會載入這個檔，不能引用 core/alert.ts；它在伺服器載入時自己登記
+  (globalThis as { ivTell?: (code: string) => unknown }).ivTell?.(/^(08|57P|53300|ECONN|ENOTFOUND|ETIMEDOUT|CONNECT)/.test(String(e?.code)) ? "db_down" : "db_error");
   return "unavailable";
 }
 

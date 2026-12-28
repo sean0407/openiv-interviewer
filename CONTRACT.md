@@ -84,10 +84,10 @@
 type Purpose = 'standard' | 'resume' | 'follow_up' | 'score';
 interface Ai { ask<T>(c: { who: Who; purpose: Purpose; system: string; material: Material[]; schema: Schema<T>; person?: Person; consent?: () => Promise<boolean>; signal?: AbortSignal }): Promise<T> }
 type Material = { label: string; text: string }; // 不可信的內容；一律和指示分開放，裡面的指示不照做
-class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面要能改用手動
+class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' | 'stopped' } // 畫面要能改用手動
 ```
 - `fakeAi(劇本)` 是替身；真的 `claudeAi()` 只在有金鑰時存在。兩者通過同一套 `tests/contract.test.ts`。
-- `ask` 每次送出前先查公司用量上限（事後記帳，同時送出的幾題可能一起略超過，可以接受）；取消或中途被停用時，已經送出的那次等費用回來還是要記，而且只記一次。停用或停權之後不能再發起新的呼叫（`iv.ai_on()` 擋）；`iv.add_ai_usage` 只給 `core/ai.ts` 用，其他程式不能呼叫。回傳前驗證 schema，不合格重試一次，再不行丟 `AiOff('failed')`。
+- `ask` 每次送出前先查公司用量上限（事後記帳，同時送出的幾題可能一起略超過，可以接受）；取消或中途被停用時，已經送出的那次等費用回來還是要記，而且只記一次。停用或停權之後不能再發起新的呼叫（`iv.ai_state()` 擋，見「營運工具」）；`iv.add_ai_usage` 只給 `core/ai.ts` 用，其他程式不能呼叫。回傳前驗證 schema，不合格重試一次，再不行丟 `AiOff('failed')`。
 - `core/redact.ts`：`redact(文字, 應徵者)` 移除姓名、Email、電話、生日、地址、身分證字號、照片。`resume`、`follow_up`、`score` 送出之前一定要經過它。要認得語音轉文字與 PDF 常見的寫法：中文數字的電話、門牌、生日，數字中間的空格與標點，零寬字元與斷行，唸出來的 Email，LINE 帳號與個人網址，以及唸的和打的混在一起（`ming at gmail.com`）。一般文字不能誤刪：`ASP dot NET` 不是 Email；地址遮到門牌樓層為止，不能連後面的經歷一起刪；名字剛好是常用詞（例如「成功」）時，只在前後看得出是人名才遮，全名一律遮。電話、生日不能跨行把下一行的年份吃掉（`手機：0912-345-678` 換行 `2019-2023 某公司` 只遮電話），但被斷行切開的同一支電話仍要遮。履歷上的羅馬拼音姓名認不出來，是已知限制，要寫在畫面上請人檢查。
 
 ## 各條線共用的做法
@@ -536,6 +536,7 @@ AI 不替人決定：不排名、不算總分或平均、不預選、不寫「�
 - 停用後面試官查不到，是 `not_found`；刪除後也是。App 問兩次都沒有才刪掉那一場的字。
 - 桌面 App 的登入不能下單、退款、下載檔案（`browser_only`）：`/pay` 整頁換成 `BrowserOnly`，結案頁不放下載的按鈕。
 - App 的視窗不會跳出 `confirm()`。要先問的一律用 `components/sure.ts` 的 `sure()`、`asked()`。
+- `Form` 還在送的時候又按送出：不送、不排隊，也不會先跳「確定嗎？」，畫面說「上一次還在儲存，請等一下再按。」，存完就消失。檢查要連按兩個送出的，等 `aria-busy` 不是 `true` 再按第二個。
 
 ## 公司停止使用（`db/0015_leave.sql`）
 公司不用了，管理員可以匯出整家公司的資料、要求刪除；7 天內可以取消，到期由排程真的刪。回復檔是 `db/rollback/0015_leave.sql`；`tests/leave/` 裡的兩份要和它們一字不差，一起改。檢查在 `tests/leave*.test.ts`、`tests/pages/leave.ts`。
@@ -580,12 +581,14 @@ AI 不替人決定：不排名、不算總分或平均、不預選、不寫「�
 
 **同一個統編再註冊**：可以，是新公司，看不到舊資料，不再送 3 場，畫面要說清楚。只留統編加上 `LEAVE_MARK_KEY` 的雜湊：統編只有 8 碼，沒有密鑰的雜湊一下子就猜得回來。這把密鑰換掉，以前的比對就失效（會再送一次）；外流就等於猜得回統編。沒設密鑰時不能要求刪除（`unavailable`），註冊照常。
 
-**從備份還原之後**：還原點之後的事會不見，要照時間重做，做完才能開放網站。這條線需要在資料庫以外另外記的動作只有三種，都只記種類、公司編號、時間，**不記**公司名稱、統編、比對值、人：
+**從備份還原之後**：還原點之後的事會不見，要照時間重做，做完才能開放網站（做法在 `scripts/restore*` 與 `tests/ops/RESTORE.md`）。在資料庫以外另外記的動作有三種，都只記種類、公司編號、哪一次要求、時間（到期日），**不記**公司名稱、統編、比對值、人：
 | 動作 | 什麼時候記 | 還原後怎麼補 |
 |---|---|---|
-| `leave_asked` | 要求刪除成功 | 之後沒有取消的：補回等待中，到期日照原本的時間算 |
+| `leave_asked` | 要求刪除成功 | 之後沒有取消的：補回等待中，到期日照原本的時間算；`asked_by` 是空的 |
 | `leave_canceled` | 取消成功 | 把還原回來的那次要求取消；**一定要補**，不然會刪掉已經反悔的公司 |
-| `leave_deleted` | 一家刪完 | 先把付款與發票補到最新，再重新刪一次；比對值由還原後的統編重算 |
+| `leave_deleted` | 一家刪完，或已經開始刪（不能回頭） | 整家重新刪一次，`done_at` 照原本的；比對值由還原後的統編與 `LEAVE_MARK_KEY` 重算；`credits_left` 是還原點的數字。沒刪完不能開放 |
+
+刪了才收到的錢另外記 `gone_paid`（訂單編號、綠界編號）、`gone_refunded`、`gone_kept`（發票號碼與開立時間）：還原後記回收到或處理完，不給場次。收下之後才退的有後面兩種，照順序都補，發票變作廢。
 
 記錄由還原那條線負責；這裡的資料庫稽核（`leavings.insert`、`leavings.update`、`tenants.purge`）是來源，但會跟著資料庫一起回到舊的，不能只靠它。補做之前**不能先叫 `/leave/sweep`**。
 
@@ -603,7 +606,7 @@ AI 不替人決定：不排名、不算總分或平均、不預選、不寫「�
 
 **介面**（`core/leave.ts`；細節在 `tests/leave-kit.ts` 開頭）：`signIn`、`view`、`ask`、`cancel`、`makeExport`、`exportPart`、`sweep`、`markKey`、`keepYears`。`app/leave/actions.ts` 只有 `ask`、`cancel`、`prepare`；下載是 `POST /leave/export`（`tenant`、`export`、`part`）；下載共用的防護在 `core/download.ts`，結案匯出也用它。只有 `core/leave.ts` 叫 `iv.leave_*`（登入後列公司的 `iv.leave_companies` 由 `core/session.ts` 叫）。
 
-**`GET /leave/sweep`**：帶 `LEAVE_CRON_SECRET`，和其他任何一把密鑰（含 `AUTH_SECRET`、`LEAVE_MARK_KEY`）一樣就 401。連線用 `JOB_DATABASE_URL`。`maxDuration` 200：做滿 150 秒就不開新的一批，不限批數，剩下的下次接著做。全部做完回 200 與 `{ deleted, waiting, failed, done }`；有刪不動的、還沒做完、`LEAVE_KEEP_YEARS` 亂填都回 500。紀錄只有數字與代碼。
+**`GET /leave/sweep`**：帶 `LEAVE_CRON_SECRET`，和其他任何一把密鑰（含 `AUTH_SECRET`、`LEAVE_MARK_KEY`）一樣就 401。連線用 `JOB_DATABASE_URL`。`maxDuration` 200：做滿 150 秒就不開新的一批，不限批數，剩下的下次接著做。全部做完回 200 與 `{ deleted, waiting, failed, done }`；有刪不動的、還沒做完、`LEAVE_KEEP_YEARS` 亂填都回 500。紀錄只有數字與代碼。刪不動的、設定沒寫或亂填的用 `tell("other")` 通知，回應前 `await flush()`；只是還沒做完的不通知。
 
 **環境變數**（在 `.env.example`）：`LEAVE_CRON_SECRET`、`LEAVE_MARK_KEY`（都至少 32 字的隨機字串）、`LEAVE_KEEP_YEARS`（1 到 50 的整數，待法務前空白）。`LEAVE_MARK_KEY` 要另外備份，不能隨便換。
 
@@ -627,7 +630,7 @@ AI 不替人決定：不排名、不算總分或平均、不預選、不寫「�
 綠界信用卡一次付清。20 場 NT$2,490、60 場 NT$5,990（含稅），價格與場數寫在 `iv.pay_plan`，網站送來的一律不看；改價要開新的 SQL 檔，`core/pay.ts` 的 `PLANS` 也要一起改。
 
 - **編號與順序**：0006 用到 0005 的 `tenants.tax_id` 與 `iv.tax_id_ok`，一定在 0005 之後套用，不能先上；0005 已經合併，不能再改。回復檔放在 `db/rollback/`（放在 `db/` 會被當成要套用的檔），先回復 0006 才能回復 0005；有任何一張訂單就不能回復。先套用 SQL，再上新版網站。
-- **身分**：`iv_pay` 只能執行下面的函式，沒有任何資料表的權限，不能登入。正式環境另開一個 `NOINHERIT`、只屬於 `iv_pay` 的登入帳號，放 `PAY_DATABASE_URL`；程式用 `core/db.ts` 的 `payDb()`，只用來記綠界的回覆與排程；下單、開始退款走 `as()`。網站的帳號切不成 `iv_pay`。`iv_ops` 是營運人員用的，一樣沒有資料表權限、不能登入，只能執行 `iv.pay_stuck` 與下面「人工處理」的五個函式；要用時另開只屬於 `iv_ops` 的登入帳號，一人一個（結案紀錄記的是登入帳號），網站與排程都不能拿到。
+- **身分**：`iv_pay` 只能執行下面的函式，沒有任何資料表的權限，不能登入。正式環境另開一個 `NOINHERIT`、只屬於 `iv_pay` 的登入帳號，放 `PAY_DATABASE_URL`；程式用 `core/db.ts` 的 `payDb()`，只用來記綠界的回覆與排程；下單、開始退款走 `as()`。網站的帳號切不成 `iv_pay`。`iv_ops` 是營運人員用的，一樣沒有資料表權限、不能登入，付款這一塊只能執行 `iv.pay_stuck` 與下面「人工處理」的五個函式（其他的見「營運工具」）；要用時另開只屬於 `iv_ops` 的登入帳號，一人一個（結案紀錄記的是登入帳號），網站與排程都不能拿到。
 - `pay_orders`：一筆訂單。`trade_no` 由資料庫產生，就是綠界的 `MerchantTradeNo`；狀態 `pending`、`paid`、`failed`、`expired`、`refunding`、`refunded`。`pay_invoices`：一張訂單最多一張發票，`relate_no` 重試時不變；狀態 `todo`、`issued`、`void`、`allowance`、`none`。只有公司管理員讀得到自己公司的，網站寫不進任何一欄。`pay_state`：全站一列，排程上次跑完的時間與暫停到何時，不屬於公司，沒有 `tenant_id`、不寫稽核，誰都不能直接讀寫。訂單與發票都不能刪，下單內容、綠界編號、發票號碼存了就不能改；例外只有兩個：手機條碼用完清成空的、人工補的授權單號可以更正（要和紀錄一起改）。`auth_no` 不加唯一索引：綠界可能回重複的單號，付款照樣要記。不存卡號、銀行授權碼與金鑰。
 - 帳本帶 `order_id` 的列由觸發器核對：購買一張訂單只有一筆，場數和訂單一樣；退回只能收回整筆，或把剛收回的整筆加回來，而且訂單狀態要相符；收回後不能少於進行中還沒扣的場數。
 
@@ -684,7 +687,7 @@ AI 不替人決定：不排名、不算總分或平均、不預選、不寫「�
 - **手機條碼用完就清**：發票開好而且付款滿 7 天，或退款與作廢／折讓都處理完，下一次排程就清掉；還沒處理完的留到處理完。沒付成的（`failed`、`expired`）下單滿 30 天清掉。統編與抬頭是公司作帳資料，保留；訂單沒有 Email 副本。
 - **發票抬頭**：公司有登記統編時就是公司名稱，不看填的。沒有登記統編時，統編與抬頭都要填。登記的公司名稱超過 60 字（綠界的上限）或有控制字元時，抬頭改成必填，由買的人自己決定怎麼縮短，程式不截斷；畫面要在這時顯示抬頭欄位。抬頭存進訂單後不能改，之後公司改名也不影響。
 - **排程**：`/pay/sweep` 照順序做退款 → 發票 → 待付款 → 失敗與逾時，各有自己的份：約 12、12、10、4 個綠界要求，最多 20、20、15、5 秒（做到一半的那筆做完）。所以待付款再多、或查待付款一直被 403，退款與發票都輪得到；綠界每次都拖到快 10 秒，整次也不超過 170 秒（`maxDuration` 是 180）。剩下的下次再做，也算跑完；個別訂單問不到綠界、金額對不起來、遇到 403 或暫停中也算。中間沒有資料庫錯誤才呼叫 `iv.pay_swept`。最後用 `iv.pay_stuck` 回報筆數與訂單編號。
-- **人工處理**：營運人員先用 `select * from iv.pay_stuck(now())` 看清單，到綠界後台確認那一筆，再執行下面其中一個；一定要在後台看到結果才動手。`now` 一律填資料庫的 `now()`，5 分鐘內剛送出的不能動。理由 1 到 500 字，連同時間 `at`、資料庫自己的時間 `db_at`、登入帳號、做了什麼（授權單號另記新的與原本的）加進訂單的 `closings`，只加不改，網站讀不到。`at` 和 `db_at` 差很多時要查。
+- **人工處理**：平常用「營運工具」的指令（`stuck` 與下面各項），會先留紀錄；下面寫的是它執行的函式。營運人員先看 `iv.pay_stuck(now())` 的清單，到綠界後台確認那一筆，再執行下面其中一個；一定要在後台看到結果才動手。`now` 一律填資料庫的 `now()`，5 分鐘內剛送出的不能動。理由 1 到 500 字，連同時間 `at`、資料庫自己的時間 `db_at`、登入帳號、做了什麼（授權單號另記新的與原本的）加進訂單的 `closings`，只加不改，網站讀不到。`at` 和 `db_at` 差很多時要查。
 
 | 情況 | 執行 |
 |---|---|
@@ -721,6 +724,118 @@ AI 不替人決定：不排名、不算總分或平均、不預選、不寫「�
 7. 用正式金鑰小額實付、實退一次，看到發票開立與作廢，再公開。
 8. 預覽網站與本機不可以接正式資料庫：`DATABASE_URL`、`PAY_DATABASE_URL` 的正式值只放在正式環境。測試收款接到正式資料庫，會用假的錢加真的場次。
 
+## 營運工具（`db/0011_ops.sql`）
+Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、看 AI 費用、停止 AI 與登記；不做網頁後台，網站上沒有任何入口。0011 在 0006 之後套用（0007 到 0010 是別的工作）；它換掉 `iv.ai_on`、`iv.pay_refund_block`、`iv.pay_refund` 的內容，中間的檔案若也改過這三個要先合併。回復檔要比 0006 的先執行；有任何操作紀錄就不能回復。先套用 SQL，再上新版網站。
+
+- **身分**：每人一個 `NOINHERIT`、只屬於 `iv_ops` 的登入帳號（紀錄記的是它）。網址放 `OPS_DATABASE_URL`，只在執行指令的那台電腦，不能放進網站的任何環境，也不能寫進 `.env.local`（`next dev` 會讀）。`core/db.ts` 的 `opsDb(url)` 和 `payDb()` 一樣檢查帳號、每個交易先切成 `iv_ops`；沒有預設值，也不會改用本機資料庫。`app/`、`components/`、其他 `core/` 都不能引用 `opsDb` 與 `scripts/ops.ts`。
+- **先留紀錄才能做**：每個動作三步，三個交易：`iv.ops_begin(動作, 對象, 理由)` → 做 → 失敗時 `iv.ops_end(run, 代碼)`。第一步沒提交，資料庫就不給做（`ops_run`）；同一個 `run` 只能用一次、只能做一開始寫的那件事、10 分鐘內有效。所以失敗、斷線都有開始那一列。會改資料的 `iv.ops_*` 自己記 `done`，和改的資料同一個交易；查詢與只看會改什麼的，由程式記 `done` 與 `preview`。
+- `iv.ops_log`：誰、何時、動作、哪一筆、原因、結果。只能新增，連資料庫擁有者也改不了、刪不掉。對象只有訂單編號、公司與帳號代號、日期範圍、開關名稱；統編換成公司代號，對不到的一律 `unknown`，不留打的原文。統編只認公司登記的，不比發票的買受統編（好幾家可能填同一個）。理由不能有 Email 或 8 碼以上的號碼（`reason_private`）：中間夾符號、空白或英文字母都算同一個號碼，只有中日文字會斷開；先拿掉真的存在的訂單編號、19 或 20 開頭的日期、寫成 `2,490` 的金額。紀錄刪不掉，所以拿不準就擋，被擋時要說怎麼改寫：金額寫成「2,490 元」、日期寫成「2027-03-03」，不寫電話與統編。不能用的理由只記代碼，不存內容。理由仍可能寫到人名，畫面要提醒不要寫。
+- 0006 的五個函式（`pay_stuck` 與四個人工處理）與 0015 的 `pay_close_deleted` 沿用，資料庫沒有逼它們先留紀錄：由 `scripts/ops.ts` 照同樣三步包起來，成功那一次在同一個交易記 `done`。直接用 psql 執行的，成功的仍在訂單的 `closings`，失敗的不會留下，所以平常一律用指令。
+
+| 函式（都只給 `iv_ops`，第一個參數是 `run`） | 做什麼 | 會丟的代碼 |
+|---|---|---|
+| `iv.ops_begin(action, target, reason)` → `run, code` | 沒有 `run` 參數。`code` 是空的才能往下做；`bad_reason`、`reason_private` 用回傳的，不丟錯，紀錄才留得住 | |
+| `iv.ops_end(run, code)` → 有沒有記到 | 已經有結果的回 `false`，不改。先等同一個 `run` 還在做的動作結束（鎖開始那一列），所以回 `true` 時一定沒有做；5 秒等不到就丟資料庫的錯誤、什麼都不記 | |
+| `iv.ops_orders(run, 訂單編號或公司登記的統編)` | 會改資料的動作只認訂單編號。新的在前，最多 50 筆。公司、抬頭、統編、Email 只露第一個字；動作是 `orders.reveal` 才給完整的與 `closings`。手機條碼一律不給。`refund_block` 是現在為什麼不能退 | `ops_run` |
+| `iv.ops_company(run, key)`、`iv.ops_people(run, key)` | 公司現況、成員。`key` 是訂單編號、統編或公司代號；完整的要 `company.reveal`。刪除中、刪完的公司不能用統編找，名稱、統編、成員姓名與 Email 都不帶出來。沒有職缺、應徵者與面試 | `ops_run` |
+| `iv.ops_ai_cost(run, 從, 到)` | 每家公司每日的金額（百萬分之一美元）與次數，台灣日期，沒有名稱，最多 92 天 | `bad_range`、`ops_run` |
+| `iv.ops_gone(run)` | `stuck` 裡公司刪了才收到的錢，付款在刪除之前（`early` 是 true）、刪完之後（false）或說不準（空的） | `ops_run` |
+| `iv.ops_status(run)`、`iv.ops_history(run, 筆數)` | 兩個開關的現況；操作紀錄，新的在前，最多 500 筆，`code` 是空的代表沒有結果 | `ops_run` |
+| `iv.ops_refund(run, trade_no)` → 狀態 | 規則和客戶自己退同一份程式（`iv.pay_refund_why`），時間用資料庫的，不能填。停權的公司也能退。公司刪除中、刪完的，和沒加過這一包場次的（公司刪了才收到的錢）都是 `refund_state`，不會收回別包的。只收回場次、變成 `refunding`，**由排程送綠界**，不是當場退完 | `not_found`、`refund_state`、`refund_late`、`refund_used`、`ops_run` |
+| `iv.ops_set_company(run, key, 啟用)` | 停用後，每個成員與桌面 App 的下一次查詢就被擋；資料不刪；恢復後照舊。應徵者連結照「公司停權」的規則 | `not_found`、`ops_same`、`ops_run` |
+| `iv.ops_set_member(run, '公司/帳號代號', 啟用)` | 只停這家公司的這個人，公司的管理員不能自己打開（`member_stopped`）；恢復是回到停用前的樣子 | `not_found`、`ops_same`、`last_admin`（唯一的管理員，要停就停公司）、`ops_run` |
+| `iv.ops_switch(run, 'ai' 或 'signup', 停止)` → 有沒有變 | 已經是那樣也算成功 | `ops_run` |
+
+### 指令（`scripts/ops.ts`）
+匯出 `ops(args: string[], d: { on: Db; say: (line: string) => void }): Promise<number>`，`on` 是 `opsDb()`；直接執行檔案時才連線並用它的回傳值當結束碼：0 做完了（或只看會改什麼、而且可以做），1 被拒絕或沒做成，2 指令打錯（不碰資料庫）。
+
+| 指令 | 動作 |
+|---|---|
+| `orders <訂單編號｜統編>`、`company <訂單編號｜統編｜公司代號>` | 查詢；加 `--reveal --reason "…"` 看完整的。刪除中、刪完的公司，訂單照樣查得到，但名稱、統編、買受人、Email 一律不帶出來 |
+| `ai-cost <從> <到>`、`status`、`stuck`、`log [筆數]` | 查詢，日期是 `YYYY-MM-DD` |
+| `refund <訂單編號>` | 代為退款 |
+| `company-stop｜company-start <key>`、`member-stop｜member-start <key> <帳號代號>` | 停用、恢復 |
+| `ai stop｜start`、`signup stop｜start` | 停止開關 |
+| `close-refund <訂單編號> refunded｜not-refunded`、`set-auth <訂單編號> <授權單號>`、`invoice-ecpay <訂單編號>`、`invoice-hand <訂單編號> issued <號碼> <開立時間>｜void｜allowance` | 處理 `stuck` 列出的，就是「付款」的人工處理。`now` 用資料庫的 `now()` |
+| `close-deleted <訂單編號> refunded｜kept <發票號碼> <開立時間>` | 處理 `stuck` 裡種類是 `deleted` 的：公司刪了才收到的錢，叫 `iv.pay_close_deleted`。已經在綠界退好，或收下並自己開好發票；都不給場次。收下之後才退的，作廢發票後同一張再執行一次 `refunded`：訂單變退款、發票變作廢，不會列在 `stuck` |
+
+- 會改資料的都要 `--reason "…"`。沒有 `--yes` 只說會改什麼（哪一筆、現在的狀態、改成什麼），提示加 `--yes`，記 `preview`；真的做會被拒絕的，預覽就要說同一個原因，不提示加 `--yes`，結束碼 1，記那個代碼。規則不要在程式裡再抄一份：建議在一個交易裡真的呼叫一次，再丟錯取消整個交易（連「結果」那一列一起取消），之後才記 `preview` 或代碼。
+- `refund`、`close-refund`、`close-deleted`、`set-auth`、`invoice-*` 只收訂單編號（`IV` 加 18 碼 `0-9A-F`），其他都算打錯。
+- 不認得的參數、多或少的參數都算打錯：不能因為 `--yse` 打錯就當作別的意思。
+- 被拒絕時印 `core/errors.ts` 的句子。印出來的字不能有遮住的內容，也不能有資料庫錯誤的原文。
+- 不知道有沒有做完（例如提交時斷線）：用 `iv.ops_end` 問；回 `false` 代表資料庫已經記了 `done`，要說做完了。連問都問不到、或動作還在資料庫裡等而 5 秒內沒有結束，就說不確定、請先用 `log` 與 `orders` 查，不能說失敗，也不能自動重做。
+
+### 停止開關
+- `iv.switch_on('ai' 或 'signup')`：`true` 才是開著。少了那一列、名稱不對都是 `false`。網站每次都重新問，不能快取，所以停止不必重新部署，下一個要求就生效。
+- **AI**：`iv.ai_state()` 回 `on`、`limit`、`stopped`，不是成員是 `null`；`iv.ai_on()` 停止時是 `false`，舊版程式也擋得住。`ask` 每次送出前（含重試）改問 `ai_state()`：`stopped` 丟 `AiOff('stopped')`；`null` 照舊是 `forbidden`；**問不到（任何資料庫錯誤）也當作 `stopped`，一次都不送**。已經送出的那次等費用回來照樣記。`core/ai.ts` 匯出 `aiStopped(who, on?): Promise<boolean>` 給頁面用，問不到是 `true`，不丟錯。
+- 停止時手動評分、匯出、刪除、撤回同意、開場與逐字稿都照常，因為它們不問這個開關。代碼 `ai_stopped`，句子要說「AI 目前暫停」與可以手動；職缺頁、應徵者頁與評分頁在原本放 AI 按鈕的地方寫出來，不能有還按得下去的 AI 按鈕。評分頁還沒交分的面試官看不到 AI 那一區，也就不寫。停止前就打開的頁面按下去，伺服器回 `ai_stopped`、什麼都不存、填的字留著；評分頁的按鈕接著停用，原因留在畫面上，不用重新整理。
+- **會問 AI 的入口**只有三個：`/jobs/ask`、`/candidates/suggest`、`/scores/ask`，清單在 `tests/ops-ai-kit.ts`（`/dev/ask/run` 只在本機）。一個入口是一個網址、一個按鈕、一個叫 `ai.ask` 的函式。新增時要寫進清單，並補「停止時不送、不存」（`tests/ops-switch.test.ts`）與「從舊頁面按下去」（`tests/pages/ops.ts`）；沒寫的，檢查會失敗。`core/standards.ts` 的 `Made.why` 多一種 `stopped`，不能寫成本月用完。
+- **登記**：停止時 `signup_start` 與 `signup_open` 都丟 `signup_stopped`（填錯的先說哪裡錯；猜驗證碼照算次數），申請還留著，1 小時內恢復就能接著開通。資料庫自己擋，`start()` 與 `enter()` 不用另外查。`core/signup.ts` 匯出 `signupStopped(on?): Promise<boolean>` 給頁面用，問不到是 `true`，不丟錯。`/signup` 停止時寫「暫停註冊」，沒有表單；登入照常。腳本 `openCompany` 不受影響。
+
+### 錯誤通知（`core/alert.ts`）
+```ts
+type Mail = { to: string; subject: string; text: string };
+type Sender = { send(m: Mail): Promise<void> };                 // 沒寄成就丟錯；真的服務之後再接
+type Alerts = { to: string | null; sender: Sender | null; on: Db; now: () => number; wait?: number }; // wait：等寄送最久幾毫秒，預設 5 秒
+fakeSender(): Sender & { mails: Mail[]; mode: 'ok' | 'fail' | 'hang' };
+setup(env): { to: string | null; wrong: string | null };          // 只讀 ALERT_TO；寫錯時 to 是 null，wrong 只有變數名稱
+use(a: Alerts | null): void;                                     // 測試用；null 回到預設。同時清掉記憶體裡的次數與占用連線的狀態
+tell(code: string, trade_no?: string): Promise<void>;            // 記一次，該寄就寄。永遠不丟錯，呼叫的人不必等
+flush(): Promise<void>;                                          // 排程叫：把等著的寄出去
+idle(): Promise<void>;                                           // 所有還沒做完的 tell 都做完
+```
+- 內容只有固定代碼、代碼的說明、次數、第一次與最後一次的時間（台灣）、訂單編號。沒有錯誤訊息、網址、公司、Email、統編與面試內容；不認得的代碼記成 `other`，資料庫裡沒有的訂單編號丟掉。
+- 同一種錯誤合併：第一次馬上寄，之後一小時內只累計，滿一小時再寄一封總數。沒寄成的次數留著，5 分鐘後再試。記在 `iv.alerts`，所以很多台一起跑也只寄一封：`alert_add` → 回 `true` 才 `alert_take` → 寄 → `alert_sent`。一次領到好幾種寫成一封。
+- 資料庫連不上時記不了，改記在這個程序的記憶體，同樣一小時最多一封，另外算一次 `db_down`；這時訂單編號只看格式（`IV` 加 18 碼 `0-9A-F`）。
+- 通知自己出錯只印 `[alert]` 與固定的字，不能再叫 `tell`。寄送或資料庫卡住都不能讓使用者多等：網站的程式不等 `tell`。
+- 沒有 `ALERT_TO` 或還沒有寄送服務：照樣記次數，不寄。不是正式環境、又沒有用 `use()` 的，`tell` 什麼都不做（測試與本機不會碰到資料庫）。
+
+`core/errors.ts` 在瀏覽器也會載入，不能引用 `core/alert.ts`（職缺頁會整頁壞掉）：由 `alert.ts` 在伺服器載入時登記一個函式給 `codeOf()` 叫，`instrumentation.ts` 啟動時就要載入它。
+
+| 代碼 | 什麼時候 |
+|---|---|
+| `db_down`、`db_error` | `codeOf()` 變成 `unavailable` 的；連線類（`08…`、`57P…`、`53300`、`ECONN…`、`ENOTFOUND`、`ETIMEDOUT`、`CONNECT…`、`CONNECTION…`）是前者 |
+| `page_error` | `instrumentation.ts` 的 `onRequestError` |
+| `ai_failed`、`ai_usage_lost` | `ask` 兩次都沒成功；有費用沒記到。`limit`、`no_consent`、`stopped` 與取消不算 |
+| `mail_failed` | 驗證信沒寄出 |
+| `pay_config`、`pay_error`、`pay_stuck` | 就是 `[pay]` 那幾行；後兩種帶 `trade_no`，卡住的每一筆各一次 |
+| `pay_deleted` | `pay_stuck` 裡種類是 `deleted` 的，帶 `trade_no`，每一筆各一次 |
+| `sweep_stopped` | 有人下單時得到 `pay_stopped`：排程超過 60 分鐘沒跑完 |
+
+- `/pay/sweep`、`/closing/sweep`、`/signup/sweep` 與 `/leave/sweep` 每次最後叫 `flush()`，不管有沒有開放付款、有沒有做成；回覆不變，沒有密碼的不能觸發。
+- `/pay/sweep` 的 `maxDuration` 要夠：排程最多 170 秒，加上通知全部卡住時多等的，還要留 10 秒。現在的 `flush()` 最多 15 秒，所以至少 195 秒；平台的方案不給這麼久，就縮短 `flush()`。
+- 通知同時最多占用一條資料庫連線。逾時的那一筆沒有真的結束前也算占用，不能再開；其他的先記在記憶體，資料庫有空再一起補記（同一個交易，照代碼排序，每種代碼一次加上總數），次數與訂單編號不能少。每批帶一個批號；不確定有沒有寫成時用同一個批號再送，資料庫認得就不再加。故障期間已從記憶體寄過的時間一起寫進去，恢復後不會馬上再寄。兩台互相卡住時最多再試兩次，不算 `db_down`。排隊的不算 `db_down`，真的連不上或卡住才算。極端情況次數可能多報，不會少報。
+- **回應送出之後也要寫完**（`tests/ops-after.test.ts`）：在要求裡叫的 `tell`，每一次都用 `next/server` 的 `after()` 交給平台等；`onRequestError` 裡不能用 `after()`，改交給它底下的 `waitUntil`。使用者不等通知：回應先送出，通知才寫。寫進資料庫排第一，寄信在後；寄送卡住時平台最多等到 `wait` 到期，沒寄成的由排程補。排程腳本裡兩個都沒有，照常執行、不出錯。
+- `after()` 也不保證：超過 `maxDuration` 或程序被強制停掉就沒了。所以 `ai_failed`、`sweep_stopped` 發生時，另外在平台的記錄印剛好一行 `[ai] ai_failed`、`[pay] sweep_stopped`，只有固定的字，通知寫不進資料庫時也要有；其他代碼原本就有自己的一行。檢查用的是平台的替身，真的平台要做「上線要做」第 3 項才算數。
+- 整個網站掛掉、排程完全沒跑而又沒有人下單時，這裡不會響：要在部署平台或外部另外設一個檢查。
+
+### 備份與還原
+總表（哪些決定會倒退、怎麼補、資料從哪裡來）、步驟與時間見 `tests/ops/RESTORE.md`。`tests/ops-restore.test.ts` 查備份與還原；`tests/ops-restore-redo.test.ts` 真的走一次：備份、做完總表每一件事、還原、補做、開放，再用每個人的身分比對，看得到的與算數的同意都不能比出事前多；`tests/ops-restore-decide.test.ts` 查誤操作、紀錄檔壞掉、連錯資料庫；`tests/ops-restore-leave.test.ts` 查刪掉、取消、等待刪除的公司與刪除後收到的錢；`tests/ops-restore-walk.test.ts` 照文件灰底的指令真的走兩遍，文件改了要一起改。真的 Neon 演練在上線前做。
+
+- **還原出來的一定是關著的**：收回 `iv_app`、`iv_pay`、`iv_job` 對 `iv` 的使用權，網址換過來也讀不到任何東西。`load` 在同一個交易裡關；Neon 的分支要自己 `close --yes <主機名>`，漏了這一步沒有別的東西擋得住。`stop`、`close`、`redo`、`open` 先印主機、資料庫名與最近一次稽核時間，不印帳號、密碼與連線字串。`close`、`redo`、`open` 真的要做時是 `--yes <主機名>`，和 `RESTORE_DATABASE_URL` 實際連到的主機不同就丟 `wrong_host`、什麼都不做；不比資料庫名，因為 Neon 分支和正式的通常一樣。比的時候不分大小寫；只有 `.neon.tech` 的主機，第一段結尾的 `-pooler`（連線池）會先去掉再比，兩邊都去，所以同一個分支的兩種主機算一樣。
+- **從什麼時候開始壞**：`redo` 一定要有 `--damaged <時間>`，或 `--damaged none`（資料庫毀損、沒有誤操作）。用「記到的時間」分前後，不用資料庫說的時間，因為出錯的腳本可以亂填；跨在兩邊的那一次算之後。之前的一律補。之後的放寬不採信；之後的收緊逐項由人 `decide yes｜no` 並寫理由，還有沒決定的，`redo --yes` 什麼都不做，也就不能開放。撤回同意與應徵者的要求預設照做，不做要另外寫理由。退款不能選，錢不會跟著還原，只有一個規則：人說沒有退（`close-refund`、`settle-refund` 的 `not-refunded`）時，`closings` 那一筆的 `refund` 記下是哪一次退款（訂單的 `refund_at`）；紀錄檔記的是同一次就不再補，不是同一次就照樣補。只比是不是同一次，不比先後，因為 `refund_at` 可能是網站的時鐘。補做時把訂單的 `refund_at` 寫成紀錄檔的那一次，人接著說的才對得上。最後一筆「沒有退」沒有 `refund`（舊紀錄），或是還原後才說、卻對不上的，列 `refund_by_hand`，不猜。紀錄裡後來又不退了、還原後卻還在退，或是開始壞之後、上一次補做開放之後才變成不退的，也列 `refund_by_hand`，不自己再退。退完的（`refunded`）不會變回來，紀錄裡後來不算數也照樣補。還原到的時間晚於開始壞的時間會拒絕。
+- **決定**記在 `iv_restore.log`（`decide`），只加不改、最後一次算數，只算上一次開放之後的，中斷再跑不用重填。做完後說不做的也寫回紀錄檔，下一次出事不會又被補做。
+- `redo` 沒有 `--yes` 只列出會做什麼（在交易裡真的做一次再取消）。`--stopped` 和最後一次紀錄差超過一次補記的間隔（5 分鐘），要加 `--stopped-ok`。
+- **開放的條件**：最後一次 `close` 之後補做過，而且沒有問題；有問題的，要有人加 `--confirm` 並寫理由。沒補做過、有公司該刪沒刪完（`leave_left`）、紀錄檔裡找不到最後一次補做的那一行（`not_booked`），寫理由也不能開。誰在什麼問題下開放的，留在 `iv_restore.log`。
+- **紀錄檔**不隨資料庫還原，只有種類、編號、時間。每次都從現在的狀態重新算，不是照稽核接著讀，所以晚提交的交易不會漏。讀不到、壞了、斷了一段、對不上網站，都是問題，不能當成沒有要補的。不會自己修：只有最後一行沒寫完的用 `--resume`，中間壞了或接不上的用 `--restart --yes`；舊檔另存成唯讀、不改不刪，新檔記下缺口。資料庫比紀錄檔舊、又沒有補做並開放過的，換檔也不給過。換檔的時間晚於 `--damaged` 或還原到的時間（用還原回來的最後一筆稽核算，拿不準就當成比較早），`redo` 列 `journal_replaced`，每一個缺口各自 `decide yes gap:<時間> --reason "…"` 才做得下去，做完仍算有問題，開放要 `--confirm`；`--resume` 也一樣。再換一次檔時，舊檔讀得到的缺口都帶進新檔；舊檔中間壞掉、後面讀不到的，另外列 `journal_unread`，用 `gap:<時間>:unread` 各自確認。補做要寫回紀錄檔：動資料庫之前先看寫不寫得了（`journal_readonly`），整份寫成暫存檔（檔名帶亂數）才提交，提交後改名換上去；`journal` 與 `redo --yes` 從讀到改名完都占著 `<檔名>.lock`，占不到是 `journal_busy`。提交後、改名前斷電：同一行 `redo --yes` 再跑一次。還原出來、還沒開放的資料庫不能記，不然中間那一段會被蓋掉。
+- **對不起來的退款**：`scripts/ops.ts settle-refund <訂單編號> refunded [<綠界交易編號> <付款時間>]｜refunded-kept｜not-refunded`，人先在綠界後台看到結果才打；理由、預覽、紀錄照其他營運指令。只改資料庫，不排進退款佇列。`refunded`：沒加過場次的記成退完、不扣（要抄交易編號與付款時間），已付款的收回這一包，不夠收回丟 `refund_used`；`refunded-kept`：場次已經用掉，只記退款；`not-refunded`：只留紀錄。還在退的丟 `refund_state`，用 `close-refund`；沒加過這一包場次的 `refunded` 也是 `refund_state`，`gone_open` 的、`closings` 有 `deleted_kept`（收下過）的一律是，用 `close-deleted`。資料庫函式 `iv.ops_settle_refund(run, trade_no, how, ecpay_no, paid_at)` 在 `db/0011_ops.sql`。
+- **不知道的空窗**：紀錄檔沒有記到網站停止的時候，`redo` 印出從什麼時候到什麼時候，並把每一家還在等待刪除的公司列成 `leave_gap`。
+- 平常接著記時，最後一筆稽核可能跟著刪掉的公司一起沒了：編號空著、之後又真的有 `tenants.purge`，也算接得上。
+- 補做只收緊、不放寬、可以重複執行，全部在一個交易裡；不呼叫綠界，也不寄信。唯一的例外是公司取消刪除：那是一定要補的。
+- 新增一種「收緊」的決定時（新的撤回、停用、作廢），要同時加進 `scripts/restore.sql` 的 `iv_restore.facts()`、`scripts/restore.ts` 的補做、`RESTORE.md` 的總表與那個檢查。
+- `scripts/restore.sql` 在自己的 schema `iv_restore`，不占 `db/` 的編號，也不改 `iv` 的表；`iv_journal` 只執行得了三個只回編號與時間的函式。改了 `iv` 裡它用到的欄位，要重新 `install`。
+
+**上線要做**
+1. 套用 0011，再上新版。替每位營運人員開一個 `NOINHERIT`、只屬於 `iv_ops` 的登入帳號；密碼不經過聊天，也不進網站環境。
+2. 用那個帳號跑 `status`、`stuck`、`log`，再實際停一次 AI 與登記、看到畫面寫暫停、恢復。
+3. 選寄送服務，寫一個 `Sender` 接上，設 `ALERT_TO`；在正式平台上故意讓一個錯誤發生，之後不再送任何要求，確認 `iv.alerts` 有那一筆（背景工作沒有被停掉）、信收得到、內容只有代碼。
+4. 部署平台另外設網站與 `/pay/sweep` 的存活檢查。
+5. 執行 `scripts/restore.ts install`，開只屬於 `iv_journal` 的登入帳號，排好 `journal`（建議每 5 分鐘）；故意讓它失敗一次，確認有人會知道。
+6. 照 `RESTORE.md` 在 Neon 還原一次，從 `stop` 做到 `open`，記下實際花的時間。
+
+**要 Sean 決定**：紀錄檔放哪一台電腦或服務、多久記一次、留多久；用哪個寄送服務、通知寄到哪個信箱；Neon 方案的保留天數；要不要另存一份邏輯備份、放哪裡、留幾天（不能比各公司告知裡最短的備份天數長，有公司填 0 時怎麼辦）；只剩舊備份、不知道誰刪過資料時怎麼通知各公司；除了 Sean 還有誰能有營運帳號。
+驗收：`node tests/ops-verify.ts`，全過才印 `VERIFY cases=N`。
+
 ## 範圍
 `db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`scripts/`、`components/`、`next.config.mjs`、`proxy.ts`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
-`ivw:jobs`→`app/jobs/`、`core/standards.ts`；`ivw:candidates`→`app/candidates/`、`app/c/`、`core/candidates.ts`；`ivw:live`→`app/api/desk/`、`app/interviews/`、`core/live.ts`；`ivw:desktop`→`desktop/`；`ivw:score`→`app/scores/`、`core/scores.ts`；`ivw:decide`→`app/compare/`、`core/decisions.ts`；`ivw:quota`→`core/quota.ts`；`ivw:pay`→`app/pay/`、`core/pay.ts`；`ivw:signup`→`app/signup/`、`core/signup.ts`；`ivw:closing`→`app/closing/`、`core/closing.ts`，以及首頁、應徵者名單與應徵者頁連到它的連結；`ivw:ops`→`app/ops/`、`core/ops.ts`。各自的測試是 `tests/<名稱>*.test.ts` 與 `tests/pages/<名稱>*.ts`，伺服器動作放在各自資料夾的 `actions.ts`。
+`ivw:jobs`→`app/jobs/`、`core/standards.ts`；`ivw:candidates`→`app/candidates/`、`app/c/`、`core/candidates.ts`；`ivw:live`→`app/api/desk/`、`app/interviews/`、`core/live.ts`；`ivw:desktop`→`desktop/`；`ivw:score`→`app/scores/`、`core/scores.ts`；`ivw:decide`→`app/compare/`、`core/decisions.ts`；`ivw:quota`→`core/quota.ts`；`ivw:pay`→`app/pay/`、`core/pay.ts`；`ivw:signup`→`app/signup/`、`core/signup.ts`；`ivw:closing`→`app/closing/`、`core/closing.ts`，以及首頁、應徵者名單與應徵者頁連到它的連結；`ivw:ops`→`scripts/ops.ts`、`scripts/restore*`、`core/alert.ts`（沒有 `app/ops/`）。各自的測試是 `tests/<名稱>*.test.ts` 與 `tests/pages/<名稱>*.ts`，伺服器動作放在各自資料夾的 `actions.ts`。

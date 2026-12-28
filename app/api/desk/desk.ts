@@ -1,5 +1,6 @@
 // /api/desk 共用的外層：只認裝置憑證（不看 cookie，別的網站借不到瀏覽器的登入）、不快取、把代碼換成 HTTP 狀態。
 // 紀錄只由 codeOf 寫代碼，不寫內容與憑證。
+import { tell } from "../../../core/alert.ts";
 import { as, type Query } from "../../../core/db.ts";
 import { codeOf, messageOf } from "../../../core/errors.ts";
 import { deviceOwner, deviceRevoked, type Staff } from "../../../core/live.ts";
@@ -17,7 +18,8 @@ export async function reply(f: () => Promise<Response>, auth: string | null = nu
     // 沒有權限和不存在說的一樣，才問不出有沒有這一場。App 收到 not_found 會刪掉字，所以只有明確丟出這兩個字才算；
     // 資料庫自己的權限錯誤（42501，例如少了 grant）codeOf 也說是 forbidden，那是我們的錯，不是這一場不在了
     const was = codeOf(e), denied = was === "forbidden" && (e as Error).message !== "forbidden", said = denied ? "unavailable" : was === "forbidden" ? "not_found" : was;
-    if (denied) console.error("[desk]", (e as { code?: unknown }).code);
+    // codeOf 當成一般的沒有權限，不會通知；這裡知道是我們的錯，要有人看到
+    if (denied) { console.error("[desk]", (e as { code?: unknown }).code); void tell("db_error"); }
     // 做到一半才被登出、停用、停權，也會變成找不到。要說是被登出：App 收到 not_found 會把字刪掉，收到 signed_out 會留著。
     // 問不出來就說暫時不行，App 會再試；猜成過期的話，它不會停止收音
     const out = auth !== null && (said === "signed_out" || said === "not_found") ? await deviceRevoked(auth).catch((x) => { codeOf(x); return null; }) : false;

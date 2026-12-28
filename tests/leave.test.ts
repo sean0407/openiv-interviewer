@@ -762,7 +762,9 @@ describe("資料庫檔", () => {
       await refused(o.run(x.iv, (q) => q("select iv.start_interview($1, 'room')", [x.meet.id])), ["company_leaving"], "回復 0016 後，等待刪除的還是不能開始");
       await fresh.tx((q) => script(q, down));
       const plain = await fresh.tx(rules);
-      assert.ok(!plain.some((r) => /leav|purging|tax_mark|keep_log|deleting/.test(r)), "回復後還有留下來的東西");
+      // iv.ops_gone 是 0011 的，本來就要讀刪除的時間；沒有 0015 時什麼都不回
+      const others = plain.filter((r) => !r.startsWith("f iv.ops_gone(uuid) "));
+      assert.equal(others.length, plain.length - 1); assert.ok(!others.some((r) => /leav|purging|tax_mark|keep_log|deleting/.test(r)), "回復後還有留下來的東西");
       assert.equal(await o.status(x), "active");
       for (const m of ["room", "call"]) await o.run(x.iv, (q) => q("select iv.start_interview($1, $2)", [x.meet.id, m])); // 0014 的換方式還在
       await fresh.tx((q) => script(q, up));

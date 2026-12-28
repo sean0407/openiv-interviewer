@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Form } from "../../../components/form.tsx";
 import { Shell } from "../../../components/shell.tsx";
-import { ai } from "../../../core/ai.ts";
+import { ai, aiStopped } from "../../../core/ai.ts";
 import { callOpen } from "../../../core/call.ts";
 import { candidate, ITEMS, losing, notices, WITH_CALL, type AnyItem, type Candidate } from "../../../core/candidates.ts";
 import { UserError } from "../../../core/errors.ts";
@@ -41,7 +41,7 @@ function online({ status, consents: { transcript, call } }: Candidate) {
 
 export default async function One({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const { run, here } = await context();
+  const { run, here, who } = await context();
   const { c, notice, staff, lost } = await run(async (q) => {
     const c = await candidate(q, id);
     return c.lead ? { c, notice: (await notices(q))[0], staff: await people(q), lost: await losing(q, id) } : { c, notice: undefined, staff: [], lost: [] };
@@ -83,6 +83,7 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
   const stuck = !notice ? "公司的告知頁還沒有發布，所以不能產生連結。" : noContact(notice.contact_email) ? "目前的告知頁沒有聯絡 Email，所以不能產生新的連結。" : null;
   const blocked = over ? "這位應徵者已結案或停用，不能再請 AI 整理。"
     : ai() === null ? "目前沒有開啟 AI 功能，請自己寫在下面。"
+    : await aiStopped(who) ? "AI 目前暫停使用，請自己寫在下面。其他功能照常。"
     : c.consents.ai_score.granted && !c.consents.ai_score.current ? "公司更新了告知，應徵者需要重新同意 AI 輔助，所以現在不能請 AI。請自己寫在下面，或先請應徵者用最新的連結重新選擇。"
     : !c.consents.ai_score.granted ? "應徵者還沒有同意 AI 輔助，或已經撤回，所以不能請 AI。請自己寫在下面，或先請應徵者用連結回答。" : null;
   return (

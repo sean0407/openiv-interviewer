@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { Form } from "../../components/form.tsx";
-import { COOKIE, say, site, unpack } from "../../core/signup.ts";
+import { COOKIE, say, signupStopped, site, unpack } from "../../core/signup.ts";
 import { apply } from "./actions.ts";
 import { Clear } from "./clear.tsx";
 
@@ -15,7 +15,10 @@ export default async function Signup() {
   return (
     <main className="login">
       <h1>註冊公司，試用 3 場面試</h1>
-      {site().mailer ? <>
+      {await signupStopped() ? <>
+        <p className="note bad">{say("signup_stopped")}</p>
+        {kept && "done" in kept && <p className="note ok">你剛才已經開通了，<a href="/signup/code">看開通結果與登入</a>。</p>}
+      </> : site().mailer ? <>
         <ul className="list">
           <li>請填公司 Email，不能用 Gmail 這類個人信箱。</li>
           <li>開通後，要用這個 Email 以 Google 帳號登入。請先確認它能登入 Google。</li>

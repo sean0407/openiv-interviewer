@@ -1,9 +1,10 @@
 // 所有 AI 呼叫都走這裡：同意、遮蔽、用量上限、格式檢查、重試與記帳。各家模型只要提供「送出那一段」（Send）。
 import { readFile } from "node:fs/promises";
 import { jsonSchemaOutputFormat } from "@anthropic-ai/sdk/helpers/json-schema";
+import { tell } from "./alert.ts";
 import { claudeAi } from "./claude.ts";
 import { as, type Db, type Who } from "./db.ts";
-import { UserError } from "./errors.ts";
+import { codeOf, UserError } from "./errors.ts";
 import { redact, type Person } from "./redact.ts";
 
 export type { Person };
@@ -26,7 +27,7 @@ export interface Ai {
   }): Promise<T>;
 }
 export class AiOff extends Error {
-  why: "limit" | "failed" | "no_consent";
+  why: "limit" | "failed" | "no_consent" | "stopped";
   constructor(why: AiOff["why"]) {
     super(why);
     this.why = why;
@@ -54,6 +55,11 @@ function stoppable<T>(work: Promise<T>, signal?: AbortSignal) {
   });
 }
 
+/** on、limit（這個月用完）、stopped（營運停的）；不是成員是 null。問不到就當作停止，原因只進記錄。 */
+const stateOf = (who: Who, on?: Db) => as(who, (q) => q("select iv.ai_state() as state"), on).then(([r]) => r!.state as string | null, (e) => { codeOf(e); return "stopped"; });
+/** 給頁面用：營運是不是停止了 AI。問不到也是 true，不丟錯。每次都要重新問，不能記住。 */
+export const aiStopped = async (who: Who, on?: Db): Promise<boolean> => (await stateOf(who, on)) === "stopped";
+
 export function aiWith(send: Send, on?: Db): Ai {
   return {
     async ask({ who, purpose, system, material, schema, person, consent, signal }) {
@@ -73,9 +79,9 @@ export function aiWith(send: Send, on?: Db): Ai {
       }
       for (let i = 0; i < TRIES; i += 1) {
         signal?.throwIfAborted();
-        const allowed = (await as(who, (q) => q("select iv.ai_on() as yes"), on))[0]!.yes as boolean | null;
-        if (allowed === null) throw new UserError("forbidden");
-        if (!allowed) throw new AiOff("limit");
+        const state = await stateOf(who, on);
+        if (state === null) throw new UserError("forbidden");
+        if (state !== "on") throw new AiOff(state === "limit" ? "limit" : "stopped");
         // 放在送出前的最後一步：上一次還在等回覆時，應徵者可能已經撤回
         if (personal && (await stoppable((async () => consent!())().catch(() => false), signal)) !== true) throw new AiOff("no_consent");
         signal?.throwIfAborted();
@@ -85,7 +91,7 @@ export function aiWith(send: Send, on?: Db): Ai {
         const spend = (micros: number) => {
           if (!(micros > 0)) return;
           const bill = as(who, (q) => q("select iv.add_ai_usage($1, $2)", [purpose, Math.ceil(micros)]), on);
-          bill.catch(() => console.error("[ai] 有一筆用量沒有記到"));
+          bill.catch(() => { console.error("[ai] 有一筆用量沒有記到"); void tell("ai_usage_lost"); });
           bills.push(bill);
         };
         let good: { value: ReturnType<typeof schema.parse> } | undefined;
@@ -99,6 +105,8 @@ export function aiWith(send: Send, on?: Db): Ai {
         if (good) return good.value;
         signal?.throwIfAborted();
       }
+      console.error("[ai] ai_failed");
+      void tell("ai_failed");
       throw new AiOff("failed");
     }
   };

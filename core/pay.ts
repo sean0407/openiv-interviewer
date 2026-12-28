@@ -4,6 +4,7 @@
 // 綠界文件（https://developers.ecpay.com.tw 底下）：檢查碼 /2902/、產生訂單 /2862/ 與 /2866/、付款結果通知 /2878/、額外欄位 /5675/、查詢訂單 /2890/、
 //   請退款 /2885/ 與流程 /2883/、用訂單編號查信用卡明細 /9088/、統一編號 /32089/、手機條碼 /7886/、開立發票 /7896/、作廢 /7906/、折讓 /7901/、查發票 /7923/、加密 /7958/
 import { createCipheriv, createDecipheriv, createHash, timingSafeEqual } from "node:crypto";
+import { tell as alarm } from "./alert.ts";
 import { as, db, payDb, type Db, type Query, type Row } from "./db.ts";
 import { codeOf, messageOf, UserError } from "./errors.ts";
 import { id as uuid } from "./hiring.ts";
@@ -42,7 +43,10 @@ export const say = (code: string): string => (Object.hasOwn(SAY, code) ? SAY[cod
 /** 資料庫自己丟的代碼（raise），和這一筆的內容有關；其他的才是資料庫出錯。 */
 const raised = (e: unknown) => (e as { code?: unknown })?.code === "P0001";
 /** which 是我方訂單編號。外面送來、還沒和資料庫核對過的編號不能寫進來。 */
-const note = (what: string, which: string, e: unknown) => console.error("[pay]", what, which, e instanceof Unclear || raised(e) ? (e as Error).message : ((e as { code?: unknown })?.code ?? (e as Error)?.name));
+const note = (what: string, which: string, e: unknown) => {
+  console.error("[pay]", what, which, e instanceof Unclear || raised(e) ? (e as Error).message : ((e as { code?: unknown })?.code ?? (e as Error)?.name));
+  void alarm("pay_error", which); // 不是訂單編號的，alert.ts 會丟掉
+};
 
 // ---- 設定 ----
 type Env = Record<string, string | undefined>;
@@ -95,7 +99,10 @@ export function paySetup(env: Env): Setup {
   if (sales !== "on" && sales !== "off") wrong.push("PAY_SALES must be on or off");
   return { config, sales: !off && sales === "on", wrong: wrong.join("; ") || null };
 }
-const tellWrong = (wrong: string) => console.error("[pay]", "config", wrong);
+const tellWrong = (wrong: string) => {
+  console.error("[pay]", "config", wrong);
+  void alarm("pay_config");
+};
 /** 網站啟動時檢查一次（instrumentation.ts）。有問題只記一行，不丟錯。 */
 export function checkPay(env: Env = process.env): void {
   const { wrong } = paySetup(env);
@@ -249,7 +256,12 @@ export async function buy(d: Deps, who: Staff, input: Record<string, unknown>): 
       }, config)
     };
   } catch (e) {
-    return no(codeOf(e));
+    const code = codeOf(e);
+    if (code === "pay_stopped") {
+      console.error("[pay]", "sweep_stopped");
+      void alarm("sweep_stopped");
+    }
+    return no(code);
   }
 }
 
@@ -449,6 +461,8 @@ async function cancelInvoice(d: Open, i: Row): Promise<"void" | "allowance"> {
     if (Number(r.RtnCode) !== 1) throw new Unclear(`invoice_void_${r.RtnCode}`);
     return "void";
   }
+  // 刪掉的公司沒有 Email，再送只會一直被拒；剩餘是 0 就是還原之前已經折讓完了
+  if (!i.email && String(now!.left) === "0") return "allowance";
   const r = await bill(d, "/B2CInvoice/Allowance", { InvoiceNo: i.number, InvoiceDate: at, AllowanceNotify: "E", NotifyMail: i.email, AllowanceAmount: i.amount, Items: line(i) });
   // 2000035：可折讓的金額已經是 0，也就是上次其實做成了。先查到的剩餘也要是 0；其他代碼都不算
   if (Number(r.RtnCode) !== 1 && !(Number(r.RtnCode) === 2000035 && String(now!.left) === "0")) throw new Unclear(`invoice_allowance_${r.RtnCode}`);
@@ -522,6 +536,7 @@ export async function sweep(d: Deps): Promise<Swept> {
   } catch (e) {
     note("sweep", "沒有記完", e);
   }
+  for (const s of stuck) void alarm(s.kind === "deleted" ? "pay_deleted" : "pay_stuck", s.trade_no);
   if (stuck.length) console.error("[pay]", "stuck", stuck.length, stuck.map((s) => `${s.kind} ${s.trade_no}`).join(", "));
   return { done, stuck: stuck as Swept["stuck"] };
 }

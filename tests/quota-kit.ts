@@ -1,7 +1,7 @@
 // 扣場測試共用：真的 Postgres、多條連線、網站身分。做法和 tests/parallel.test.ts 一樣，假資料用 tests/candidates-kit.ts。
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,6 +38,11 @@ const asDb = (sql: postgres.Sql<any>): Db => ({
   end: () => sql.end()
 });
 
+/** 還沒套用的資料庫提案放在 tests/ops/，檔名和 db/ 的一樣：有就先用它，套用之後把提案拿掉。 */
+export function sqlFile(name: string) {
+  const plan = join(process.cwd(), "tests/ops", name);
+  return existsSync(plan) ? plan : join(process.cwd(), "db", name);
+}
 export async function openPostgres() {
   const dir = mkdtempSync(join(tmpdir(), "iv-quota-"));
   const port = await new Promise<number>((resolve, reject) => {
@@ -66,7 +71,7 @@ export async function openPostgres() {
     await root.unsafe("create role iv_boss login password 'test-only' nosuperuser createrole createdb nobypassrls noreplication");
     await root.unsafe("create database iv owner iv_boss");
     const ownerSql = connect("iv_boss", "iv", 4), folder = join(process.cwd(), "db");
-    for (const name of readdirSync(folder).filter((f) => /^\d+_.*\.sql$/.test(f)).sort()) await ownerSql.begin((t) => t.unsafe(readFileSync(join(folder, name), "utf8")));
+    for (const name of readdirSync(folder).filter((f) => /^\d+_.*\.sql$/.test(f)).sort()) await ownerSql.begin((t) => t.unsafe(readFileSync(sqlFile(name), "utf8")));
     await ownerSql.unsafe("create role iv_login login noinherit password 'test-only'");
     await ownerSql.unsafe("grant iv_app to iv_login");
     // 只為了 candidates-kit 的 shop()：它用同一個連線開公司，也用負責人的身分開職缺
@@ -132,7 +137,13 @@ export async function openPostgres() {
         return step(q);
       }, app))));
     }
-    return { owner: asDb(ownerSql), app, close, program, inTurn, together };
+    /** 另一個登入帳號，和正式環境一樣：NOINHERIT，只屬於 group。url 給要自己連線的程式用。 */
+    const login = async (name: string, group: string) => {
+      await ownerSql.unsafe(`create role ${name} login noinherit password 'test-only'`);
+      await ownerSql.unsafe(`grant ${group} to ${name}`);
+      return { db: asDb(connect(name, "iv", 4)), url: `postgres://${name}:test-only@127.0.0.1:${port}/iv` };
+    };
+    return { owner: asDb(ownerSql), app, close, program, inTurn, together, login };
   } catch (e) {
     await close();
     throw e;

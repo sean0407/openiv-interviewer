@@ -134,8 +134,8 @@ test("the app holds exactly these rights and nothing else", async () => {
   const callable = await on.tx((q) => q(`select p.proname, p.provolatile from pg_proc p
     where p.pronamespace = 'iv'::regnamespace and p.prorettype <> 'trigger'::regtype and has_function_privilege('iv_app', p.oid, 'execute') order by p.proname`));
   assert.deepEqual(callable.filter((f) => f.provolatile === "v").map((f) => f.proname),
-    ["add_ai_usage", "add_member", "close_candidates", "delete_candidate", "device_seen", "hold_interview", "invite_call_consent", "invite_consent", "invite_request", "leave_ask", "leave_cancel", "leave_export", "leave_part", "leave_sign_in", "note_export", "pay_check", "pay_refund", "pay_start", "renew_interview", "set_speaker", "sign_in", "sign_out_device", "signup_check", "signup_open", "signup_purge", "signup_start", "start_interview", "withdraw_for"]);
-  for (const name of ["company_devices", "company_overview", "device", "device_revoked", "invite_call", "invite_consents", "invite_requests", "invite_view", "leave_companies", "leave_view", "my_tenants", "pay_refund_block", "pay_unfinished"]) assert.ok(callable.some((f) => f.proname === name), name);
+    ["add_ai_usage", "add_member", "alert_add", "alert_sent", "alert_take", "close_candidates", "delete_candidate", "device_seen", "hold_interview", "invite_call_consent", "invite_consent", "invite_request", "leave_ask", "leave_cancel", "leave_export", "leave_part", "leave_sign_in", "note_export", "pay_check", "pay_refund", "pay_start", "renew_interview", "set_speaker", "sign_in", "sign_out_device", "signup_check", "signup_open", "signup_purge", "signup_start", "start_interview", "withdraw_for"]);
+  for (const name of ["ai_state", "company_devices", "company_overview", "device", "device_revoked", "invite_call", "invite_consents", "invite_requests", "invite_view", "leave_companies", "leave_view", "my_tenants", "pay_refund_block", "pay_unfinished", "switch_on"]) assert.ok(callable.some((f) => f.proname === name), name);
   const role = (await on.tx((q) => q("select rolsuper, rolbypassrls, rolcreaterole, rolcreatedb from pg_roles where rolname = 'iv_app'")))[0]!;
   assert.deepEqual(Object.values(role), [false, false, false, false]);
 });
@@ -150,9 +150,9 @@ test("收款與營運身分只有這幾個函式；加場次的函式網站一�
   const functions = ["pay_auth_bad", "pay_checks_paused", "pay_invoice_done", "pay_invoice_next", "pay_invoice_to_ecpay", "pay_next", "pay_paid", "pay_pause", "pay_pause_checks", "pay_refund_failed", "pay_refund_seen", "pay_refunded", "pay_stuck", "pay_swept", "pay_unpaid"];
   const rest = { tables: [], groups: [], members: [], wide: false };
   assert.deepEqual(await held("iv_pay"), { functions, ...rest });
-  const ops = ["pay_close_deleted", "pay_close_refund", "pay_invoice_by_hand", "pay_invoice_ecpay", "pay_set_auth", "pay_stuck"];
+  const ops = ["ops_ai_cost", "ops_begin", "ops_company", "ops_end", "ops_gone", "ops_history", "ops_orders", "ops_people", "ops_refund", "ops_set_company", "ops_set_member", "ops_settle_refund", "ops_status", "ops_switch", "pay_close_deleted", "pay_close_refund", "pay_invoice_by_hand", "pay_invoice_ecpay", "pay_set_auth", "pay_stuck"];
   assert.deepEqual(await held("iv_ops"), { functions: ops, ...rest });
-  for (const f of [...functions, ...ops, "pay_note", "pay_buyer", "pay_plan", "check_order_entry", "keep_payment"])
+  for (const f of [...functions, ...ops, "pay_refund_go", "pay_refund_why", "ops_use", "ops_target", "pay_note", "pay_buyer", "pay_plan", "check_order_entry", "keep_payment"])
     assert.deepEqual(await on.tx((q) => q("select proname from pg_proc where pronamespace = 'iv'::regnamespace and proname = $1 and has_function_privilege('iv_app', oid, 'execute')", [f])), [], f);
 });
 
