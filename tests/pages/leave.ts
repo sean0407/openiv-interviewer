@@ -76,7 +76,7 @@ async function leave(t: Pages) {
   await boss.getByRole("link", { name }).click();
   await region(boss, WIPE).waitFor();
   const all = await boss.locator("main").innerText();
-  for (const has of [/120 位應徵者/, /履歷、逐字稿、評分和決定/, /7 天/, /不能復原/, /付款和發票/, /備份/, /還有 12 場沒用完[\s\S]*請先聯絡客服/]) assert.match(all, has);
+  for (const has of [/120 位應徵者/, /履歷、逐字稿、評分和決定/, /7 天/, /不能復原/, /付款和發票[^\n]*抬頭和統編/, /比對值[^\n]*重新註冊[^\n]*密鑰/, /備份/, /還有 12 場沒用完[\s\S]*請先聯絡客服/]) assert.match(all, has);
   assert.equal(await region(boss, WAIT).count(), 0);
   await t.look(boss, "leave-first");
   await t.look(boss, "leave-first", true);

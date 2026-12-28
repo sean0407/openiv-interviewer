@@ -218,7 +218,7 @@ end $$;
 | 函式 | 原樣會怎樣 | 改法 |
 |---|---|---|
 | `iv.ops_refund` | 碰到「刪了才收到的錢」不會退（場次帳的規則擋得住），但原因不對：刪到一半時說付款資料不符，刪完之後說場次已經用掉 | `iv.pay_refund_why` 先看公司狀態，回 `refund_state` |
-| `iv.ops_settle_refund` | `refunded-kept` 會把這種錢記成退款完成，但 `gone_open` 還在，`stuck` 一直列 | 是 `gone_open` 就丟 `refund_state` |
+| `iv.ops_settle_refund` | `refunded-kept` 會把這種錢記成退款完成，但 `gone_open` 還在，`stuck` 一直列 | 是 `gone_open`，或 `closings` 有 `deleted_kept`（收下過），就丟 `refund_state` |
 | `iv.ops_orders` | 用 `join` 找下單的人；公司刪完後那個人是空的，所以整張訂單查不到，留下來的付款紀錄等於看不見 | 改成 `left join` |
 | `iv.ops_begin` | 沒有「處理刪了才收到的錢」這個動作，營運叫 `iv.pay_close_deleted` 不會留操作紀錄 | 動作加 `close-deleted` |
 | `iv.ops_set_company` | 不能把刪除中、刪完的公司改回來，丟 `company_deleted`。這是對的，不用改 | |
@@ -246,8 +246,14 @@ end $$;
 `iv.ops_settle_refund`，在 `v_paid := o.status = 'paid';` 前面加：
 
 ```sql
-  -- 公司刪了才收到的錢（0015）只能用 close-deleted 結：這裡會記成退款完成，卻一直留在 stuck。0015 還沒套用時沒有這一欄，是空的
-  if (to_jsonb(o) ->> 'gone_open')::boolean then raise exception 'refund_state'; end if;
+  -- 公司刪了才收到的錢（0015）只能用 close-deleted 結：這裡會記成退款完成，卻一直留在 stuck。收下過的也一樣，這裡不會作廢發票。0015 還沒套用時沒有這一欄，是空的
+  if (to_jsonb(o) ->> 'gone_open')::boolean or o.closings @> '[{"result": "deleted_kept"}]' then raise exception 'refund_state'; end if;
+```
+
+`swarm/G2-company` 的 0011 已經有自己的寫法，只擋了 `gone_open`，還要擋收下過的。那一行改成：
+
+```sql
+  if v_paid and ((to_jsonb(o) ->> 'gone_open')::boolean is true or o.closings @> '[{"result": "deleted_kept"}]' or (p_how = 'refunded' and not v_own)) then raise exception 'refund_state'; end if;
 ```
 
 `iv.ops_orders`：
@@ -264,10 +270,12 @@ end $$;
     case "close-deleted": {
       const at = moment(v);
       if (!ORDER.test(x) || !(y === "refunded" ? n === 2 : y === "kept" && n === 4 && /^[A-Z]{2}\d{8}$/.test(z) && at)) return null;
-      return hand("close-deleted", y === "refunded" ? "退款完成（你已經在綠界後台確認錢退了）；沒有給過場次，所以不扣" : `收下這筆錢，發票 ${z}，${when(at!)}；不給場次`,
+      return hand("close-deleted", y === "refunded" ? "退款完成（你已經在綠界後台確認錢退了；之前收下過的，那張發票也已經作廢）；沒有給過場次，所以不扣" : `收下這筆錢，發票 ${z}，${when(at!)}；不給場次`,
         "pay_close_deleted($1, $2, $3, $4, $5, now())", y === "refunded" ? [true, null, null] : [false, z, at]);
     }
 ```
+
+收下（`kept`）之後才退款的，同一張訂單再執行一次 `refunded`：訂單變退款、發票變作廢，兩筆紀錄都留著；退過的再執行是 `refund_state`。它不會列在 `stuck`，要由人記得做。
 
 同一個檔：說明文字加這一行；`STATUS` 加 `deleting: "刪除中"`、`deleted: "已刪除"`。`core/alert.ts` 的 `pay_stuck` 改成「退款或發票卡住，或公司刪除後才收到錢，要人處理」。
 
@@ -286,9 +294,29 @@ jsonb_build_object('item', x.item, 'granted', x.granted, 'at', iv.leave_time(x.a
 - `iv_restore.facts()` 的公司只記 `suspended`，不記 `deleting`、`deleted`。還原到刪除之前的備份，整家公司的個資會回來，而且沒有人知道要再刪一次。要加一種「公司已刪除」，補做時改回 `deleting`、補上 `leavings` 那一列，再由每天的排程刪完。補做好之前不能開放。
 - 刪除公司會刪掉它的稽核。`facts()` 有幾種是從稽核算的，`iv_restore.known()` 也靠稽核的編號認資料庫，要確認剛好碰到被刪的那幾筆時不會誤判。
 
+`swarm/G2-company` 的 `scripts/restore.ts` 的 `gone()` 還要改：現在一筆訂單只補「退了」或「收下」其中一個，而且補過一個就跳過。收下之後才退款的，會少一筆收下的紀錄與作廢的發票；備份停在收下之後、退款之前時，退款整個不會補。`restore.sql` 不用改，兩種紀錄都已經有。`read()` 分開回兩個欄位，再照順序補還沒有的：
+
+```ts
+    const read = async () => (await q("select status, gone_open, closings @> '[{\"result\": \"deleted_kept\"}]' as kept, closings @> '[{\"result\": \"deleted_refunded\"}]' as refunded from iv.pay_orders where trade_no = $1 for no key update", [no]))[0];
+    // …中間記成收到那一段不變；原本從 if (o?.handled) 到這個迴圈結束換成：
+    if (o?.refunded) continue;
+    if (!o?.gone_open && !o?.kept) { problems.push({ code: "gone_by_hand", id: no }); continue; }
+    const back = mine("gone_refunded").find((y) => y.id === no), kept = mine("gone_kept").find((y) => y.id.startsWith(`${no}:`));
+    if (kept && !o.kept) {
+      await q("select iv.pay_close_deleted($1, false, $2, timestamptz 'epoch' + $3::text::bigint * interval '1 microsecond', $4, $5::text::timestamptz)", [no, ...kept.id.split(":").slice(1), WHY, kept.at]);
+      done.gone_kept = (done.gone_kept ?? 0) + 1;
+    }
+    if (back) {
+      await q("select iv.pay_close_deleted($1, true, null, null, $2, $3::text::timestamptz)", [no, WHY, back.at]);
+      done.gone_refunded = (done.gone_refunded ?? 0) + 1;
+    }
+```
+
+這一段只對過程式，還沒有跑過；合併時要補一條「收下之後才退款」的還原檢查。
+
 ### 4. 網站的檔（不是資料庫）
 
-- `app/leave/sweep/route.ts` 的 `maxDuration` 要和 `app/pay/sweep/route.ts` 一樣：營運工具把那邊改成 200，這邊還是 180，檢查會失敗，一起改成 200。`core/leave.ts` 裡和它有關的時間上限與說明也要一起看。
+- `app/leave/sweep/route.ts` 的 `maxDuration` 已經是 200（做 150 秒，加最後一批 25 秒與寄通知 15 秒）。`app/pay/sweep/route.ts` 在營運工具那邊也改成 200；合併前 `tests/leave.test.ts` 比兩邊的那一項會失敗，合併後就會過。
 - `app/leave/sweep/route.ts` 有公司刪不動時只印在伺服器紀錄，沒有進錯誤通知。要叫 `core/alert.ts` 的 `tell("other")`（`sweep_stopped` 的說明是付款排程，不能借用），結束時和另外兩個排程一樣 `await flush()`。
 - 合併時會衝突的檔：`core/errors.ts`（兩邊的句子都留）、`app/candidates/[id]/page.tsx`（匯入兩邊都留，含 `aiStopped`）、`tests/isolation.test.ts`（函式清單合併）、`.env.example`、`CONTRACT.md`。
 - 營運工具那邊如果還留著 `tests/ops/0011_ops.sql`（還沒套用的提案），檢查會先用它：上面 0011 的改動兩份都要有，或套用後把提案拿掉。

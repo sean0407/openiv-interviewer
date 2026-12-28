@@ -7,7 +7,7 @@
 //  makeExport(q, name)    回 { id, parts }。24 小時後 export_expired。
 //  exportPart(q, id, n)   同一個人重新產生後，前一次的一律 not_found。iv.leave_part 回的列 n 是 0 的是公司（公司太大時前面好幾份都是），其他是應徵者；分成好幾份的內容變了是 export_changed。只有申請的本人；別人、別家、範圍外的一律 not_found。CSV 第一列是 COLUMNS，格式和公司留存檔一樣。檔名 公司資料-<台灣日期>-第N份-共M份.csv。
 //                         公司那幾份（平常只有第 1 份）的類別是 COMPANY 其中之一；後面每一份的類別是 closing-kit 的 KINDS 或「說明」。
-//  sweep(on, years)       一直叫 iv.leave_run() 到 more 是 false，每次各自一個交易，最多 50 次。deleted 是加總，waiting、failed 是最後一次的。
+//  sweep(on, years)       一直叫 iv.leave_run() 到 more 是 false，每次各自一個交易，只看時間、不限次數。deleted 是加總，waiting、failed 是最後一次的。
 //  markKey(env)、keepYears(env)   見 CONTRACT.md 的環境變數。keepYears 沒設是 null，亂填就丟錯。
 //  iv.leave_run(limit, years)     一次只做一家公司的一批。codes 是刪不動的那幾家的 SQLSTATE。
 import assert from "node:assert/strict";

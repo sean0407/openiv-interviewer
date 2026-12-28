@@ -54,6 +54,13 @@ create table iv.leave_exports (
   foreign key (tenant_id, account_id) references iv.memberships (tenant_id, account_id)
 );
 create index on iv.leave_exports (tenant_id, account_id, made_at desc);
+-- 刪能力、告知、成員時，資料庫要確認沒有別的列還指著它。沒有這些索引，每刪一列就要把全部公司的逐字稿、評分翻一遍
+create index lines_edited on iv.lines (tenant_id, edited_by) where edited_by is not null;
+create index scores_tenant on iv.scores (tenant_id);
+create index ai_scores_tenant on iv.ai_scores (tenant_id);
+create index requests_tenant on iv.requests (tenant_id);
+create index consents_tenant on iv.consents (tenant_id);
+create index invites_tenant on iv.invites (tenant_id);
 alter table iv.leavings enable row level security;
 alter table iv.leave_exports enable row level security;
 -- 刪不動的代碼不是人做的事，不寫稽核
@@ -197,7 +204,8 @@ create or replace function iv.pay_stuck(p_now timestamptz) returns table (kind t
     union all
     select 'deleted', o.trade_no, o.paid_at, interval '0' from iv.pay_orders o where o.gone_open
   ) x (kind, trade_no, since, wait) where x.since < p_now - x.wait or x.kind = 'deleted' order by x.since $$;
--- 只給營運：到綠界後台處理完才叫。退了（true，不帶發票），或決定收下並自己開好發票（false，要帶號碼與開立時間）。場次兩種都不給
+-- 只給營運：到綠界後台處理完才叫。退了（true，不帶發票），或決定收下並自己開好發票（false，要帶號碼與開立時間）。場次兩種都不給。
+-- 收下之後才退的：在後台退款並作廢那張發票，再用 true 結一次，兩筆紀錄都留著。退過的、一般訂單都不行
 create function iv.pay_close_deleted(p_trade_no text, p_refunded boolean, p_number text, p_issued_at timestamptz, p_reason text, p_now timestamptz) returns void language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare o iv.pay_orders;
 begin
@@ -205,9 +213,12 @@ begin
   perform 1 from iv.tenants where id = (select tenant_id from iv.pay_orders where trade_no = p_trade_no) for no key update;
   select * into o from iv.pay_orders where trade_no = p_trade_no for no key update;
   if not found then raise exception 'not_found'; end if;
-  if not o.gone_open then raise exception 'refund_state'; end if;
+  -- deleted_kept 只有這裡會寫，所以看得出是收下過的
+  if not o.gone_open and not (p_refunded and o.status = 'paid' and o.closings @> '[{"result": "deleted_kept"}]') then raise exception 'refund_state'; end if;
   perform iv.pay_note(o.id, case when p_refunded then 'deleted_refunded' else 'deleted_kept' end, p_reason, p_now);
-  if p_refunded then update iv.pay_orders set status = 'refunded', refunded_at = p_now, tried_at = null, gone_open = false where id = o.id;
+  if p_refunded then
+    update iv.pay_orders set status = 'refunded', refunded_at = p_now, tried_at = null, gone_open = false where id = o.id;
+    update iv.pay_invoices set status = 'void' where order_id = o.id;
   else
     update iv.pay_orders set gone_open = false where id = o.id;
     insert into iv.pay_invoices (order_id, tenant_id, relate_no, status, number, issued_at) values (o.id, o.tenant_id, o.trade_no, 'issued', p_number, p_issued_at);
@@ -320,22 +331,22 @@ end $$;
 
 -- ---- 匯出整家公司 ----
 -- 一份最多約 3 MB（平台一次最多回 4.5 MB）。大小一律往大的估：雙引號會變兩個，每一列前面都有職缺、編號、姓名與那一場的時間。
--- 一位應徵者全部寫出來最多幾個位元組；已停用、欠分的人實際會更小
+-- 一位應徵者全部寫出來最多幾個位元組，只用來分份；欠分的人實際會更小。已停用的只有一列說明
 create function iv.leave_size(p_candidate uuid) returns bigint language sql stable set search_path = pg_catalog, pg_temp as $$
-  select (12 * w.p
+  select case when iv.stopped_at(c.id, now()) then w.p else (12 * w.p
     + coalesce((select 2 * w.p + octet_length(replace(r.body, '"', '""')) from iv.resumes r where r.candidate_id = c.id), 0)
     + (select count(*) * w.p from iv.consents x where x.candidate_id = c.id)
     + coalesce((select sum(2 * w.p + 400 + octet_length(replace(x.body, '"', '""')) + octet_length(replace(coalesce(x.result, ''), '"', '""'))) from iv.requests x where x.candidate_id = c.id), 0)
     + coalesce((select sum(w.p + octet_length(replace(x.text, '"', '""'))) from iv.lines x join iv.interviews i on i.id = x.interview_id where i.candidate_id = c.id), 0)
     + coalesce((select sum(w.p + 1100 + octet_length(replace(x.reason, '"', '""'))) from iv.scores x join iv.interviews i on i.id = x.interview_id where i.candidate_id = c.id and x.submitted_at is not null), 0)
     + coalesce((select sum(w.p * (1 + length(x.quotes::text) / 25000) + 800 + octet_length(replace(x.reason, '"', '""')) + 2 * octet_length(x.quotes::text) + 20 * cardinality(x.line_ids)) from iv.ai_scores x join iv.interviews i on i.id = x.interview_id where i.candidate_id = c.id), 0)
-    + coalesce((select sum(w.p + 400 + octet_length(replace(x.reason, '"', '""'))) from iv.decisions x where x.candidate_id = c.id), 0))::bigint
+    + coalesce((select sum(w.p + 400 + octet_length(replace(x.reason, '"', '""'))) from iv.decisions x where x.candidate_id = c.id), 0))::bigint end
     from iv.candidates c join iv.jobs j on j.id = c.job_id cross join lateral (select 400 + octet_length(replace(j.title, '"', '""')) + octet_length(replace(c.name, '"', '""')) as p) w where c.id = p_candidate $$;
 -- 太大的公司或一位應徵者切成好幾份，照原本的順序，一列都不切開、不重複；每一份都帶基本資料，看得出是誰的。切好的每一份形狀都和原本一樣
 create function iv.leave_slices(p jsonb) returns table (piece integer, x jsonb) language sql immutable set search_path = pg_catalog, pg_temp as $$
   with whole as (
-    -- 一個職缺的評分標準可能很多：每 5 項能力切一段，職缺的說明與成員只放在第一段
-    select case when p ? 'jobs' then p || jsonb_build_object('jobs', coalesce((select jsonb_agg(j.v || case when c = 0 then '{}'::jsonb else '{"body": "", "team": []}' end
+    -- 一個職缺的評分標準可能很多：每 5 項能力切一段，職缺的說明與成員只放在第一段。後面的段標 more，寫檔案時不再出一列職缺
+    select case when p ? 'jobs' then p || jsonb_build_object('jobs', coalesce((select jsonb_agg(j.v || case when c = 0 then '{}'::jsonb else '{"body": "", "team": [], "more": true}' end
         || jsonb_build_object('skills', coalesce((select jsonb_agg(s.v order by s.i) from jsonb_array_elements(j.v -> 'skills') with ordinality s (v, i) where (s.i - 1) / 5 = c), '[]')) order by j.i, c)
       from jsonb_array_elements(p -> 'jobs') with ordinality j (v, i) cross join lateral generate_series(0, greatest(jsonb_array_length(j.v -> 'skills') - 1, 0) / 5) c), '[]')) else p end as v,
       1200 + 2 * octet_length(coalesce(p ->> 'job', '')) + 2 * octet_length(coalesce(p ->> 'name', '')) as w
@@ -402,10 +413,10 @@ create function iv.leave_person(p_tenant uuid, p_candidate uuid, p_me uuid) retu
     'requests', coalesce((select jsonb_agg(jsonb_build_object('kind', x.kind, 'body', x.body, 'at', iv.leave_time(x.created_at), 'result', x.result, 'by', m.name) order by x.created_at, x.id) from iv.requests x left join iv.memberships m on m.tenant_id = x.tenant_id and m.account_id = x.handled_by where x.candidate_id = c.id), '[]'),
     'interviews', coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'mode', i.mode, 'version', s.version, 'start', iv.leave_time(i.started_at), 'end', iv.leave_time(i.ended_at)) order by i.started_at, i.id) from iv.interviews i join iv.standards s on s.id = i.standard_id where i.candidate_id = c.id and i.started_at is not null), '[]'),
     'lines', coalesce((select jsonb_agg(jsonb_build_object('of', x.interview_id, 'speaker', x.speaker, 'text', x.text, 'ms', x.start_ms) order by x.start_ms, x.end_ms, x.created_at, x.id) from iv.lines x join iv.interviews i on i.id = x.interview_id where i.candidate_id = c.id), '[]'),
-    'scores', case when w.locked then '[]' else coalesce((select jsonb_agg(jsonb_build_object('of', x.interview_id, 'skill', k.name, 'score', x.score, 'reason', x.reason, 'by', m.name, 'at', iv.leave_time(x.submitted_at)) order by m.name, x.account_id, k.position, k.id)
+    'scores', case when w.locked then '[]' else coalesce((select jsonb_agg(jsonb_build_object('of', x.interview_id, 'skill', k.name, 'score', x.score, 'reason', x.reason, 'by', m.name, 'at', iv.leave_time(x.submitted_at)) order by m.name, x.account_id, k.position, k.id, x.interview_id)
       from iv.scores x join iv.interviews i on i.id = x.interview_id join iv.skills k on k.id = x.skill_id left join iv.memberships m on m.tenant_id = x.tenant_id and m.account_id = x.account_id where i.candidate_id = c.id and x.submitted_at is not null), '[]') end,
     'ai', case when w.locked then '[]' else coalesce((select jsonb_agg(jsonb_build_object('of', x.interview_id, 'skill', k.name, 'score', x.score, 'reason', x.reason, 'quotes', x.quotes, 'at', iv.leave_time(x.created_at),
-        'moved', exists (select 1 from unnest(x.line_ids) u(id) where not exists (select 1 from iv.lines l where l.id = u.id and l.interview_id = x.interview_id and l.speaker = 'candidate'))) order by k.position, k.id)
+        'moved', exists (select 1 from unnest(x.line_ids) u(id) where not exists (select 1 from iv.lines l where l.id = u.id and l.interview_id = x.interview_id and l.speaker = 'candidate'))) order by k.position, k.id, x.interview_id)
       from iv.ai_scores x join iv.interviews i on i.id = x.interview_id join iv.skills k on k.id = x.skill_id where i.candidate_id = c.id), '[]') end,
     'decisions', case when w.locked then '[]' else coalesce((select jsonb_agg(jsonb_build_object('decision', x.decision, 'reason', x.reason, 'at', iv.leave_time(x.at), 'by', m.name) order by x.at, x.id) from iv.decisions x left join iv.memberships m on m.tenant_id = x.tenant_id and m.account_id = x.decided_by where x.candidate_id = c.id), '[]') end) end
     from iv.candidates c join iv.jobs j on j.id = c.job_id join iv.tenants t on t.id = c.tenant_id
@@ -445,9 +456,9 @@ begin
       if md5(v::text) is distinct from e.sums ->> r.id::text then raise exception 'export_changed'; end if;
       select s.x into v from iv.leave_slices(v) s where s.piece = r.piece;
     else
-      v_size := v_size + iv.leave_size(r.id);
-      -- 產生之後多了很多，平台會送不出去：說清楚，不要默默失敗
-      if v_size > 4200000 then raise exception 'export_changed'; end if;
+      -- 產生之後多了非常多，不要整包讀出來。能不能送，由網站看真的寫出來多大（core/leave.ts 的 exportPart）：這裡的長度和檔案不一樣，不能拿來判斷
+      v_size := v_size + octet_length(v::text);
+      if v_size > 20000000 then raise exception 'export_changed'; end if;
     end if;
     n := r.n; x := v;
     return next;
@@ -455,38 +466,50 @@ begin
 end $$;
 
 -- ---- 真的刪 ----
--- 刪一家的一批，刪完回 true。只給 iv.leave_run 用，公司要已經是 deleting
+-- 刪一家的一批，刪完回 true；還有剩回 false，再叫會接著做。只給 iv.leave_run 用，公司要已經是 deleting。
+-- 一批最多 p_limit 位應徵者，而且總共約 p_limit × 100 列（至少 2000）：大公司的逐字稿、稽核有幾十萬列，一次刪會超過時間上限，整批退回，永遠刪不完。
+-- 順序不能換：後面的被前面的指著；稽核最後，因為上面每刪一列都會寫一筆
 create function iv.leave_purge(p_tenant uuid, p_limit integer) returns boolean language plpgsql set search_path = pg_catalog, pg_temp as $$
-declare v_ids uuid[]; v_accounts uuid[];
+declare v_ids uuid[]; v_left integer := greatest(p_limit * 100, 2000); v_n integer; t text;
 begin
   if not iv.purging(p_tenant) then raise exception 'refused'; end if;
-  -- 履歷、同意、要求、連結、面試、逐字稿、評分、決定跟著應徵者一起刪
+  -- 先鎖應徵者，再刪逐字稿：和改說話的人同一個順序。履歷、同意、要求、連結、面試、評分、決定跟著應徵者一起刪
   select array_agg(x.id) into v_ids from (select id from iv.candidates where tenant_id = p_tenant order by id limit p_limit for update) x;
-  delete from iv.candidates where id = any (v_ids);
-  if exists (select 1 from iv.candidates where tenant_id = p_tenant) then return false; end if;
-  delete from iv.leave_exports where tenant_id = p_tenant;
-  delete from iv.recorders where tenant_id = p_tenant;
-  delete from iv.devices where tenant_id = p_tenant;
-  delete from iv.ai_usage where tenant_id = p_tenant;
-  delete from iv.closings where tenant_id = p_tenant;
-  delete from iv.quota_ledger where tenant_id = p_tenant;
-  delete from iv.skills where tenant_id = p_tenant;
-  delete from iv.standards where tenant_id = p_tenant;
-  delete from iv.notices where tenant_id = p_tenant;
-  delete from iv.past_leads where tenant_id = p_tenant;
-  delete from iv.job_members where tenant_id = p_tenant;
-  delete from iv.jobs where tenant_id = p_tenant;
-  -- 付款與發票留著，拿掉下單的人、手機條碼，和營運紀錄裡的帳號與理由
-  update iv.pay_orders set created_by = null, barcode = null, closings = coalesce((select jsonb_agg(case when u.c ->> 'result' like 'deleted\_%' then u.c else u.c - 'by' - 'reason' end order by u.i) from jsonb_array_elements(closings) with ordinality u (c, i)), '[]') where tenant_id = p_tenant;
+  if v_ids is not null then
+    delete from iv.lines where id = any (array(select l.id from iv.interviews i join iv.lines l on l.interview_id = i.id where i.candidate_id = any (v_ids) limit v_left));
+    get diagnostics v_n = row_count;
+    v_left := v_left - v_n;
+    if v_left <= 0 then return false; end if;
+    delete from iv.candidates where id = any (v_ids);
+    if exists (select 1 from iv.candidates where tenant_id = p_tenant) then return false; end if;
+  end if;
+  foreach t in array array['leave_exports', 'recorders', 'devices', 'ai_usage', 'closings', 'quota_ledger', 'skills', 'standards', 'notices', 'past_leads', 'job_members', 'jobs'] loop
+    execute format('delete from iv.%1$I where ctid = any (array(select ctid from iv.%1$I where tenant_id = $1 limit $2))', t) using p_tenant, v_left;
+    get diagnostics v_n = row_count;
+    v_left := v_left - v_n;
+    if v_left <= 0 then return false; end if;
+  end loop;
+  -- 付款與發票留著，拿掉下單的人、手機條碼，和營運紀錄裡的帳號與理由。做過的不再寫
+  update iv.pay_orders o set created_by = null, barcode = null, closings = x.clean
+    from (select p.id, coalesce((select jsonb_agg(case when u.c ->> 'result' like 'deleted\_%' then u.c else u.c - 'by' - 'reason' end order by u.i) from jsonb_array_elements(p.closings) with ordinality u (c, i)), '[]') as clean from iv.pay_orders p where p.tenant_id = p_tenant) x
+    where o.id = x.id and (o.created_by is not null or o.barcode is not null or o.closings <> x.clean);
   delete from iv.leavings where tenant_id = p_tenant and canceled_at is not null;
-  update iv.leavings set asked_by = null, done_at = clock_timestamp(), failed_at = null, failed_code = null where tenant_id = p_tenant;
+  update iv.leavings set asked_by = null where tenant_id = p_tenant and asked_by is not null;
   -- 帳號可能也在別家公司：先鎖住再看，正在被別家加入的會先做完。還屬於任何一家的都留著
-  select array_agg(account_id) into v_accounts from iv.memberships where tenant_id = p_tenant;
-  delete from iv.memberships where tenant_id = p_tenant;
-  perform 1 from iv.accounts where id = any (v_accounts) order by id for update;
-  delete from iv.accounts a where a.id = any (v_accounts) and not exists (select 1 from iv.memberships m where m.account_id = a.id);
-  -- 稽核最後刪：上面每一步都還會寫。只留一筆「這家公司刪完了」，沒有人
-  -- 刪到一半才收到錢的那一筆留著（只有訂單編號與欄位名，沒有人）
+  select array_agg(x.account_id) into v_ids from (select account_id from iv.memberships where tenant_id = p_tenant order by account_id limit v_left) x;
+  if v_ids is not null then
+    delete from iv.memberships where tenant_id = p_tenant and account_id = any (v_ids);
+    perform 1 from iv.accounts where id = any (v_ids) order by id for update;
+    delete from iv.accounts a where a.id = any (v_ids) and not exists (select 1 from iv.memberships m where m.account_id = a.id);
+    v_left := v_left - cardinality(v_ids);
+    if v_left <= 0 then return false; end if;
+  end if;
+  -- 刪到一半才收到錢的那一筆稽核留著（只有訂單編號與欄位名，沒有人）
+  delete from iv.audit where ctid = any (array(select ctid from iv.audit where tenant_id = p_tenant and not (action = 'pay_orders.update' and detail -> 'changed' ? 'gone_open') limit v_left));
+  get diagnostics v_n = row_count;
+  if v_n >= v_left then return false; end if;
+  -- 全部刪完了才記刪完。這一步自己也會寫一筆稽核，一起刪掉，只留「這家公司刪完了」，沒有人
+  update iv.leavings set done_at = clock_timestamp(), failed_at = null, failed_code = null where tenant_id = p_tenant;
   delete from iv.audit where tenant_id = p_tenant and not (action = 'pay_orders.update' and detail -> 'changed' ? 'gone_open');
   insert into iv.audit (tenant_id, action, target) values (p_tenant, 'tenants.purge', p_tenant::text);
   update iv.tenants set name = '已刪除的公司', tax_id = null, pay_checks = '{}', status = 'deleted' where id = p_tenant;
@@ -498,22 +521,21 @@ end $$;
 -- p_keep_years：付款與發票留幾年，null 是不刪（年限待法務）
 create function iv.leave_run(p_limit integer default 200, p_keep_years integer default null) returns table (deleted integer, waiting integer, failed integer, more boolean, codes text[])
 language plpgsql security definer set search_path = pg_catalog, pg_temp set lock_timeout = '5s' as $$
-declare c record; v_now timestamptz := clock_timestamp(); v_code text; v_did boolean := false; v_orders uuid[];
+declare c record; v_now timestamptz := clock_timestamp(); v_code text; v_did boolean := false; v_orders uuid[]; v_stuck uuid[] := '{}';
 begin
   if (p_limit between 1 and 1000) is not true or p_keep_years not between 1 and 50 then raise exception 'refused'; end if;
   deleted := 0; waiting := 0; failed := 0; more := false;
   delete from iv.leave_exports where id in (select id from iv.leave_exports where expires_at <= v_now for update skip locked);
   for c in select l.tenant_id as id, l.failed_code as code from iv.leavings l where l.canceled_at is null and l.done_at is null and (l.due_at <= v_now or iv.purging(l.tenant_id)) order by l.failed_at nulls first, l.tenant_id loop
     v_code := null;
+    -- 付款還沒處理完的先看再鎖：鎖會留到這一批結束，不能讓它擋住那家公司的取消與入帳
+    if not iv.purging(c.id) and cardinality(iv.leave_stuck(c.id)) > 0 then v_stuck := v_stuck || c.id; waiting := waiting + 1; continue; end if;
     begin
       perform 1 from iv.tenants where id = c.id for no key update;
       -- 等鎖的時候可能剛取消、剛被另一次排程刪完，或剛有退款
       if not iv.purging(c.id) then
         if not exists (select 1 from iv.leavings l where l.tenant_id = c.id and l.canceled_at is null and l.done_at is null and l.due_at <= v_now) then continue; end if;
-        if cardinality(iv.leave_stuck(c.id)) > 0 then
-          update iv.leavings set failed_at = null, failed_code = null where tenant_id = c.id and failed_at is not null;
-          waiting := waiting + 1; continue;
-        end if;
+        if cardinality(iv.leave_stuck(c.id)) > 0 then v_stuck := v_stuck || c.id; waiting := waiting + 1; continue; end if;
         update iv.leavings set credits_left = iv.balance(c.id) where tenant_id = c.id and canceled_at is null and done_at is null;
         update iv.tenants set status = 'deleting' where id = c.id;
       end if;
@@ -540,6 +562,8 @@ begin
     delete from iv.pay_invoices where order_id = any (v_orders);
     delete from iv.pay_orders where id = any (v_orders);
   end if;
+  -- 等付款的不算刪不動。有人正在取消的就跳過，不等
+  update iv.leavings set failed_at = null, failed_code = null where id in (select l.id from iv.leavings l where l.tenant_id = any (v_stuck) and l.canceled_at is null and l.done_at is null and l.failed_at is not null for update skip locked);
   select greatest(failed, count(*))::integer, coalesce(array_agg(distinct l.failed_code), '{}') into failed, codes from iv.leavings l where l.canceled_at is null and l.done_at is null and (l.due_at <= v_now or iv.purging(l.tenant_id)) and l.failed_at is not null;
   return next;
 end $$;

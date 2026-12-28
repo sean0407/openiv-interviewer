@@ -160,5 +160,6 @@ grant execute on function iv.signup_open(text) to iv_app;
 drop function iv.leave_run(integer, integer), iv.leave_purge(uuid, integer), iv.leave_part(uuid, integer), iv.leave_size(uuid), iv.leave_slices(jsonb), iv.leave_person(uuid, uuid, uuid), iv.leave_company(uuid), iv.leave_time(timestamptz), iv.leave_export(text), iv.leave_cancel(), iv.leave_ask(text, text),
   iv.leave_view(), iv.leave_stuck(uuid), iv.leave_companies(), iv.leave_sign_in(text, text), iv.leave_admin(), iv.check_leaving(), iv.keep_log(), iv.keep_deleted();
 drop table iv.leave_exports, iv.leavings;
+drop index iv.lines_edited, iv.scores_tenant, iv.ai_scores_tenant, iv.requests_tenant, iv.consents_tenant, iv.invites_tenant;
 drop function iv.purging(uuid), iv.leaving(uuid), iv.tax_mark(text, text);
 reset role;

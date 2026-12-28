@@ -322,6 +322,8 @@ describe("匯出的大小與重新產生", () => {
     assert.ok(v.export_company >= 2, "公司沒有分開"); assert.equal(v.export_parts, e.parts); assert.equal(e.parts, v.export_company + 1);
     const co = rows.slice(0, v.export_company).flat();
     assert.deepEqual(co.filter((r) => r[3] === "職缺" && /^說+$/.test(r[9]!)).map((r) => r[0]).sort(), Array.from({ length: 70 }, (_, i) => `職缺${i + 1}`).sort());
+    const titles = co.filter((r) => r[3] === "職缺").map((r) => r[0]);
+    assert.deepEqual([titles.length, new Set(titles).size], [72, 72], "能力超過 5 項的職缺也只能有一列");
     for (let i = 1; i <= 12; i++) assert.equal(co.filter((r) => r[3] === "評分標準" && r[6]!.endsWith(`能力之${i}。`)).length, 1, `能力 ${i}`);
     assert.deepEqual([...new Set(co.map((r) => r[3]))].filter((c) => !COMPANY.includes(c!)), []);
     assert.equal(co.filter((r) => r[3] === "公司").length, 2 * v.export_company, "每一份都看得出是哪一家");
@@ -334,6 +336,41 @@ describe("匯出的大小與重新產生", () => {
     await k.sys("insert into iv.requests (tenant_id, candidate_id, kind, body, result, handled_by) select $1, $2, 'correct', repeat('字', 4000), repeat('字', 4000), $3 from generate_series(1, 190)", [x.tenant, x.meet.candidate, x.lead.me]);
     await refused(part(x.admin, e.id, 2), ["export_changed"]);
     for (const f of await all(x.admin, await make(x, x.admin))) assert.ok(size(f) < TOP);
+  });
+
+  test("大小看真的寫出來的：已停用、自己還欠分的人原始資料再大也下載得到，不會每次都說要重新產生", slow, async () => {
+    const x = await k.small(), says = (n: number) => Array.from({ length: n }, () => ["candidate", "話".repeat(9900)] as never), much = "字".repeat(3900);
+    const off = await k.interview(x, { name: "停用而且話很多", talk: says(160) });
+    await k.shut(x.lead, [off]); await k.aged(off, 40); await k.daily();
+    if (!(await k.counts(x.tenant)).lines) assert.fail("停用的人逐字稿應該還在");
+    const owed = await k.interview(x, { name: "欠分的人", team: [x.iv, x.admin], talk: says(70) });
+    await k.put(owed, x.iv, [3, 4, 2, 5], true, much); await k.putAi(owed, [5, 4, 3, 2], much);
+    // 決定平常只有負責人能寫；這裡只要原始資料夠大
+    await k.sys("alter table iv.decisions disable trigger check_decision");
+    try { await k.sys("with g as materialized (select n, gen_random_uuid() as id from generate_series(1, 260) n) insert into iv.decisions (id, tenant_id, candidate_id, decided_by, decision, reason, previous_id) select id, $1, $2, $3, 'again', $4, lag(id) over (order by n) from g", [x.tenant, owed.candidate, x.lead.me, much]); }
+    finally { await k.sys("alter table iv.decisions enable trigger check_decision"); }
+    for (const again of [1, 2]) {
+      const files = await all(x.admin, await make(x, x.admin), 2);
+      assert.ok(files.every((f) => size(f) < TOP), `第 ${again} 次`);
+      const rows = files.flatMap((f) => csv(f.body).slice(1));
+      assert.equal(rows.filter((r) => /已停用/.test(r[9]!)).length, 1);
+      assert.equal(rows.filter((r) => r[2] === "欠分的人" && r[3] === "逐字稿").length, 70);
+      assert.equal(rows.filter((r) => r[3] === "決定").length, 0);
+      assert.equal(new Set(rows.map((r) => r[1])).size, 3, "一個人都不能少");
+    }
+  });
+
+  test("同一位應徵者有好幾場：評分與 AI 評分的順序固定，重新產生的內容一樣", LIMIT, async () => {
+    const x = await k.small(), r = await k.interview(x, { name: "面試兩場" }), t = { tenant_id: x.tenant }, skill = r.skills[0]!;
+    const [std] = await k.sys("select standard_id as id from iv.interviews where id = $1", [r.id]);
+    const ids: string[] = Array.from({ length: 12 }, () => randomUUID()).sort();
+    for (const id of [...ids].reverse()) {
+      await k.f.add("interviews", { ...t, id, candidate_id: r.candidate, standard_id: std!.id, mode: "room", status: "ended", started_at: new Date(Date.now() - 60_000), ended_at: new Date() });
+      await k.f.add("scores", { ...t, interview_id: id, account_id: x.iv.me, skill_id: skill, score: 3, reason: id, submitted_at: new Date() });
+      await k.f.add("ai_scores", { ...t, interview_id: id, skill_id: skill, standard_id: std!.id, reason: id, model: "test" });
+    }
+    const [{ x: v } = {} as never] = await k.sys("select iv.leave_person($1, $2, $3) as x", [x.tenant, r.candidate, x.admin.me]) as { x: Record<string, { of: string }[]> }[];
+    for (const what of ["scores", "ai"]) assert.deepEqual(v![what]!.map((s) => s.of).filter((id) => ids.includes(id)), ids, what);
   });
 
   test("重新產生之後，前一次的每一份都不能再下載，也不記成下載過；新的可以；另一位管理員的不受影響", LIMIT, async () => {
@@ -401,6 +438,29 @@ describe("真的刪", () => {
     assert.ok([...new Set(seen)].length >= 3, `不是分批：${seen}`);
     await k.wiped(x); assert.equal(await k.status(y), "deleted");
     for (const bad of [0, -1, 1001, null]) await refused(k.job().tx((q) => q("select * from iv.leave_run($1)", [bad])), ["refused"], String(bad));
+  });
+
+  test("稽核、逐字稿很多：分批刪，每一批都有上限；稽核最後才刪，全部刪完才算完成，只留一筆", { timeout: 180_000 }, async () => {
+    const x = await k.small(), r = await k.interview(x, { name: "話很多的人", talk: [["candidate", "第一句"]] as never });
+    await k.sys("insert into iv.lines (tenant_id, interview_id, client_id, speaker, text, start_ms, end_ms) select $1, $2, gen_random_uuid(), 'candidate', '一句', n, n from generate_series(1, 2500) n", [x.tenant, r.id]);
+    await k.sys("insert into iv.audit (tenant_id, actor, action, target, detail) select $1, $2, 'jobs.update', $3, '{\"changed\": []}' from generate_series(1, 5000)", [x.tenant, x.admin.me, x.job]);
+    await ask(x); await k.due(x);
+    const left = async () => { const n = await k.counts(x.tenant); return { lines: n.lines!, audit: n.audit!, others: Object.keys(n).filter((t) => n[t]! > 0 && !["audit", "leavings"].includes(t)).length }; };
+    const done = async () => (await k.sys("select done_at from iv.leavings where tenant_id = $1", [x.tenant]))[0]!.done_at;
+    let was = await left(), batches = 0, log = 0;
+    for (;;) {
+      const got = await k.once(1), now = await left();
+      assert.equal(got.failed, 0); assert.ok(++batches < 40, "停不下來");
+      assert.ok(was.lines - now.lines <= 2000, `一批刪了 ${was.lines - now.lines} 句`);
+      if (now.audit < was.audit) { log++; assert.equal(now.others, 0, "稽核要最後刪"); assert.ok(was.audit - now.audit <= 2000, `一批刪了 ${was.audit - now.audit} 筆稽核`); }
+      was = now;
+      if (got.deleted) break;
+      assert.deepEqual([got.more, await k.status(x), await done()], [true, "deleting", null], "還有剩就不能說刪完");
+    }
+    assert.ok(log >= 4, `稽核只分 ${log} 批`);
+    assert.ok(await done()); assert.equal(await k.status(x), "deleted");
+    assert.deepEqual((await k.log(x.tenant)).map((a) => [a.actor, a.action]), [[null, "tenants.purge"]]);
+    assert.deepEqual((await k.once(1)).more, false);
   });
 
   test("付款待查、退款處理中、發票沒開好或還沒作廢：說得出原因、先不刪、不擋別家；處理完就刪", { timeout: 120_000 }, async () => {
@@ -561,10 +621,34 @@ describe("刪了才收到的錢", () => {
     assert.deepEqual([a.status, a.gone_open, a.closings.at(-1).result, a.closings.at(-1).reason], ["refunded", false, "deleted_refunded", "後台看過"]);
     assert.deepEqual([b.status, b.gone_open, b.closings.at(-1).result], ["paid", false, "deleted_kept"]);
     assert.deepEqual(await k.sys("select order_id, status, number from iv.pay_invoices where order_id = any($1)", [[back, kept]]), [{ order_id: kept, status: "issued", number: "AB12345678" }]);
-    for (const id of [back, kept]) { await refused(close(id, true), ["refund_state"], "處理過了"); assert.equal(await paid(id, id === back ? "E9BACK" : "E9KEPT", at), false); assert.deepEqual(await listed(id), []); }
+    await refused(close(back, true), ["refund_state"], "處理過了"); await refused(close(kept, false, "AB87654321", at), ["refund_state"], "收下過了");
+    for (const id of [back, kept]) { assert.equal(await paid(id, id === back ? "E9BACK" : "E9KEPT", at), false); assert.deepEqual(await listed(id), []); }
     assert.equal((await k.counts(x.tenant)).quota_ledger, 0);
     await l.sweep(k.job(), 5);
     assert.deepEqual([await row(back), await row(kept)], [undefined, undefined]);
+  });
+
+  test("先決定收下、之後才退款：結成退款與發票作廢，兩筆紀錄都留著，不能再退一次；一般訂單不能走這條；刪到一半、刪完都一樣", { timeout: 180_000 }, async () => {
+    const x = await k.small(), id = await k.buy(x, { status: "expired", bill: null, days: 6 * YEAR }), at = new Date(Date.now() - 6 * YEAR * 86400_000), plain = await k.buy(await k.small(), {});
+    await k.interview(x); await ask(x); await k.due(x); await k.once(1);
+    assert.equal(await k.status(x), "deleting");
+    await paid(id, "E9BOTH", at); await close(id, false, "AB12345678", at, "先收下");
+    await refused(close(id, false, "AB87654321", at), ["refund_state"], "不能再收一次");
+    await refused(close(plain, true), ["refund_state"], "一般訂單不能走這條");
+    await refused(close(id, true, null, null, ""), ["bad_reason"]);
+    const bill = async () => (await k.sys("select status, number, issued_at from iv.pay_invoices where order_id = $1", [id]))[0]!;
+    const kept = await bill(); assert.equal(kept.status, "issued"); assert.equal((await row(id))!.status, "paid", "被拒絕的什麼都不能動");
+    await l.sweep(k.job(), null); assert.equal(await k.status(x), "deleted");
+    await close(id, true, null, null, "後來退了");
+    const o = (await row(id))!;
+    assert.deepEqual([o.status, o.gone_open, o.refunded_at instanceof Date], ["refunded", false, true]);
+    assert.deepEqual(o.closings.map((c: { result: string; reason: string }) => [c.result, c.reason]).slice(-2), [["deleted_kept", "先收下"], ["deleted_refunded", "後來退了"]]);
+    assert.deepEqual(await bill(), { ...kept, status: "void" }, "號碼與開立時間留著");
+    await refused(close(id, true), ["refund_state"], "不能再退一次"); await refused(close(id, false, "AB87654321", at), ["refund_state"], "退了不能再收");
+    assert.equal(await paid(id, "E9BOTH", at), false);
+    await on.tx(async (q) => assert.deepEqual(await q("select kind from iv.pay_stuck($1) where trade_no = $2", [FAR, o.trade_no]), [], "不用再有人處理"));
+    assert.equal((await k.counts(x.tenant)).quota_ledger, 0);
+    await l.sweep(k.job(), 5); assert.equal(await row(id), undefined, "保留年限照原本付款的時間算");
   });
 
   test("刪到一半就處理完的：處理紀錄留著，之後的批次不洗掉", LIMIT, async () => {

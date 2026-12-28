@@ -20,13 +20,19 @@ const WHY: Record<Stuck, string> = {
   invoice: "有發票還沒開好，或退款後還沒作廢。處理完才會刪除。"
 };
 
-const Again = () => (
+const Again = ({ to }: { to: string }) => (
   <div className="stack">
-    <p className="note bad">為了安全，這一步要先重新登入，登入後 10 分鐘內完成。</p>
+    <p className="note bad">為了安全，{to}要先重新登入，登入後 10 分鐘內完成。</p>
     {/* 一般連結：這是會轉到 Google 的頁，不能讓 Next 預先載入 */}
     <a href="/login?for=leave" className="button">重新登入</a>
   </div>
 );
+
+/** 產生之後照實際的份數說；公司的部分太大時不只一份。 */
+function Which({ company, parts }: { company: number; parts: number }) {
+  const span = (from: number, to: number) => (from === to ? `第 ${from} 份` : `第 ${from} 到 ${to} 份`);
+  return <p>{span(1, company)}是公司資料{parts > company && `，${span(company + 1, parts)}是應徵者`}。請下載每一份，少一份就少一部分資料。</p>;
+}
 
 const Off = () => <p className="note bad">現在還不能要求刪除，因為系統的設定還沒完成。請聯絡客服；匯出照常。</p>;
 
@@ -50,10 +56,10 @@ function One({ v, name, fresh, ready }: { v: View; name: string; fresh: boolean;
       )}
       <section className="card stack" aria-labelledby="export">
         <h2 id="export" className={css.tight}>匯出整家公司的資料</h2>
-        <p>第 1 份是公司、成員、職缺、評分標準、告知、場次和付款。後面每一份最多 50 位應徵者，有履歷、逐字稿、交過的評分和決定。可以用試算表打開。</p>
+        <p>檔案會分成好幾份，可以用試算表打開。前面是公司資料：成員、職缺、評分標準、告知、場次和付款。後面是應徵者：履歷、逐字稿、交過的評分和決定，一份最多 50 位；資料很多的人，一個人會分成連著的好幾份。</p>
         <p>已停用的應徵者不會放進來。檔案裡有很多人的個人資料，請放在安全的地方。</p>
-        {v.export_id && <div className={css.parts}><p>{when(v.export_at!)}產生，{when(v.export_until!)}以前可以下載。只有你能下載這一次的檔案。</p><Parts key={v.export_id} id={v.export_id} parts={v.export_parts!} /></div>}
-        {fresh ? <Typed name={name} action={prepare}>{v.export_id ? "重新產生" : "產生匯出檔"}</Typed> : <Again />}
+        {v.export_id && <div className={css.parts}><p>{when(v.export_at!)}產生，{when(v.export_until!)}以前可以下載。只有你能下載這一次的檔案。</p><Which company={v.export_company!} parts={v.export_parts!} /><Parts key={v.export_id} id={v.export_id} parts={v.export_parts!} company={v.export_company!} /></div>}
+        {fresh ? <Typed name={name} action={prepare}>{v.export_id ? "重新產生" : "產生匯出檔"}</Typed> : <Again to={v.export_id ? "重新產生" : "產生匯出檔"} />}
       </section>
       {!v.due_at && (
         <section className={`card stack ${css.wipe}`} aria-labelledby="wipe">
@@ -62,11 +68,12 @@ function One({ v, name, fresh, ready }: { v: View; name: string; fresh: boolean;
             <li>會刪除 {v.people} 位應徵者的履歷、逐字稿、評分和決定，還有全部的職缺、成員和登入的電腦。</li>
             <li>要求後有 7 天可以取消。<strong>7 天後開始刪除，刪除後不能復原。</strong></li>
             <li>這 7 天不能開始新的面試，也不能購買場次。</li>
-            <li>付款和發票的紀錄依法要保留，會拿掉和人有關的欄位。</li>
+            <li>付款和發票的紀錄依法要保留，包含抬頭和統編；和人有關的欄位會拿掉。</li>
+            <li>有登記統編的，會留一個由統編算出來的比對值，只用來判斷是不是重新註冊。沒有我們保管的密鑰，不能從它還原成統編。</li>
             <li>{backup}</li>
           </ul>
           {stuck}{credits}
-          {!ready ? <Off /> : fresh ? <Typed name={name} action={ask} ask={`要求刪除「${name}」的全部資料？7 天內可以取消，之後不能復原。`}>要求刪除</Typed> : <Again />}
+          {!ready ? <Off /> : fresh ? <Typed name={name} action={ask} ask={`要求刪除「${name}」的全部資料？7 天內可以取消，之後不能復原。`}>要求刪除</Typed> : <Again to="要求刪除" />}
         </section>
       )}
     </>
