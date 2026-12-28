@@ -84,7 +84,7 @@ describe("送出前", () => {
     await suggest(s, b);
     assert.equal(b.calls.length, 1);
     assert.equal(b.calls[0]!.purpose, "resume");
-    assert.ok(b.calls[0]!.material.some((m) => m.text.includes(text.trim())), "看過的就是送出的");
+    assert.deepEqual(b.calls[0]!.material.map((m) => m.text), [text], "看過的逐字就是送出的，沒有多也沒有少");
     for (const secret of SECRETS) assert.ok(!JSON.stringify(b.calls).includes(secret), secret);
   });
 

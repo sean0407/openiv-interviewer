@@ -42,10 +42,11 @@ describe("送出去的內容", () => {
   test("別人的分數與帳號、履歷都不送", LIMIT, async () => {
     const r = await k.ready(), b = k.bot();
     await k.f.resume(r.tenant, r.candidate, "履歷裡才有的一句話");
+    await k.sys("update iv.resumes set follow_ups = $2 where candidate_id = $1", [r.candidate, JSON.stringify([{ ask: "追問裡才有的一句話", quote: "履歷裡才有的一句話" }])]);
     await k.put(r, r.peer, [2, 2, 2, 2]);
     await k.ask(r, r.lead, b);
     const sent = JSON.stringify({ ...b.calls[0], signal: undefined });
-    for (const x of ["履歷裡才有的一句話", "別人的理由", r.peer.me, r.candidate]) assert.ok(!sent.includes(x), x);
+    for (const x of ["履歷裡才有的一句話", "追問裡才有的一句話", "別人的理由", r.peer.me, r.candidate]) assert.ok(!sent.includes(x), x);
   });
 
   test("逐字稿夾帶對 AI 的指令：只當材料，指示一個字都不變", LIMIT, async () => {
