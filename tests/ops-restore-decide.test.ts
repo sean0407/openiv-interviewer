@@ -94,21 +94,21 @@ test("誤操作：沒說從什麼時候開始壞就不做；那之後的逐項�
     for (const x of [...todo, ...byClose]) assert.ok(see.text.includes(`要決定 ${x}`), x);
     for (const x of auto) assert.ok(see.text.includes(`會照做 ${x}`), x);
     assert.match(see.text, /undecided/);
-    for (const reason of [null, "我都確認過了"]) await assert.rejects(open(to.owner, reason, file), /no_redo/, "沒決定完，寫理由也不能開");
+    for (const reason of [null, "verified"]) await assert.rejects(open(to.owner, reason, file), /no_redo/, "沒決定完，寫理由也不能開");
 
     // 打錯、沒理由、把撤回和別的混在一起
     for (const a of [["no", item.del], ["maybe", item.del, "--reason", "x"], ["no", "--reason", "x"]]) assert.equal((await cli(to, file, ["decide", ...a])).exit, 2);
-    for (const [a, why] of [[["no", item.del.slice(0, -1), "--reason", "誤刪"], /bad_item/], [["no", item.del, "--reason", "找 ming@example.com"], /bad_reason/], [["no", item.del, item.quit, "--reason", "誤刪"], /separate_reason/]] as const) {
+    for (const [a, why] of [[["no", item.del.slice(0, -1), "--reason", "verified"], /bad_item/], [["no", item.del, "--reason", "找 ming@example.com"], /bad_reason/], [["no", item.del, item.quit, "--reason", "verified"], /separate_reason/]] as const) {
       const r = await cli(to, file, ["decide", ...a]);
       assert.equal(r.exit, 1); assert.match(r.text, why);
     }
     // 不結案的，到期停用不用再說
-    await decide(to.owner, file, "no", [item.del, item.closed, item.member, item.ended, ...byClose], "腳本誤改");
-    await decide(to.owner, file, "yes", [item.twice], "本人撤回過");
-    await decide(to.owner, file, "no", [item.twice], "本人來信說按錯了");
+    await decide(to.owner, file, "no", [item.del, item.closed, item.member, item.ended, ...byClose], "our_error");
+    await decide(to.owner, file, "yes", [item.twice], "customer_request");
+    await decide(to.owner, file, "no", [item.twice], "other");
     const half = await redo(to.owner, file, { ...ask2, yes: true });
     assert.deepEqual([keys(half.todo), half.applied], [[item.job], false], "決定過的不能再問一次");
-    await decide(to.owner, file, "yes", [item.job], "真的不招了");
+    await decide(to.owner, file, "yes", [item.job], "verified");
     const done = await redo(to.owner, file, { ...ask2, yes: true });
     assert.deepEqual([done.applied, done.todo, keys(done.auto)], [true, [], [item.quit, item.ask].sort()]);
     const status = async (t: string, id: string) => (await sys(`select status from iv.${t} where id = $1`, [id]))[0]?.status;
@@ -119,12 +119,12 @@ test("誤操作：沒說從什麼時候開始壞就不做；那之後的逐項�
     assert.deepEqual([await agreed(p.quit.candidate), await agreed(p.twice.candidate)], [false, true]);
     assert.equal((await sys("select 1 from iv.requests where candidate_id = $1 and handled_by is null", [p.wish.candidate])).length, 1);
     // 誰決定的、為什麼，查得到；已經做了就不能說不做，也不能改說別的時間
-    assert.deepEqual((await sys("select reason, detail ->> 'how' as how from iv_restore.log where action = 'decide' order by id")).map((r) => [r.how, r.reason]), [["no", "腳本誤改"], ["yes", "本人撤回過"], ["no", "本人來信說按錯了"], ["yes", "真的不招了"]]);
-    await assert.rejects(decide(to.owner, file, "no", [item.quit], "按錯"), /already_redone/);
+    assert.deepEqual((await sys("select reason, detail ->> 'how' as how from iv_restore.log where action = 'decide' order by id")).map((r) => [r.how, r.reason]), [["no", "our_error"], ["yes", "customer_request"], ["no", "other"], ["yes", "verified"]]);
+    await assert.rejects(decide(to.owner, file, "no", [item.quit], "verified"), /already_redone/);
     for (const other of [null, new Date(damaged.getTime() - 1000)]) await assert.rejects(redo(to.owner, file, { ...ask2, damaged: other, yes: true }), /damaged_changed/);
     // 改主意要做：再決定一次，要再補做才能開
-    await decide(to.owner, file, "yes", [item.member], "查過是真的離職");
-    await assert.rejects(open(to.owner, "確認過", file), /no_redo/);
+    await decide(to.owner, file, "yes", [item.member], "verified");
+    await assert.rejects(open(to.owner, "verified", file), /no_redo/);
     await redo(to.owner, file, { ...ask2, yes: true });
     assert.equal((await sys("select active from iv.memberships where account_id = $1", [me]))[0]!.active, false);
     // 下一次出事：說過不做的不能又被當成要補，說要做的要留著
@@ -134,7 +134,7 @@ test("誤操作：沒說從什麼時候開始壞就不做；那之後的逐項�
       for (const x of [item.job, item.quit, item.member, `closed:${p.ok.candidate}`]) assert.ok(now.includes(x), `${what}：${x} 不見了`);
     };
     check(await next(), "補做完");
-    await open(to.owner, "紀錄缺一段，已核對", file);
+    await open(to.owner, "verified", file);
     await journal(await reads(to.owner), file);
     check(await next(), "開放後");
     // 第二次出事：上一次說不做的，不能拿來用。Neon 的分支會帶著上一次的 iv_restore.log
@@ -144,7 +144,7 @@ test("誤操作：沒說從什麼時候開始壞就不做；那之後的逐項�
     await as(f.lead, (q) => closeCandidates(q, [p.del.candidate], []), to.app);
     await journal(await reads(to.owner), file);
     await fresh(async (next) => {
-      await restore(next.owner, dir2, async (q) => { await install(q); await q("insert into iv_restore.log (action, reason, detail) values ('decide', '上一次的', $1::jsonb), ('open', null, '{}')", [JSON.stringify({ how: "no", items: [again] })]); });
+      await restore(next.owner, dir2, async (q) => { await install(q); await q("insert into iv_restore.log (action, reason, detail) values ('decide', 'verified', $1::jsonb), ('open', null, '{}')", [JSON.stringify({ how: "no", items: [again] })]); });
       await next.owner.tx(shut);
       const r = await redo(next.owner, file, { stopped: new Date(), damaged: second, yes: true });
       assert.deepEqual([keys(r.todo).includes(again), r.applied], [true, false], "拿上一次出事的決定來用");
@@ -164,7 +164,7 @@ test("開始壞之前的決定不能說不做；還原得太晚、時間前後�
   await backup(w.owner, late);
   await fresh(async (to) => {
     await restore(to.owner, dir, shut);
-    await decide(to.owner, file, "no", [`closed:${a.candidate}`], "想留著");
+    await decide(to.owner, file, "no", [`closed:${a.candidate}`], "verified");
     const r = await redo(to.owner, file, { stopped: new Date(), damaged, yes: true });
     assert.deepEqual([r.applied, r.todo.map((x) => [keyOf(x), x.early])], [false, [[`closed:${a.candidate}`, true]]]);
     await assert.rejects(redo(to.owner, file, { stopped: new Date(damaged.getTime() - 1), damaged }), /bad_damaged/);
@@ -228,7 +228,7 @@ test("動手之前先說是哪一個，而且要自己打主機名：資料庫�
 test("退款：人說沒有退的，補做幾次都不再排；之後真的又退的照樣補；紀錄裡後來又不退的，列出來給人看，不自己再退", T, async () => {
   w.need();
   const f = await firm(w, 100), file = path("journal"), [dir, dir2] = [path("copy"), path("copy")], [a, b, c, d] = [await paid(w, f), await paid(w, f), await paid(w, f), await paid(w, f)];
-  const go = (q: Query, o: { id: string }) => q("select iv.pay_refund_go($1, $2, now(), true)", [o.id, f.tenant]), not = (q: Query, o: { no: string }) => q("select iv.pay_close_refund($1, false, '綠界後台沒有退', now())", [o.no]);
+  const go = (q: Query, o: { id: string }) => q("select iv.pay_refund_go($1, $2, now(), true)", [o.id, f.tenant]), not = (q: Query, o: { no: string }) => q("select iv.pay_close_refund($1, false, 'ecpay_checked', now())", [o.no]);
   const now = async (q: Query) => { const s = Object.fromEntries((await q("select trade_no, status from iv.pay_orders where tenant_id = $1", [f.tenant])).map((r) => [r.trade_no, r.status])); return [...[a, b, c, d].map((o) => s[o.no]), (await q("select iv.balance($1)::int as n", [f.tenant]))[0]!.n]; };
   const start = (await now(w.sys))[4] as number;
   await go(w.sys, b); await go(w.sys, c);
@@ -259,7 +259,7 @@ test("退款：人說沒有退的，補做幾次都不再排；之後真的又�
       const r = await again();
       assert.deepEqual([r.problems, r.done, await now(sys)], [[], {}, ["paid", "refunding", "paid", "paid", start - 20]], `第 ${i + 1} 次又排了退款`);
     }
-    await open(to.owner, "已核對", file);
+    await open(to.owner, "verified", file);
     const next = await reads(to.owner);
     await journal(next, file);
     // 第二次出事：還原到「說沒有退」和「真的退了」之間
@@ -309,20 +309,20 @@ test("還原到的時間之後換過紀錄檔：之前被放寬掉的新檔裡�
       assert.deepEqual([r.applied, keys(r.todo), r.problems.filter((x) => x.code === "journal_replaced").map((x) => `gap:${x.id}`)], [applied, todo, gaps]);
     };
     await replaced(false, items); assert.equal(await times(), 0);
-    await assert.rejects(open(to.owner, "我確認過了", own), /no_redo/);
-    await assert.rejects(decide(to.owner, own, "no", [gaps[0]!], "不管它"), /bad_item/);
-    await assert.rejects(decide(to.owner, own, "yes", gaps, "一次全部"), /separate_reason/);
-    await assert.rejects(decide(to.owner, own, "yes", ["gap:2027-01-01T00:00:00.000000Z"], "x"), /bad_item/);
+    await assert.rejects(open(to.owner, "verified", own), /no_redo/);
+    await assert.rejects(decide(to.owner, own, "no", [gaps[0]!], "verified"), /bad_item/);
+    await assert.rejects(decide(to.owner, own, "yes", gaps, "verified"), /separate_reason/);
+    await assert.rejects(decide(to.owner, own, "yes", ["gap:2027-01-01T00:00:00.000000Z"], "verified"), /bad_item/);
     const time = ["--stopped", new Date().toISOString(), "--damaged", from?.toISOString() ?? "none"];
     assert.ok((await cli(to, own, ["redo", ...time])).text.includes(`要決定 ${gaps[0]}`));
-    assert.equal((await cli(to, own, ["decide", "yes", gaps[0]!, "--reason", "舊檔核對過，停權的公司另外處理"])).exit, 0);
+    assert.equal((await cli(to, own, ["decide", "yes", gaps[0]!, "--reason", "verified"])).exit, 0);
     await replaced(false, items.slice(1));
-    await decide(to.owner, own, "yes", [items[1]!], "舊檔後半段看過");
+    await decide(to.owner, own, "yes", [items[1]!], "verified");
     await replaced(false, [gaps[1]!]);
-    await decide(to.owner, own, "yes", [gaps[1]!], "舊檔核對過");
+    await decide(to.owner, own, "yes", [gaps[1]!], "verified");
     await replaced(true, []); await replaced(true, []);
     await assert.rejects(open(to.owner, null, own), /has_problems/);
-    await open(to.owner, "缺口都核對過", own);
+    await open(to.owner, "verified", own);
   });
   // 換檔之後才備份的：那時候的樣子都在資料庫裡
   await as(f.lead, (q) => deleteCandidate(q, a.candidate, "林測試"), w.app);
@@ -352,8 +352,8 @@ test("連續換兩次檔：兩個缺口都要確認；連記著缺口的那一�
     for (let left = items; left.length; left = left.slice(1)) {
       const r = await run();
       assert.deepEqual([r.applied, keys(r.todo)], [false, [...left].sort()]);
-      await assert.rejects(open(to.owner, "確認過", own), /no_redo/);
-      await decide(to.owner, own, "yes", [left[0]!], "舊檔核對過");
+      await assert.rejects(open(to.owner, "verified", own), /no_redo/);
+      await decide(to.owner, own, "yes", [left[0]!], "verified");
     }
     const r = await run();
     assert.deepEqual([r.applied, r.problems.map((x) => x.code).sort()], [true, [...more, ...items.map((x) => (x.endsWith(":unread") ? "journal_unread" : "journal_replaced"))].sort()]);
@@ -370,7 +370,7 @@ test("連續換兩次檔：兩個缺口都要確認；連記著缺口的那一�
 test("退款認的是哪一次，不是哪個時鐘比較晚：網站的時鐘快一小時或慢一小時都一樣；沒有記是哪一次的不猜，再問一次", T, async () => {
   w.need();
   const f = await firm(w, 100), file = path("journal"), dir = path("copy"), [fast, slow, old, blind, early] = [await paid(w, f), await paid(w, f), await paid(w, f), await paid(w, f), await paid(w, f)], all = [fast, slow, old, blind, early];
-  const go = (q: Query, o: { id: string }, clock = "0") => q("select iv.pay_refund_go($1, $2, now() + $3::interval, true)", [o.id, f.tenant, clock]), not = (q: Query, o: { no: string }) => q("select iv.pay_close_refund($1, false, '綠界後台沒有退', now())", [o.no]);
+  const go = (q: Query, o: { id: string }, clock = "0") => q("select iv.pay_refund_go($1, $2, now() + $3::interval, true)", [o.id, f.tenant, clock]), not = (q: Query, o: { no: string }) => q("select iv.pay_close_refund($1, false, 'ecpay_checked', now())", [o.no]);
   for (const o of [slow, early]) { await go(w.sys, o); await not(w.sys, o); }
   await go(w.sys, fast, "1 hour");
   // 以前的紀錄沒有寫是哪一次
@@ -429,7 +429,7 @@ test("還沒處理完的退款，確認後開放了：下一次出事用 --damag
     await restore(to.owner, dir, shut);
     const r = await redo(to.owner, file, { stopped: stopped(), damaged: null, yes: true });
     assert.deepEqual(r.problems.map((x) => [x.code, x.id]).sort(), [done, doing].map((o) => ["refund_by_hand", o.no]).sort());
-    await open(to.owner, "之後再處理", file);
+    await open(to.owner, "verified", file);
     const next = await reads(to.owner);
     await journal(next, file);
     for (const o of [done, doing]) await o.pay(sys); // 排程補查到已付款
@@ -544,7 +544,7 @@ test("出事時紀錄檔就是壞的或不見的：補做、確認、開放之�
     await to.owner.tx(shut);
     assert.match((await cli(to, file, [...args])).text, /site_closed/);
     assert.equal((await redo(to.owner, file, { stopped: stopped(), damaged: null, yes: true })).applied, true);
-    await open(to.owner, "已請各公司重新核對", file);
+    await open(to.owner, "verified", file);
     assert.match((await cli(to, file, ["journal"])).text, says, what);
     const go = await cli(to, file, [...args]);
     assert.equal(go.exit, 0, `${what}：${go.text}`);
@@ -605,7 +605,7 @@ test("提交之後、換上紀錄檔之前斷電：不能開放，寫理由也�
     assert.equal((await cli(to, file, line)).exit, 0);
     const good = readFileSync(file, "utf8");
     writeFileSync(file, was); // 等於沒有換上去
-    for (const args of [["open", "--yes", HOST], ["open", "--yes", HOST, "--confirm", "--reason", "我確認過了"]]) {
+    for (const args of [["open", "--yes", HOST], ["open", "--yes", HOST, "--confirm", "--reason", "verified"]]) {
       const r = await cli(to, file, args);
       assert.equal(r.exit, 1); assert.match(r.text, /not_booked.*同一行 redo --yes/);
     }

@@ -6,6 +6,8 @@ import { remote, type Db, type Query } from "../core/db.ts";
 import { backup, restore } from "./restore-copy.ts";
 import { bookOf, GONE, journal, keyOf, LEAVE, lock as hold, money, MONEY, readJournal, split, writable, writeRestored, type Fact, type Gap, type How, type Journal, type Mark } from "./restore-journal.ts";
 
+/** decide 與 open 的理由，和 restore.sql 的 log_reason_check 一樣。 */
+export const REASON: Record<string, string> = { verified: "核對過", our_error: "誤操作", customer_request: "本人或客戶要求", security: "資安問題", legal: "法律要求", later: "開放後再處理", other: "其他" };
 const HELP = `用法：node scripts/restore.ts <指令>
 平常
   install　　　　　　　裝上紀錄要用的東西（每個資料庫一次）
@@ -18,14 +20,14 @@ const HELP = `用法：node scripts/restore.ts <指令>
   load <備份資料夾>　　還原到空的資料庫，完成後是關著的
   close --yes <主機名>　　Neon 還原出來的分支，先關起來；只打 close 會說要關的是哪一個
   redo --stopped <網站停止寫入的時間> --damaged <開始壞的時間｜none>　　列出會補做什麼；加 --yes <主機名> 才做
-  decide yes｜no <項目>… --reason "…"　　redo 列出要決定的，做或不做
+  decide yes｜no <項目>… --reason <代碼>　　redo 列出要決定的，做或不做
   status
-  open --yes <主機名>　　沒有問題才開得了（stop 之後沒有還原，也用這個恢復）；有問題的要加 --confirm --reason "…"
+  open --yes <主機名>　　沒有問題才開得了（stop 之後沒有還原，也用這個恢復）；有問題的要加 --confirm --reason <代碼>
 JOURNAL_FILE 是紀錄檔，journal、redo、decide、open 都要；journal 用 JOURNAL_DATABASE_URL，其他用 RESTORE_DATABASE_URL（資料庫擁有者）。
 刪過公司的，redo 要有 LEAVE_MARK_KEY（和網站同一把），不然同一個統編回來會再送一次試用。
 時間要含日期與時區，例如 2027-03-03T14:05+08:00。none 是資料庫毀損、沒有任何誤操作。
 主機名是 RESTORE_DATABASE_URL 連到的那一個，自己打一次；有沒有 -pooler 都可以。
-理由會留在紀錄：不要寫人名、電話、Email 或統編。`;
+理由只能用代碼，不能寫文字：${Object.entries(REASON).map(([x, text]) => `${x}（${text}）`).join("、")}`;
 
 export const SAY: Record<string, string> = {
   journal_missing: "找不到紀錄檔：不知道備份之後誰刪過資料、撤回過同意",
@@ -54,7 +56,7 @@ export const SAY: Record<string, string> = {
   stopped_far: "最後一次紀錄和 --stopped 差超過一次補記的間隔，先核對時間有沒有打錯。真的是這樣才加 --stopped-ok",
   wrong_host: "打的主機名和實際連到的不一樣，什麼都沒做。先看上面印的是不是你要的那一個",
   no_redo: "還沒有補做，或決定之後還沒有再補做，不能開放", has_problems: "還有問題沒有確認，不能開放。確認過才加 --confirm --reason",
-  bad_reason: "理由要 1 到 300 個字，不能有 Email 或 8 碼以上的號碼", bad_time: "時間要含日期、時間與時區，而且不能是未來",
+  bad_reason: "理由只能用固定的代碼，不能寫文字；有哪些看說明", bad_time: "時間要含日期、時間與時區，而且不能是未來",
   not_installed: "還沒有 install", wrong_login: "連線帳號的權限不對"
 };
 const fail = (code: string): never => { throw new Error(code); };
@@ -96,7 +98,7 @@ const AUTO = ["withdrawn", "request", "leave_canceled"];
 const FIXED = [...MONEY, ...GONE];
 /** 換過紀錄檔的地方，也要有人一個一個確認；舊檔有一段讀不到的，那一段另外確認。 */
 const gapsOf = (g: Gap): Fact[] => [g.at, ...(g.unread ? [`${g.at}:unread`] : [])].map((id) => ({ kind: "gap", id, at: g.at, seen: null }));
-const fine = (reason: string) => { if (!reason.trim() || reason.length > 300 || /[@＠]|(\p{Nd}[^\p{Nd}\p{Script=Han}]*){8}/u.test(reason)) fail("bad_reason"); };
+const fine = (reason: string) => { if (!Object.hasOwn(REASON, reason)) fail("bad_reason"); };
 
 type Item = Fact & { undone?: boolean };
 export type Redone = {
@@ -337,7 +339,7 @@ async function refunds(q: Query, j: Journal, damaged: Date | null, problems: Red
       if (!o.deleted) await q("insert into iv.quota_ledger (tenant_id, kind, amount, order_id) values ($1, 'refund', $2, $3)", [o.tenant_id, -o.credits, o.id]);
     }
     if (x.kind === "refunded") {
-      await q("select iv.pay_note($1, 'refunded', '還原後照紀錄補記', now())", [o.id]);
+      await q("select iv.pay_note($1, 'refunded', 'restored', now())", [o.id]);
       await q("select iv.pay_refunded($1, $2::text::timestamptz)", [o.id, x.at]);
     }
     done[x.kind] = (done[x.kind] ?? 0) + 1;
@@ -346,7 +348,7 @@ async function refunds(q: Query, j: Journal, damaged: Date | null, problems: Red
 
 /** 公司開始刪之後才收到的錢：照紀錄記成收到、還沒處理，或已經處理完的樣子。不管公司現在是什麼狀態，都不給場次。 */
 async function gone(q: Query, j: Journal, problems: Redone["problems"], done: Record<string, number>) {
-  const mine = (kind: string) => j.facts.filter((x) => x.kind === kind), WHY = "還原後照紀錄補記";
+  const mine = (kind: string) => j.facts.filter((x) => x.kind === kind), WHY = "restored";
   for (const x of mine("gone_paid")) {
     const [no, ecpay] = x.id.split(":") as [string, string];
     const read = async () => (await q("select status, gone_open, closings @> '[{\"result\": \"deleted_kept\"}]' as kept, closings @> '[{\"result\": \"deleted_refunded\"}]' as refunded from iv.pay_orders where trade_no = $1 for no key update", [no]))[0];

@@ -429,10 +429,10 @@ describe("沒有授權單號", () => {
     assert.deepEqual(await list(w), [["auth", o.t.no]]);
     for (const bad of ["", "abc", "0", "1234567890123"]) await refused(w.setAuth(o.t, bad), "pay_mismatch");
     await refused(w.setAuth({ ...o.t, no: "NOSUCHORDER0000001" }, "1"), "not_found");
-    await refused(w.setAuth(o.t, String(o.t.auth), " "), "bad_reason");
+    await refused(w.setAuth(o.t, String(o.t.auth), " "), "reason_code");
     await w.setAuth(o.t, String(o.t.auth));
     await refused(w.setAuth(o.t, String(o.t.auth)), "auth_state");
-    assert.deepEqual((await w.closings(o)).map((x) => [x.by, x.result, x.reason, x.auth_no, x.was]), [["iv_boss", "auth_no", "後台查到的", String(o.t.auth), null]]);
+    assert.deepEqual((await w.closings(o)).map((x) => [x.by, x.result, x.reason, x.auth_no, x.was]), [["iv_boss", "auth_no", "已經在綠界後台核對過", String(o.t.auth), null]]);
     w.ec.calm();
     w.later(11 * MIN);
     await w.sweep();
@@ -446,7 +446,7 @@ describe("沒有授權單號", () => {
   });
   check("兩個人同時把同一個授權單號補到兩張訂單：後到的要等，然後被拒", async (w) => {
     const a = await noAuth(w), b = await noAuth(w), held = hold(w.ops, "none", w.c.tenant, /pay_set_auth/);
-    const set = (t: typeof a.t, on = w.ops) => on.tx((q) => q("select iv.pay_set_auth($1, '4321', '後台查到的', $2)", [t.no, new Date(w.now())]));
+    const set = (t: typeof a.t, on = w.ops) => on.tx((q) => q("select iv.pay_set_auth($1, '4321', 'ecpay_checked', $2)", [t.no, new Date(w.now())]));
     const [x, y] = await overlap(pg, held, set(a.t, held.db), () => set(b.t));
     assert.deepEqual([x.error, y.error?.message], [undefined, "auth_taken"]);
     assert.deepEqual([(await w.row(a)).auth_no, (await w.row(b)).auth_no], ["4321", null]);
@@ -455,7 +455,7 @@ describe("沒有授權單號", () => {
     const x = await w.order(), o = await noAuth(w);
     w.ec.pay(x.t);
     x.t.status = "已取消";
-    await w.setAuth(o.t, String(x.t.auth), "看錯行");
+    await w.setAuth(o.t, String(x.t.auth), "other");
     await refunding(w, o);
     assert.equal(acts(w), "");
     assert.deepEqual(await list(w), [["auth", o.t.no]]);
@@ -463,9 +463,9 @@ describe("沒有授權單號", () => {
     // 剛用原本的單號送過，要等它有結果
     await refused(w.setAuth(o.t, String(o.t.auth)), "refund_busy");
     w.later(6 * MIN);
-    await refused(w.setAuth(o.t, String(o.t.auth), ""), "bad_reason");
-    await w.setAuth(o.t, String(o.t.auth), "上次看錯行");
-    assert.deepEqual((await w.closings(o)).map((c) => [c.reason, c.auth_no, c.was]), [["看錯行", String(x.t.auth), null], ["上次看錯行", String(o.t.auth), String(x.t.auth)]]);
+    await refused(w.setAuth(o.t, String(o.t.auth), ""), "reason_code");
+    await w.setAuth(o.t, String(o.t.auth), "our_error");
+    assert.deepEqual((await w.closings(o)).map((c) => [c.reason, c.auth_no, c.was]), [["其他", String(x.t.auth), null], ["我們弄錯了", String(o.t.auth), String(x.t.auth)]]);
     const now = await w.d.sys.tx((q) => q("select kind from iv.pay_stuck($1)", [new Date(w.now())]));
     assert.deepEqual(now.filter((s) => s.kind === "auth"), [], "更正之後就不用再通知人");
     w.later(11 * MIN);
@@ -489,7 +489,7 @@ describe("沒有授權單號", () => {
   for (const how of ["已取消", "已退刷"] as const) {
     check(`人工補成同一天、同金額、${how}的別筆：不當成退完、不送任何動作，馬上列進清單；人確認後結案`, async (w) => {
       const x = await another(w, how), o = await noAuth(w);
-      await w.setAuth(o.t, String(x.t.auth), "看錯行");
+      await w.setAuth(o.t, String(x.t.auth), "other");
       const lines = await w.said(() => refunding(w, o));
       assert.ok(lines.some((l) => l.includes(o.t.no) && l.includes("auth_no_differs")), lines.join("\n"));
       for (let i = 0; i < 2; i++) {
@@ -498,7 +498,7 @@ describe("沒有授權單號", () => {
         w.later(11 * MIN);
       }
       assert.equal(acts(w), "");
-      await w.close(o.t, true, "後台確認這筆已經退了");
+      await w.close(o.t, true, "ecpay_checked");
       assert.deepEqual([(await w.show(o.id)).status, await w.c.sum(), (await w.closings(o)).map((c) => c.result)], ["refunded", 0, ["auth_no", "refunded"]]);
       w.later(11 * MIN);
       assert.deepEqual((await list(w))?.filter(([kind]) => kind !== "invoice"), []);
@@ -506,10 +506,10 @@ describe("沒有授權單號", () => {
     });
     check(`人工補錯成${how}的別筆：更正成對的單號，排程就退這一筆`, async (w) => {
       const x = await another(w, how), o = await noAuth(w);
-      await w.setAuth(o.t, String(x.t.auth), "看錯行");
+      await w.setAuth(o.t, String(x.t.auth), "other");
       await refunding(w, o);
       w.later(6 * MIN);
-      await w.setAuth(o.t, String(o.t.auth), "上次看錯行");
+      await w.setAuth(o.t, String(o.t.auth), "our_error");
       w.later(11 * MIN);
       await w.sweep();
       assert.equal(acts(w), "N");
@@ -637,7 +637,7 @@ describe("沒有授權單號", () => {
   });
   check("人正在補、還沒提交時通知剛好到：要等，只留先到的那一個", async (w) => {
     const o = await noAuth(w), held = hold(w.ops, "none", w.c.tenant, /pay_set_auth/);
-    const [a, b] = await overlap(pg, held, held.db.tx((q) => q("select iv.pay_set_auth($1, '4322', '後台查到的', $2)", [o.t.no, new Date(w.now())])), () => w.m.notify(w.d, w.ec.notice(o.t)));
+    const [a, b] = await overlap(pg, held, held.db.tx((q) => q("select iv.pay_set_auth($1, '4322', 'ecpay_checked', $2)", [o.t.no, new Date(w.now())])), () => w.m.notify(w.d, w.ec.notice(o.t)));
     assert.deepEqual([a.error, b.value], [undefined, "1|OK"]);
     assert.equal((await w.row(o)).auth_no, "4322");
   });

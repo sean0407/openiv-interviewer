@@ -12,7 +12,7 @@ export const asOps = (on: Db): Db => ({ end: async () => {}, tx: (run) => on.tx(
 export async function openOps() {
   const pg = await openPostgres();
   try {
-    const has = (await pg.owner.tx((q) => q("select to_regprocedure('iv.ops_begin(text, text, text)') is not null as ok")))[0]!.ok as boolean;
+    const has = (await pg.owner.tx((q) => q("select to_regprocedure('iv.ops_begin(text, text, text, text)') is not null as ok")))[0]!.ok as boolean;
     const sean = await pg.login("ops_sean", "iv_ops"), amy = await pg.login("ops_amy", "iv_ops");
     const need = () => assert.ok(has, "還沒有 db/0011_ops.sql");
     return { ...pg, need, sean: asOps(sean.db), amy: asOps(amy.db), url: sean.url, sys: ((sql, params) => pg.owner.tx((q) => q(sql, params))) as Query };
@@ -75,12 +75,12 @@ export async function hold(w: World, tenant: string) {
 /** 全部的紀錄，舊的在前。 */
 export const log = (w: World, run?: string) => w.sys(`select run, who, action, target, reason, code, at from iv.ops_log ${run ? "where run = $1" : ""} order by id`, run ? [run] : []);
 /** 先留紀錄。 */
-export async function begin(on: Db, action: string, target: string | null, reason: string | null = "客服要求") {
+export async function begin(on: Db, action: string, target: string | null, reason: string | null = "other") {
   const [r] = await on.tx((q) => q("select run, code from iv.ops_begin($1, $2, $3)", [action, target, reason]));
   return r as { run: string; code: string | null };
 }
 /** 先留紀錄，再在另一個交易執行；參數接在 run 後面。 */
-export async function act(on: Db, action: string, target: string | null, call: string, params: unknown[] = [], reason: string | null = "客服要求"): Promise<Row[]> {
+export async function act(on: Db, action: string, target: string | null, call: string, params: unknown[] = [], reason: string | null = "other"): Promise<Row[]> {
   const { run, code } = await begin(on, action, target, reason);
   assert.equal(code, null, `理由被拒絕：${code}`);
   return on.tx((q) => q(`select * from iv.${call}`, [run, ...params]));

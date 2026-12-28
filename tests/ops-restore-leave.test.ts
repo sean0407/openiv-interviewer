@@ -55,12 +55,12 @@ test("備份之後刪掉的公司不會整家回來：刪完的、刪到一半�
   await k.asks(half); await k.due(half); await k.once(1);
   assert.equal(await stateOf(k.sys, half.tenant), "deleting", "沒有測到刪到一半");
   for (const [i, id] of late.entries()) await pay(id, `E9LATE${i}${n}`);
-  await k.sys("select iv.pay_close_deleted($1, true, null, null, '後台退了', now())", [await no(late[1])]);
-  await k.sys("select iv.pay_close_deleted($1, false, 'AB12345678', now() - interval '3 minutes', '收下', now())", [await no(late[2])]);
+  await k.sys("select iv.pay_close_deleted($1, true, null, null, 'ecpay_checked', now())", [await no(late[1])]);
+  await k.sys("select iv.pay_close_deleted($1, false, 'AB12345678', now() - interval '3 minutes', 'ecpay_checked', now())", [await no(late[2])]);
   await journal(reader, file);
   const text = readFileSync(file, "utf8"), [mark] = await k.sys("select mark from iv.leavings where tenant_id = $1", [gone.tenant]);
   assert.ok(mark!.mark);
-  clean("紀錄檔", text, [gone.tag, gone.tax, half.tag, back.name, wait.name, "leave.test", mark!.mark as string, KEY, "後台退了", "收下"]);
+  clean("紀錄檔", text, [gone.tag, gone.tax, half.tag, back.name, wait.name, "leave.test", mark!.mark as string, KEY, "綠界後台"]);
   // 後來從資料庫消失了也不會被當成取消
   assert.equal((await journal(reader, file)).added, 0);
   const kinds = readJournal(file)!.facts.filter((x) => x.kind.startsWith("leave") || x.kind.startsWith("gone")).map(keyOf);
@@ -117,7 +117,7 @@ test("刪不掉的那一家：說出是哪一家，別家照刪；寫理由也�
     const r = await redo(to.owner, file, all());
     assert.deepEqual([codes(r), r.applied, r.done.leave_deleted], [[`leave_left ${a.tenant}`], true, 1]);
     assert.deepEqual([await stateOf(sys, a.tenant), await stateOf(sys, b.tenant)], ["active", "deleted"]);
-    for (const reason of [null, "我確認過了"]) await assert.rejects(open(to.owner, reason, file), /leave_left/);
+    for (const reason of [null, "verified"]) await assert.rejects(open(to.owner, reason, file), /leave_left/);
     await sys("drop table public.holds");
     assert.deepEqual((await redo(to.owner, file, all())).problems, []);
     assert.equal(await stateOf(sys, a.tenant), "deleted");
@@ -176,14 +176,14 @@ test("誤操作：開始壞之後才刪的公司要有人決定，說不刪就�
     assert.equal(see.applied, false);
     assert.deepEqual(see.todo.map(keyOf).sort(), [item("leave_deleted", wrong), item("leave_deleted", right), item("leave_asked", fresh_)].sort());
     assert.deepEqual(see.auto.map(keyOf), [item("leave_canceled", regret)]);
-    await assert.rejects(decide(to.owner, file, "no", [item("leave_canceled", regret)], "還是要刪"), /bad_item/);
-    await assert.rejects(decide(to.owner, file, "no", [item("gone_paid", { tenant: await no(money) })], "不收"), /bad_item/);
-    await decide(to.owner, file, "no", [item("leave_deleted", wrong), item("leave_asked", fresh_)], "被盜用的帳號要求的");
-    await decide(to.owner, file, "yes", [item("leave_deleted", right)], "真的要刪");
+    await assert.rejects(decide(to.owner, file, "no", [item("leave_canceled", regret)], "verified"), /bad_item/);
+    await assert.rejects(decide(to.owner, file, "no", [item("gone_paid", { tenant: await no(money) })], "verified"), /bad_item/);
+    await decide(to.owner, file, "no", [item("leave_deleted", wrong), item("leave_asked", fresh_)], "verified");
+    await decide(to.owner, file, "yes", [item("leave_deleted", right)], "verified");
     const r = await redo(to.owner, file, ask);
     assert.deepEqual([r.applied, codes(r).filter((c) => five.some((x) => c.includes(x.tenant)) || c.includes("gone")), r.todo], [true, [], []], "說不刪的還在等");
     assert.deepEqual([await stateOf(sys, wrong.tenant), await stateOf(sys, right.tenant), await stateOf(sys, early.tenant)], ["active", "deleted", "deleted"]);
-    await open(to.owner, "這幾家都問過了", file);
+    await open(to.owner, "verified", file);
     await jobs(to.owner);
     await sys("update iv.leavings set asked_at = asked_at - interval '30 days', due_at = due_at - interval '30 days' where canceled_at is null and done_at is null");
     await kit.once();
@@ -226,11 +226,11 @@ test("開始壞之後才刪完、還沒決定、這裡又刪不掉的公司：�
     await sys("insert into public.holds select id from iv.jobs where tenant_id = $1", [a.tenant]);
     const ask = all({ stopped: new Date(), damaged }), see = await redo(to.owner, file, ask);
     assert.deepEqual([see.applied, see.todo.map(keyOf)], [false, [item]], "刪不掉的沒有列出來，會以為沒事");
-    for (const reason of [null, "我確認過了"]) await assert.rejects(open(to.owner, reason, file), /no_redo/);
-    await decide(to.owner, file, "yes", [item], "真的要刪");
+    for (const reason of [null, "verified"]) await assert.rejects(open(to.owner, reason, file), /no_redo/);
+    await decide(to.owner, file, "yes", [item], "verified");
     const r = await redo(to.owner, file, ask), left = r.problems.filter((p) => p.code === "leave_left");
     assert.deepEqual([r.applied, left], [true, [{ code: "leave_left", id: a.tenant, state: "23503" }]]);
-    await assert.rejects(open(to.owner, "我確認過了", file), /leave_left/);
+    await assert.rejects(open(to.owner, "verified", file), /leave_left/);
     const out: string[] = [], was = { ...process.env };
     try {
       process.env.RESTORE_DATABASE_URL = "postgres://boss:test-only@branch.example.com/iv";
@@ -241,7 +241,7 @@ test("開始壞之後才刪完、還沒決定、這裡又刪不掉的公司：�
     await sys("drop table public.holds");
     assert.deepEqual((await redo(to.owner, file, ask)).problems.filter((p) => p.code === "leave_left"), []);
     assert.equal(await stateOf(sys, a.tenant), "deleted");
-    await open(to.owner, "都問過了", file);
+    await open(to.owner, "verified", file);
     // 萬一公司還是回來了：沒有人說不刪，開放後第一次記也不能當成取消
     for (const x of ["alter table iv.tenants disable trigger user", "alter table iv.leavings disable trigger user"]) await sys(x);
     await sys("update iv.tenants set status = 'active' where id = $1", [a.tenant]); await sys("delete from iv.leavings where tenant_id = $1", [a.tenant]);
@@ -279,7 +279,7 @@ test("刪除後收到、先收下後來又退的：備份停在付款前、收�
   const x = await k.small(), file = path("journal"), dir = path("copy");
   const ids = [await old(x), await old(x), await old(x), await old(x), await old(x)] as const, [before, open_, kept, only, left] = ids;
   await k.asks(x); await k.due(x); while ((await k.once()).more);
-  const close = async (id: string, back: boolean) => k.sys(`select iv.pay_close_deleted($1, ${back}, $2, ${back ? "null" : "now() - interval '3 minutes'"}, '後台處理', now())`, [await no(id), back ? null : `EF${String(++n).padStart(8, "0")}`]);
+  const close = async (id: string, back: boolean) => k.sys(`select iv.pay_close_deleted($1, ${back}, $2, ${back ? "null" : "now() - interval '3 minutes'"}, 'ecpay_checked', now())`, [await no(id), back ? null : `EF${String(++n).padStart(8, "0")}`]);
   for (const id of [open_, kept, only, left]) await pay(id, `E9KEEP${++n}`);
   await close(kept, false); await close(left, false);
   await journal(reader, file, "new"); await backup(w.owner, dir);
@@ -327,7 +327,7 @@ test("很大的公司：一批刪不完就接著刪到完，不算刪不動；�
     const real = (await sys("select pg_get_functiondef('iv.leave_purge(uuid, integer)'::regprocedure) as x"))[0]!.x as string;
     await sys("create or replace function iv.leave_purge(p_tenant uuid, p_limit integer) returns boolean language sql set search_path = pg_catalog, pg_temp as 'select false'");
     assert.deepEqual((await redo(to.owner, file, all())).problems, [{ code: "leave_left", id: a.tenant, state: "P0001" }]);
-    await assert.rejects(open(to.owner, "我確認過了", file), /leave_left/);
+    await assert.rejects(open(to.owner, "verified", file), /leave_left/);
     await sys(real);
     const r = await redo(to.owner, file, all());
     assert.deepEqual([r.problems, r.done.leave_deleted], [[], 1]);

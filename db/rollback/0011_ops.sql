@@ -50,11 +50,12 @@ drop trigger check_signup_switch on iv.signups;
 drop trigger check_signup_switch on iv.tenants;
 drop trigger keep_stopped on iv.memberships;
 alter table iv.memberships drop column ops_was_active;
-drop function iv.ops_begin(text, text, text), iv.ops_end(uuid, text), iv.ops_orders(uuid, text), iv.ops_company(uuid, text), iv.ops_people(uuid, text), iv.ops_gone(uuid), iv.ops_ai_cost(uuid, date, date), iv.ops_status(uuid), iv.ops_history(uuid, integer),
+drop function iv.ops_begin(text, text, text, text), iv.ops_end(uuid, text), iv.ops_orders(uuid, text), iv.ops_company(uuid, text), iv.ops_people(uuid, text), iv.ops_gone(uuid), iv.ops_ai_cost(uuid, date, date), iv.ops_status(uuid), iv.ops_history(uuid, integer),
   iv.ops_refund(uuid, text), iv.ops_settle_refund(uuid, text, text, text, timestamptz), iv.ops_set_company(uuid, text, boolean), iv.ops_set_member(uuid, text, boolean), iv.ops_switch(uuid, text, boolean), iv.ops_use(uuid, text[], text), iv.ops_target(text), iv.ops_company_of(text), iv.ops_mask(text),
   iv.pay_refund_go(uuid, uuid, timestamptz, boolean), iv.pay_refund_why(uuid, timestamptz), iv.ai_state(), iv.check_signup_switch(), iv.keep_stopped(), iv.switch_on(text),
   iv.alert_add(text, text, timestamptz), iv.alert_take(timestamptz), iv.alert_sent(text, integer, text[], timestamptz), iv.alert_due(iv.alerts, timestamptz);
 drop table iv.ops_log, iv.ops_switches, iv.alerts;
+drop function iv.ops_reasons(text), iv.ops_reason_text(text), iv.ops_ticket(text);
 create or replace function iv.pay_note(p_order uuid, p_result text, p_reason text, p_now timestamptz, p_auth_no text default null) returns void language plpgsql set search_path = pg_catalog, pg_temp as $$
 declare v_reason text := iv.plain(p_reason);
 begin

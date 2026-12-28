@@ -584,7 +584,7 @@ describe("刪了才收到的錢", () => {
   let serial = 0;
   const paid = async (id: string, ecpay = `E9${++serial}`, at = new Date(), auth: string | null = "77") => (await k.sys("select iv.pay_paid($1, 2490, $2, $3, $4) as first", [await no(id), ecpay, auth, at]))[0]!.first as boolean;
   const listed = async (id: string) => (await k.sys("select kind from iv.pay_stuck(now()) where trade_no = $1", [await no(id)])).map((r) => r.kind);
-  const close = async (id: string, refunded: unknown, number: string | null = null, at: Date | null = null, reason = "後台看過") =>
+  const close = async (id: string, refunded: unknown, number: string | null = null, at: Date | null = null, reason = "ecpay_checked") =>
     k.sys("select iv.pay_close_deleted($1, $2, $3, $4, $5, now())", [await no(id), refunded, number, at, reason]);
   /** 錢照實記，其他什麼都沒有；排程一件都領不到。 */
   async function bare(tenant: string, id: string) {
@@ -631,14 +631,14 @@ describe("刪了才收到的錢", () => {
     await paid(back, "E9BACK", at, null); await paid(kept, "E9KEPT", at);
     assert.equal(await paid(back, "E9BACK", at, "78"), false); assert.equal((await row(back))!.auth_no, "78", "晚到的授權單號照樣補上");
     for (const [refunded, number, when] of [[null, null, null], [true, "AB12345678", at], [true, null, at], [false, null, null], [false, "AB12345678", null]] as const) await refused(close(back, refunded, number, when), ["pay_mismatch"]);
-    for (const why of ["", " \u200b", "x".repeat(501)]) await refused(close(back, true, null, null, why), ["bad_reason"]);
+    for (const why of ["", " \u200b", "王小明說要退"]) await refused(close(back, true, null, null, why), ["reason_code"]);
     await refused(close(plain, true), ["refund_state"], "一般訂單不能走這條");
-    await refused(k.sys("select iv.pay_close_deleted('沒有這張', true, null, null, '理由', now())"), ["not_found"]);
+    await refused(k.sys("select iv.pay_close_deleted('沒有這張', true, null, null, 'other', now())"), ["not_found"]);
     assert.deepEqual([await listed(back), await listed(kept)], [["deleted"], ["deleted"]], "被拒絕的什麼都不能動");
     await close(back, true); await close(kept, false, "AB12345678", at);
     assert.deepEqual([await listed(back), await listed(kept)], [[], []]);
     const a = (await row(back))!, b = (await row(kept))!;
-    assert.deepEqual([a.status, a.gone_open, a.closings.at(-1).result, a.closings.at(-1).reason], ["refunded", false, "deleted_refunded", "後台看過"]);
+    assert.deepEqual([a.status, a.gone_open, a.closings.at(-1).result, a.closings.at(-1).reason], ["refunded", false, "deleted_refunded", "已經在綠界後台核對過"]);
     assert.deepEqual([b.status, b.gone_open, b.closings.at(-1).result], ["paid", false, "deleted_kept"]);
     assert.deepEqual(await k.sys("select order_id, status, number from iv.pay_invoices where order_id = any($1)", [[back, kept]]), [{ order_id: kept, status: "issued", number: "AB12345678" }]);
     await refused(close(back, true), ["refund_state"], "處理過了"); await refused(close(kept, false, "AB87654321", at), ["refund_state"], "收下過了");
@@ -652,17 +652,17 @@ describe("刪了才收到的錢", () => {
     const x = await k.small(), id = await k.buy(x, { status: "expired", bill: null, days: 6 * YEAR }), at = new Date(Date.now() - 6 * YEAR * 86400_000), plain = await k.buy(await k.small(), {});
     await k.interview(x); await ask(x); await k.due(x); await k.once(1);
     assert.equal(await k.status(x), "deleting");
-    await paid(id, "E9BOTH", at); await close(id, false, "AB12345678", at, "先收下");
+    await paid(id, "E9BOTH", at); await close(id, false, "AB12345678", at, "customer_request");
     await refused(close(id, false, "AB87654321", at), ["refund_state"], "不能再收一次");
     await refused(close(plain, true), ["refund_state"], "一般訂單不能走這條");
-    await refused(close(id, true, null, null, ""), ["bad_reason"]);
+    await refused(close(id, true, null, null, ""), ["reason_code"]);
     const bill = async () => (await k.sys("select status, number, issued_at from iv.pay_invoices where order_id = $1", [id]))[0]!;
     const kept = await bill(); assert.equal(kept.status, "issued"); assert.equal((await row(id))!.status, "paid", "被拒絕的什麼都不能動");
     await l.sweep(k.job(), null); assert.equal(await k.status(x), "deleted");
-    await close(id, true, null, null, "後來退了");
+    await close(id, true, null, null, "ecpay_checked");
     const o = (await row(id))!;
     assert.deepEqual([o.status, o.gone_open, o.refunded_at instanceof Date], ["refunded", false, true]);
-    assert.deepEqual(o.closings.map((c: { result: string; reason: string }) => [c.result, c.reason]).slice(-2), [["deleted_kept", "先收下"], ["deleted_refunded", "後來退了"]]);
+    assert.deepEqual(o.closings.map((c: { result: string; reason: string }) => [c.result, c.reason]).slice(-2), [["deleted_kept", "客戶要求"], ["deleted_refunded", "已經在綠界後台核對過"]]);
     assert.deepEqual(await bill(), { ...kept, status: "void" }, "號碼與開立時間留著");
     await refused(close(id, true), ["refund_state"], "不能再退一次"); await refused(close(id, false, "AB87654321", at), ["refund_state"], "退了不能再收");
     assert.equal(await paid(id, "E9BOTH", at), false);
@@ -678,7 +678,7 @@ describe("刪了才收到的錢", () => {
     await paid(id); await close(id, true);
     await l.sweep(k.job(), null);
     const note = (await row(id))!.closings.at(-1);
-    assert.equal(await k.status(x), "deleted"); assert.deepEqual([note.result, note.reason], ["deleted_refunded", "後台看過"]); assert.ok(note.by);
+    assert.equal(await k.status(x), "deleted"); assert.deepEqual([note.result, note.reason], ["deleted_refunded", "已經在綠界後台核對過"]); assert.ok(note.by);
   });
 
   test("還沒開始刪（等待中、已到期）：照平常入帳，發票開好才會刪；停權的公司也照平常", LIMIT, async () => {

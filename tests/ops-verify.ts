@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { openPages } from "../scripts/pages-kit.ts";
 
 function units(): number {
-  const files = ["db", "switch", "alert", "tool", "restore", "restore-redo", "restore-decide", "restore-leave", "restore-walk", "settle", "after"].map((x) => `tests/ops-${x}.test.ts`);
+  const files = ["db", "switch", "alert", "tool", "restore", "restore-redo", "restore-decide", "restore-leave", "restore-walk", "settle", "reason", "after"].map((x) => `tests/ops-${x}.test.ts`);
   const r = spawnSync("node", ["--test", "--test-reporter=tap", ...files], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   const n = (what: string) => Number(new RegExp(`^# ${what} (\\d+)$`, "m").exec(r.stdout)?.[1] ?? NaN);
   if (r.status !== 0) console.error(r.stdout.split("\n").filter((x) => /^\s*not ok|error:/.test(x)).join("\n"));

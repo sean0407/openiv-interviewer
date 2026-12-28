@@ -12,9 +12,12 @@ create table if not exists iv_restore.log (
   at timestamptz not null default clock_timestamp(),
   who text not null default session_user,
   action text not null,
-  reason text check (length(reason) <= 300),
+  reason text,
   detail jsonb not null default '{}'
 );
+-- 理由只收固定代碼，沒有自由文字：這裡的紀錄不會跟著公司一起刪。要改清單，scripts/restore.ts 的 REASON 一起改
+alter table iv_restore.log drop constraint if exists log_reason_check;
+alter table iv_restore.log add constraint log_reason_check check (reason in ('verified', 'our_error', 'customer_request', 'security', 'legal', 'later', 'other'));
 -- decide：開始壞之後的某幾項要做或不做，一定有理由。改主意就再加一筆，最後一筆算數
 alter table iv_restore.log drop constraint if exists log_action_check;
 alter table iv_restore.log add constraint log_action_check check (action in ('stop', 'close', 'decide', 'redo', 'open') and (action <> 'decide' or reason is not null));

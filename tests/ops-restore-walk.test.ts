@@ -20,7 +20,7 @@ import { openPostgres } from "./quota-kit.ts";
 const root = join(import.meta.dirname, ".."), T = { timeout: 240_000 };
 /** 文件裡的每一段指令，照順序；tag 是什麼情況才打，空的是每次都打。 */
 const BLOCKS = [...readFileSync(join(root, "tests/ops/RESTORE.md"), "utf8").matchAll(/^```sh ?(.*)\n([\s\S]*?)^```$/gm)].map(([, tag, body]) => ({ tag: tag!, lines: body!.trimEnd().split("\n") }));
-const REDO = "node scripts/restore.ts redo --stopped <第 1 步的時間> --damaged", SETTLE = 'node scripts/ops.ts settle-refund <訂單編號> refunded <綠界交易編號> <付款時間> --reason "<理由>"';
+const REDO = "node scripts/restore.ts redo --stopped <第 1 步的時間> --damaged", SETTLE = 'node scripts/ops.ts settle-refund <訂單編號> refunded <綠界交易編號> <付款時間> --reason <理由代碼>';
 const WANT: [string, ...string[]][] = [
   ["沒寫完", "node scripts/restore.ts journal --resume"],
   ["中間壞", "node scripts/restore.ts journal --restart", "node scripts/restore.ts journal --restart --yes"],
@@ -29,11 +29,11 @@ const WANT: [string, ...string[]][] = [
   ["Neon", "export RESTORE_DATABASE_URL=<新資料庫的網址>", "node scripts/restore.ts close --yes <新資料庫的主機名>"],
   ["備份檔", "export RESTORE_DATABASE_URL=<新資料庫的網址>", "node scripts/restore.ts load <備份資料夾>"],
   ["毀損", `${REDO} none`, `${REDO} none --yes <新資料庫的主機名>`],
-  ["誤操作", `${REDO} <第 2 步的時間>`, 'node scripts/restore.ts decide no <不要做的項目> --reason "<為什麼不做>"', 'node scripts/restore.ts decide yes <要做的項目> --reason "<為什麼要做>"', 'node scripts/restore.ts decide no <不要做的撤回> --reason "<為什麼不撤回>"', `${REDO} <第 2 步的時間> --yes <新資料庫的主機名>`],
+  ["誤操作", `${REDO} <第 2 步的時間>`, 'node scripts/restore.ts decide no <不要做的項目> --reason <不做的理由代碼>', 'node scripts/restore.ts decide yes <要做的項目> --reason <要做的理由代碼>', 'node scripts/restore.ts decide no <不要做的撤回> --reason <不撤回的理由代碼>', `${REDO} <第 2 步的時間> --yes <新資料庫的主機名>`],
   ["", "export OPS_DATABASE_URL=<新資料庫的營運網址>", "node scripts/ops.ts log"],
   ["要人工退款", SETTLE, `${SETTLE} --yes`, `${REDO} <和第 4 步一樣> --yes <新資料庫的主機名>`],
   ["", "node scripts/restore.ts open --yes <新資料庫的主機名>"],
-  ["", "export JOURNAL_DATABASE_URL=<新資料庫記紀錄的網址>", "node scripts/restore.ts journal", "node scripts/ops.ts stuck", 'node scripts/ops.ts ai start --reason "<理由>" --yes', 'node scripts/ops.ts signup start --reason "<理由>" --yes']
+  ["", "export JOURNAL_DATABASE_URL=<新資料庫記紀錄的網址>", "node scripts/restore.ts journal", "node scripts/ops.ts stuck", 'node scripts/ops.ts ai start --reason <理由代碼> --yes', 'node scripts/ops.ts signup start --reason <理由代碼> --yes']
 ];
 test("文件的指令和這裡走過的一樣；多一行、少一行、順序不同都要先改這個檢查", () => {
   assert.deepEqual(BLOCKS.map((b) => [b.tag, ...b.lines]), WANT);
@@ -91,7 +91,7 @@ async function stage(run: (x: { w: World; f: Firm; to: Pg; home: string; file: s
     const file = join(home, "journal"), dir = join(home, "copy"), url = (await next.login("ops_sean", "iv_ops")).url;
     const urls = { JOURNAL_FILE: file, JOURNAL_DATABASE_URL: (await w.login("journal_mac", "iv_journal")).url };
     await run({ w, f: await firm(w, 30), to: next, home, file, dir, urls, sys: (sql, params) => next.owner.tx((q) => q(sql, params)), put: {
-      "舊資料庫的網址": () => boss(w.url), "新資料庫的網址": () => boss(url), "新資料庫的營運網址": () => url, "新資料庫的主機名": () => new URL(url).hostname, "備份資料夾": () => dir, "理由": () => "還原後恢復",
+      "舊資料庫的網址": () => boss(w.url), "新資料庫的網址": () => boss(url), "新資料庫的營運網址": () => url, "新資料庫的主機名": () => new URL(url).hostname, "備份資料夾": () => dir, "理由代碼": () => "restored",
       "新資料庫記紀錄的網址": async () => (await next.login("journal_new", "iv_journal")).url
     } });
   } finally { await to?.close(); await w.close(); rmSync(home, { recursive: true, force: true }); }
@@ -161,7 +161,7 @@ describe("照文件走一遍", { concurrency: true }, () => {
     const me: ReturnType<typeof person> = person(urls, { ...put, "第 1 步的時間": () => stopTime(me)(), "第 2 步的時間": () => damaged.toISOString(),
       // 要決定的從第一次 redo 印出來的抄
       "不要做的項目": () => { const items = [...me.find(/redo/).matchAll(/^要決定 (\S+?)　/gm)].map((m) => m[1]!); assert.deepEqual(items.sort(), [`deleted:${gone.candidate}`, `member:${f.tenant}:${left}`]); return items.filter((x) => x.startsWith("deleted")).join(" "); },
-      "要做的項目": () => `member:${f.tenant}:${left}`, "不要做的撤回": () => `withdrawn:${slip.candidate}:transcript`, "為什麼不做": () => "誤刪", "為什麼要做": () => "真的離職", "為什麼不撤回": () => "本人來信說按錯" });
+      "要做的項目": () => `member:${f.tenant}:${left}`, "不要做的撤回": () => `withdrawn:${slip.candidate}:transcript`, "不做的理由代碼": () => "our_error", "要做的理由代碼": () => "verified", "不撤回的理由代碼": () => "customer_request" });
     const exits = await me.walk(["", "Neon", "誤操作"], twice ? both(w, sys, file) : undefined);
     assert.deepEqual(exits, ["0 restore.ts stop", "0 restore.ts journal", "0 restore.ts close", "1 restore.ts redo", "0 restore.ts decide", "0 restore.ts decide", "0 restore.ts decide", "0 restore.ts redo", "0 ops.ts log", "0 restore.ts open", "0 restore.ts journal", "0 ops.ts stuck", "0 ops.ts ai", "0 ops.ts signup"], me.seen.map((x) => `${x.exit} ${x.line}\n${x.text}`).join("\n"));
     assert.deepEqual([await status(sys, "candidates", gone.candidate), await status(sys, "candidates", legit.candidate)], ["active", "closed"]);

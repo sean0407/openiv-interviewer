@@ -4,12 +4,32 @@
 -- 營運身分（iv_ops）沒有任何資料表的權限。這裡的每個函式都要先有一筆已經提交的紀錄（ops_begin）才會做事。
 set local role iv_owner;
 
--- 營運的每一筆紀錄多記 refund：那時訂單上的是哪一次退款（refund_at，UTC）。還原後補做靠它認出「說沒有退的」是哪一次，不用比兩個時鐘
+-- 理由只收固定代碼，沒有自由文字：操作紀錄永遠刪不掉，寫了人名，公司刪除之後還會在。每個動作各有一組；認不得的動作一個都沒有。
+-- 要改清單，scripts/ops.ts 的 REASON、REASONS 與 CONTRACT.md 一起改
+create function iv.ops_reasons(p_action text) returns text[] language sql immutable set search_path = pg_catalog, pg_temp as $$
+  select case
+    when p_action in ('orders', 'orders.reveal', 'company', 'company.reveal', 'ai-cost', 'status', 'stuck', 'log') then array['customer_request', 'investigate', 'security', 'legal', 'other']
+    when p_action = 'refund' then array['customer_request', 'duplicate', 'our_error', 'legal', 'other']
+    when p_action in ('company.stop', 'member.stop') then array['customer_request', 'abuse', 'security', 'legal', 'other']
+    when p_action in ('company.start', 'member.start') then array['customer_request', 'our_error', 'resolved', 'legal', 'other']
+    when p_action = 'ai.stop' then array['maintenance', 'cost', 'abuse', 'security', 'legal', 'other']
+    when p_action = 'signup.stop' then array['maintenance', 'abuse', 'security', 'legal', 'other']
+    when p_action in ('ai.start', 'signup.start') then array['resolved', 'maintenance', 'our_error', 'restored', 'other']
+    when p_action = 'invoice-ecpay' then array['barcode_invalid', 'ecpay_checked', 'customer_request', 'our_error', 'other']
+    when p_action in ('close-refund', 'set-auth', 'invoice-hand', 'settle-refund', 'close-deleted') then array['ecpay_checked', 'customer_request', 'duplicate', 'our_error', 'restored', 'legal', 'other']
+    else array[]::text[] end $$;
+-- 代碼的句子，寫進訂單的處理紀錄。不認得的是空的
+create function iv.ops_reason_text(p_code text) returns text language sql immutable set search_path = pg_catalog, pg_temp as $$
+  select case p_code when 'customer_request' then '客戶要求' when 'duplicate' then '重複付款' when 'our_error' then '我們弄錯了' when 'abuse' then '濫用' when 'security' then '資安問題'
+    when 'maintenance' then '維護' when 'cost' then 'AI 費用異常' when 'legal' then '法律要求' when 'resolved' then '問題已經處理好' when 'investigate' then '查問題' when 'ecpay_checked' then '已經在綠界後台核對過'
+    when 'barcode_invalid' then '手機條碼不能用' when 'restored' then '還原後照紀錄補記' when 'other' then '其他' end $$;
+
+-- 理由給代碼，存的是固定的句子。營運的每一筆紀錄多記 refund：那時訂單上的是哪一次退款（refund_at，UTC）。還原後補做靠它認出「說沒有退的」是哪一次，不用比兩個時鐘
 create or replace function iv.pay_note(p_order uuid, p_result text, p_reason text, p_now timestamptz, p_auth_no text default null) returns void language plpgsql set search_path = pg_catalog, pg_temp as $$
-declare v_reason text := iv.plain(p_reason);
+declare v_reason text := iv.ops_reason_text(p_reason);
 begin
   if p_now is null then raise exception 'pay_mismatch'; end if;
-  if (v_reason ~ '[^\s\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]' and length(v_reason) <= 500) is not true then raise exception 'bad_reason'; end if;
+  if v_reason is null then raise exception 'reason_code'; end if;
   update iv.pay_orders set closings = closings || (jsonb_build_object('at', p_now, 'db_at', now(), 'by', session_user, 'result', p_result, 'reason', v_reason)
       || case when refund_at is null then '{}' else jsonb_build_object('refund', to_char(refund_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) end
       || case when p_auth_no is null then '{}' else jsonb_build_object('auth_no', p_auth_no, 'was', auth_no) end),
@@ -17,8 +37,10 @@ begin
 end $$;
 
 
+create function iv.ops_ticket(p text) returns boolean language sql immutable set search_path = pg_catalog, pg_temp as $$
+  select p ~ '\A[A-Za-z0-9-]{1,32}\Z' and p !~ '\n' and p ~ '[0-9]' and length(regexp_replace(p, '[^0-9]', '', 'g')) < 8 $$;
 -- 誰、何時、哪一筆、原因、結果。一個動作兩列：開始（code 是空的）與結果。只有開始、沒有結果：做到一半斷了，要去查。
--- 不屬於任何公司，所以沒有 tenant_id；對象與代碼只收固定格式，理由由 ops_begin 檢查過，放不進個資
+-- 不屬於任何公司，所以沒有 tenant_id；對象、理由、單號與結果都只收固定格式，沒有自由文字，連資料庫擁有者也寫不進去
 create table iv.ops_log (
   id bigint generated always as identity primary key,
   run uuid not null,
@@ -30,8 +52,11 @@ create table iv.ops_log (
     'close-refund', 'set-auth', 'invoice-ecpay', 'invoice-hand', 'settle-refund', 'close-deleted')),
   -- 訂單編號、公司代號、公司代號/帳號代號、日期範圍、開關名稱；對不到的寫 unknown，不留原文
   target text check (target ~ '^[A-Za-z0-9./-]{1,80}$'),
-  reason text check (length(reason) <= 500),
-  code text check (code ~ '^[A-Za-z0-9_]{1,40}$')
+  reason text,
+  -- 內部單號，要追查時用。要有數字，而且不能是 8 碼以上的號碼：那多半是電話或統編
+  ticket text check (iv.ops_ticket(ticket)),
+  code text check (code ~ '^[A-Za-z0-9_]{1,40}$'),
+  check (reason is null or reason = any (iv.ops_reasons(action)))
 );
 create unique index ops_log_one_begin on iv.ops_log (run) where code is null;
 create unique index ops_log_one_end on iv.ops_log (run) where code is not null;
@@ -157,25 +182,18 @@ create function iv.ops_target(p text) returns text language sql stable set searc
     -- 只認公司登記的統編：發票的買受統編好幾家公司可能填同一個，不能拿來找公司
     else coalesce(iv.ops_company_of(p)::text, 'unknown') end $$;
 
--- 動手前先叫這個，提交之後才做事：之後不管失敗還是斷線，都已經有紀錄。理由不能用時也記一筆，code 說原因，那個 run 不能再用。
--- 會改資料的與看完整個資的一定要理由；理由會永遠留著，所以不收 Email 與 8 碼以上的號碼。中間夾符號或英文字母都算同一個號碼，只有中日文字會斷開。
--- 先拿掉認得出來的：真的有的訂單編號、19 或 20 開頭的日期、寫成 2,490 的金額。前後還接著數字的不拿掉。拿不準就擋，請人改寫
-create function iv.ops_begin(p_action text, p_target text, p_reason text) returns table (run uuid, code text) language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
-declare v_reason text := nullif(iv.plain(p_reason), ''); v_target text := iv.ops_target(btrim(p_target)); v_left text := v_reason; v_no text;
+-- 動手前先叫這個，提交之後才做事：之後不管失敗還是斷線，都已經有紀錄。理由或單號不能用時也記一筆，code 說原因，不存那段內容，那個 run 不能再用。
+-- 會改資料的與看完整個資的一定要理由；理由要一字不差是那個動作的代碼，other 也不能附說明
+create function iv.ops_begin(p_action text, p_target text, p_reason text, p_ticket text default null) returns table (run uuid, code text) language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_target text := iv.ops_target(btrim(p_target)); v_ok boolean;
 begin
-  -- 太長的下面會擋，不用看
-  if length(v_reason) <= 500 then
-    for v_no in select o.trade_no from iv.pay_orders o where o.trade_no in (select m[1] from regexp_matches(v_reason, '(IV[0-9A-F]{18})', 'g') m) loop v_left := replace(v_left, v_no, '號'); end loop;
-    v_left := regexp_replace(v_left, '(?<![0-9])(?<![0-9][-/. ])(19|20)[0-9]{2}([-/.])(0?[1-9]|1[0-2])\2(0?[1-9]|[12][0-9]|3[01])(?![-/.]?[0-9])', '號', 'g');
-    v_left := regexp_replace(v_left, '(?<![0-9])(?<![0-9][-/. ,_])[1-9][0-9]{0,2},[0-9]{3}(?![-/. ,_]?[0-9])', '號', 'g');
-  end if;
   run := gen_random_uuid();
-  if v_reason is null and p_action in ('orders', 'company', 'ai-cost', 'status', 'stuck', 'log') then code := null;
-  elsif (v_reason ~ '[^\s\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]' and length(v_reason) <= 500) is not true then code := 'bad_reason';
-  elsif v_reason ~ '@' or regexp_replace(v_left, '[^0-9\u3040-\u30ff\u3105-\u312f\u3400-\u9fff\uf900-\ufaff]', '', 'g') ~ '[0-9]{8}' then code := 'reason_private';
+  if (p_reason = any (iv.ops_reasons(p_action))) is not true and not (p_reason is null and p_action in ('orders', 'company', 'ai-cost', 'status', 'stuck', 'log')) then code := 'reason_code';
+  elsif p_ticket is not null and not iv.ops_ticket(p_ticket) then code := 'bad_ticket';
   end if;
-  insert into iv.ops_log (run, action, target, reason) values (run, p_action, v_target, case when code is null then v_reason end);
-  if code is not null then insert into iv.ops_log (run, action, target, code) values (run, p_action, v_target, code); end if;
+  v_ok := code is null;
+  insert into iv.ops_log (run, action, target, reason, ticket) values (run, p_action, v_target, case when v_ok then p_reason end, case when v_ok then p_ticket end);
+  if not v_ok then insert into iv.ops_log (run, action, target, code) values (run, p_action, v_target, code); end if;
   return next;
 end $$;
 -- 開始過、是我開的、10 分鐘內、已經提交、還沒結束，而且動作與對象相同，才能做。同一筆同時用兩次，後到的會等，再被擋
@@ -262,11 +280,11 @@ begin
   return query select n.n, not iv.switch_on(n.n), s.changed_at, s.changed_by from unnest(array['ai', 'signup']) n (n) left join iv.ops_switches s on s.name = n.n order by 1;
 end $$;
 -- 看紀錄，新的在前面，最多 500 筆。code 是空的：開始了但沒有結果
-create function iv.ops_history(p_run uuid, p_most integer) returns table (at timestamptz, who text, action text, target text, reason text, code text) language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+create function iv.ops_history(p_run uuid, p_most integer) returns table (at timestamptz, who text, action text, target text, reason text, ticket text, code text) language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 #variable_conflict use_column
 begin
   perform iv.ops_use(p_run, array['log'], null);
-  return query select b.at, b.who, b.action, b.target, b.reason, e.code from iv.ops_log b left join iv.ops_log e on e.run = b.run and e.code is not null
+  return query select b.at, b.who, b.action, b.target, b.reason, b.ticket, e.code from iv.ops_log b left join iv.ops_log e on e.run = b.run and e.code is not null
     where b.code is null and b.run <> p_run order by b.at desc, b.id desc limit least(greatest(coalesce(p_most, 50), 1), 500);
 end $$;
 
@@ -399,10 +417,10 @@ create function iv.alert_sent(p_code text, p_count integer, p_orders text[], p_n
     where a.code = p_code and a.trying_at is not null $$;
 
 revoke all on function iv.switch_on(text), iv.ai_state(), iv.check_signup_switch(), iv.keep_stopped(), iv.pay_refund_why(uuid, timestamptz), iv.pay_refund_go(uuid, uuid, timestamptz, boolean), iv.ops_mask(text), iv.ops_company_of(text),
-  iv.ops_target(text), iv.ops_begin(text, text, text), iv.ops_use(uuid, text[], text), iv.ops_end(uuid, text), iv.ops_orders(uuid, text), iv.ops_company(uuid, text), iv.ops_people(uuid, text), iv.ops_gone(uuid), iv.ops_ai_cost(uuid, date, date),
+  iv.ops_reasons(text), iv.ops_reason_text(text), iv.ops_ticket(text), iv.ops_target(text), iv.ops_begin(text, text, text, text), iv.ops_use(uuid, text[], text), iv.ops_end(uuid, text), iv.ops_orders(uuid, text), iv.ops_company(uuid, text), iv.ops_people(uuid, text), iv.ops_gone(uuid), iv.ops_ai_cost(uuid, date, date),
   iv.ops_status(uuid), iv.ops_history(uuid, integer), iv.ops_refund(uuid, text), iv.ops_settle_refund(uuid, text, text, text, timestamptz), iv.ops_set_company(uuid, text, boolean), iv.ops_set_member(uuid, text, boolean), iv.ops_switch(uuid, text, boolean),
   iv.alert_due(iv.alerts, timestamptz), iv.alert_add(text, text, timestamptz), iv.alert_take(timestamptz), iv.alert_sent(text, integer, text[], timestamptz) from public;
 grant execute on function iv.switch_on(text), iv.ai_state(), iv.alert_add(text, text, timestamptz), iv.alert_take(timestamptz), iv.alert_sent(text, integer, text[], timestamptz) to iv_app;
-grant execute on function iv.ops_begin(text, text, text), iv.ops_end(uuid, text), iv.ops_orders(uuid, text), iv.ops_company(uuid, text), iv.ops_people(uuid, text), iv.ops_gone(uuid), iv.ops_ai_cost(uuid, date, date),
+grant execute on function iv.ops_begin(text, text, text, text), iv.ops_end(uuid, text), iv.ops_orders(uuid, text), iv.ops_company(uuid, text), iv.ops_people(uuid, text), iv.ops_gone(uuid), iv.ops_ai_cost(uuid, date, date),
   iv.ops_status(uuid), iv.ops_history(uuid, integer), iv.ops_refund(uuid, text), iv.ops_settle_refund(uuid, text, text, text, timestamptz), iv.ops_set_company(uuid, text, boolean), iv.ops_set_member(uuid, text, boolean), iv.ops_switch(uuid, text, boolean) to iv_ops;
 reset role;

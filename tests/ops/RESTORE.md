@@ -83,12 +83,12 @@ node scripts/restore.ts journal --new
 ```
 
 - **正在出事時不可以 `--restart`**，也不要 `--new`：新檔只有當下的樣子，出事後被放寬掉的停用、停權、撤回就不見了。先把舊檔複製一份留著，第 1 步的最後一次紀錄做不成就跳過，直接用舊檔到第 4 步，補做壞掉以前的部分；第 8 步才照上面換檔。只有最後一行沒寫完的（`journal_torn`）前面都還在，可以 `--resume` 再記最後一次。
-- 已經換過檔的：換檔的時間晚於開始壞或還原到的時間，`redo` 會說 `journal_replaced`，並把每一個缺口列成「要決定」。拿封存的舊檔（`.old`）逐筆核對那之前的停用、停權、降權、撤回還在不在，再一個一個確認：`decide yes gap:<時間> --reason "<核對了什麼>"`。沒確認完，`redo --yes` 什麼都不做；確認完開放時仍要 `--confirm`。更好的做法：把舊檔複製一份（封存的是唯讀，那一份要 `chmod u+w <檔名>`），`JOURNAL_FILE` 指到那一份再補做。說 `journal_readonly` 就是忘了這一步，什麼都還沒做。
+- 已經換過檔的：換檔的時間晚於開始壞或還原到的時間，`redo` 會說 `journal_replaced`，並把每一個缺口列成「要決定」。拿封存的舊檔（`.old`）逐筆核對那之前的停用、停權、降權、撤回還在不在，再一個一個確認：`decide yes gap:<時間> --reason verified`。沒確認完，`redo --yes` 什麼都不做；確認完開放時仍要 `--confirm`。更好的做法：把舊檔複製一份（封存的是唯讀，那一份要 `chmod u+w <檔名>`），`JOURNAL_FILE` 指到那一份再補做。說 `journal_readonly` 就是忘了這一步，什麼都還沒做。
 - 換過好幾次的，更早的缺口會帶到新檔，每一個都要確認。中間壞掉才換的，舊檔壞掉以後的那一段讀不到，另外列一項 `gap:<時間>:unread`（`journal_unread`）：打開舊檔看後半段，核對過再確認。
 
 ## 步驟
 
-灰底的指令照順序打，`<…>` 換成自己的。標了「備份檔」「Neon」「毀損」「誤操作」「要人工退款」的，只有那種情況才打。`scripts/ops.ts` 會改資料的指令都要加 `--reason "…" --yes`。理由不要寫人名、電話、Email。
+灰底的指令照順序打，`<…>` 換成自己的。標了「備份檔」「Neon」「毀損」「誤操作」「要人工退款」的，只有那種情況才打。`scripts/ops.ts` 會改資料的指令都要加 `--reason <理由代碼> --yes`。理由只能用代碼，不能寫文字，打錯會列出能用的；還原時多半用 `restored`（還原後照紀錄補記）或 `ecpay_checked`（在綠界後台核對過）。要追查時加 `--ticket <內部單號>`。`scripts/restore.ts` 的 `decide`、`open` 用另一組：`verified` 核對過、`our_error` 誤操作、`customer_request` 本人或客戶要求、`security`、`legal`、`later` 開放後再處理、`other`。
 
 `stop`、`close`、`redo`、`open` 都會先印主機、資料庫名與最近一次稽核時間：**先看是不是你要的那一個**。Neon 的分支和正式的資料庫名通常一樣，只有主機不同，所以 `close`、`redo`、`open` 真的要做時，要在 `--yes` 後面自己打主機名，和實際連到的不同就什麼都不做。從 Neon 後台那個分支的頁面抄，不要抄指令剛印出來的，不然等於沒有核對。網址用的是連線池（主機第一段結尾是 `-pooler`）時，打不打 `-pooler` 都算同一個分支。
 
@@ -135,14 +135,14 @@ node scripts/restore.ts redo --stopped <第 1 步的時間> --damaged none --yes
 
 ```sh 誤操作
 node scripts/restore.ts redo --stopped <第 1 步的時間> --damaged <第 2 步的時間>
-node scripts/restore.ts decide no <不要做的項目> --reason "<為什麼不做>"
-node scripts/restore.ts decide yes <要做的項目> --reason "<為什麼要做>"
-node scripts/restore.ts decide no <不要做的撤回> --reason "<為什麼不撤回>"
+node scripts/restore.ts decide no <不要做的項目> --reason <不做的理由代碼>
+node scripts/restore.ts decide yes <要做的項目> --reason <要做的理由代碼>
+node scripts/restore.ts decide no <不要做的撤回> --reason <不撤回的理由代碼>
 node scripts/restore.ts redo --stopped <第 1 步的時間> --damaged <第 2 步的時間> --yes <新資料庫的主機名>
 ```
 
-   - **誤操作**：開始壞之後的刪除、結案、停用、停權、降權、作廢等會列成「要決定」，逐項看種類、編號、時間，決定做或不做並寫理由；一次可以寫好幾項。還有沒決定的，`--yes` 也不會做，就不能開放。那之後的「放寬」一律不採信，仍照收緊的補；要恢復的，開放後重新做一次。
-   - 撤回同意與應徵者自己的要求列成「會照做」：不用決定就會補。真的不能做的要另外下一次 `decide no`、寫自己的理由，而且要在 `--yes` 之前。
+   - **誤操作**：開始壞之後的刪除、結案、停用、停權、降權、作廢等會列成「要決定」，逐項看種類、編號、時間，決定做或不做並給理由代碼；一次可以寫好幾項。還有沒決定的，`--yes` 也不會做，就不能開放。那之後的「放寬」一律不採信，仍照收緊的補；要恢復的，開放後重新做一次。
+   - 撤回同意與應徵者自己的要求列成「會照做」：不用決定就會補。真的不能做的要另外下一次 `decide no`、給自己的理由代碼，而且要在 `--yes` 之前。
    - 結案時一起結束的面試是另一項，要分開決定。決定不結案，到期停用就一起不做。決定刪除，那個人其他的項目就不用再決定。
    - 退款不能選：錢在綠界，不會跟著資料庫還原。還在退的會排回佇列；確定是誤按、綠界也還沒退的，第 8 步重開排程之前用 `close-refund <訂單編號> not-refunded` 結掉。結掉之後再 `redo` 不會又排退款；之後真的又退一次的才會補。
    - 決定留在新資料庫的 `iv_restore.log`，中斷了再跑不用重填。改主意就再 `decide` 一次，最後一次算數，然後要再 `redo`。已經補做過才想改成不做的，或 `--damaged` 寫錯的，只能從第 3 步重新還原一份。
@@ -165,8 +165,8 @@ node scripts/ops.ts log
    - `redo` 說 `refund_by_hand` 的：退過款，但資料庫裡是待付款、場次不夠收回，紀錄裡後來又說不退了，或看不出之前說沒有退的是哪一次。**要先 `redo --yes` 過再結**：它會在訂單上寫明是哪一次，先結的會再問一次。資料庫裡還在退的用 `close-refund`，其他用 `settle-refund`。先處理完才能重開 `/pay/sweep`，不然補查會把待付款的當成已付款、又加場次。**先在綠界後台看到這一筆的結果**，再打下面的指令。它只改資料庫，不會向綠界送退款；沒有 `--yes` 只說會改什麼、場次動多少。
 
 ```sh 要人工退款
-node scripts/ops.ts settle-refund <訂單編號> refunded <綠界交易編號> <付款時間> --reason "<理由>"
-node scripts/ops.ts settle-refund <訂單編號> refunded <綠界交易編號> <付款時間> --reason "<理由>" --yes
+node scripts/ops.ts settle-refund <訂單編號> refunded <綠界交易編號> <付款時間> --reason <理由代碼>
+node scripts/ops.ts settle-refund <訂單編號> refunded <綠界交易編號> <付款時間> --reason <理由代碼> --yes
 node scripts/restore.ts redo --stopped <第 1 步的時間> --damaged <和第 4 步一樣> --yes <新資料庫的主機名>
 ```
 
@@ -183,7 +183,7 @@ node scripts/restore.ts redo --stopped <第 1 步的時間> --damaged <和第 4 
    - 還原後發票是「還沒開」的，排程會先向綠界查有沒有開過，不會開第二張。刪掉的公司沒有 Email，查不到又開不成的，一天後會列在 `stuck`：在綠界後台處理好，用 `invoice-hand` 記。
    - 沒有記到的那一段裡，已經在綠界退過、資料庫卻是「已付款」的，**不要按退款**，也用 `settle-refund`。
 
-7. **開放並切換**。有問題而都確認過的，加 `--confirm --reason "…"`，會留在紀錄。
+7. **開放並切換**。有問題而都確認過的，加 `--confirm --reason <理由代碼>`，會留在紀錄。
 
 ```sh
 node scripts/restore.ts open --yes <新資料庫的主機名>
@@ -197,8 +197,8 @@ node scripts/restore.ts open --yes <新資料庫的主機名>
 export JOURNAL_DATABASE_URL=<新資料庫記紀錄的網址>
 node scripts/restore.ts journal
 node scripts/ops.ts stuck
-node scripts/ops.ts ai start --reason "<理由>" --yes
-node scripts/ops.ts signup start --reason "<理由>" --yes
+node scripts/ops.ts ai start --reason <理由代碼> --yes
+node scripts/ops.ts signup start --reason <理由代碼> --yes
 ```
 
 9. **收尾**：請各公司核對總表裡「補不了」的更正。壞的那一份先保留，確認沒問題、Sean 同意後才刪。誰關的、決定了什麼、補做了幾筆、誰開放的，在新資料庫的 `iv_restore.log`。

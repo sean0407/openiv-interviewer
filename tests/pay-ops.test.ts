@@ -206,20 +206,20 @@ describe("卡住的退款由營運人員結案", () => {
     w.later(MIN);
     const o = await stuck(w, true);
     w.later(6 * MIN);
-    await w.close(o.t, true, "後台看到已退刷");
+    await w.close(o.t, true, "ecpay_checked");
     await w.books(20, [[o, "refunded"]]);
     for (let i = 0; i < 3; i++) { w.later(DAY); await w.sweep(); }
     assert.equal(acts(w), "R");
     assert.ok(["void", "none"].includes((await w.show(o.id)).invoice!.status));
     const [x, ...rest] = await closings(w, o.id);
-    assert.deepEqual([rest.length, x!.result, x!.reason, x!.by], [0, "refunded", "後台看到已退刷", "iv_boss"]);
+    assert.deepEqual([rest.length, x!.result, x!.reason, x!.by], [0, "refunded", "已經在綠界後台核對過", "iv_boss"]);
     assert.ok(Math.abs(Date.parse(x!.at!) - (w.now() - 3 * DAY)) < 2 * HOUR);
   });
   check("查到一毛都沒退：回到已付款，場次加回來、能用，排程不會再送；再退又卡住可以再結，紀錄多一筆", async (w) => {
     const o = await stuck(w, false);
     assert.equal(await w.c.sum(), 3);
     w.later(6 * MIN);
-    await w.close(o.t, false, "後台沒有退刷");
+    await w.close(o.t, false, "ecpay_checked");
     await w.books(23, [[o, "paid"]]);
     w.later(HOUR);
     await w.sweep();
@@ -228,20 +228,20 @@ describe("卡住的退款由營運人員結案", () => {
     w.ec.trouble(PATH.act, "down");
     assert.deepEqual(await w.refund(o.id), { ok: true, status: "refunding" });
     w.later(6 * MIN);
-    await w.close(o.t, false, "第二次");
+    await w.close(o.t, false, "other");
     await w.books(23, [[o, "paid"]]);
-    assert.deepEqual((await closings(w, o.id)).map((x) => [x.result, x.reason]), [["not_refunded", "後台沒有退刷"], ["not_refunded", "第二次"]]);
+    assert.deepEqual((await closings(w, o.id)).map((x) => [x.result, x.reason]), [["not_refunded", "已經在綠界後台核對過"], ["not_refunded", "其他"]]);
   }, { credits: 3 });
   check("一定要說退了沒、寫理由；不是退款中的、已經結過的不能結", async (w) => {
     const o = await stuck(w, false), other = await w.paid();
     w.later(6 * MIN);
-    for (const reason of [null, "", "   ", "\u3000", "\u200b", "字".repeat(501)]) for (const done of [true, false]) await refused(w.close(o.t, done, reason), "bad_reason");
+    for (const reason of [null, "", "   ", "\u3000", "\u200b", "客戶王小明要求"]) for (const done of [true, false]) await refused(w.close(o.t, done, reason), "reason_code");
     await refused(w.close(o.t, null), "pay_mismatch");
     await refused(w.close({ ...o.t, no: "NOSUCHORDER0000001" }, true), "not_found");
     await refused(w.close(other.t, false), "refund_state");
     await w.books(20, [[o, "refunding"], [other, "paid"]]);
     assert.deepEqual(await closings(w, o.id), []);
-    await w.close(o.t, false, "字".repeat(500));
+    await w.close(o.t, false, "other");
     for (const done of [true, false]) await refused(w.close(o.t, done), "refund_state");
     await w.books(40, [[o, "paid"], [other, "paid"]]);
     assert.equal((await closings(w, o.id)).length, 1);
@@ -285,7 +285,7 @@ describe("卡住的退款由營運人員結案", () => {
     const o = await stuck(w, false);
     w.later(HOUR);
     const { ops, held } = opsHeld(w);
-    const [a] = await overlap(pg, held, w.close(o.t, false, "沒有退", ops), () => w.sweep(), false);
+    const [a] = await overlap(pg, held, w.close(o.t, false, "ecpay_checked", ops), () => w.sweep(), false);
     assert.equal(a.error, undefined);
     w.later(HOUR);
     await w.sweep();
@@ -305,7 +305,7 @@ describe("卡住的退款由營運人員結案", () => {
     const o = await stuck(w, false);
     w.later(6 * MIN);
     const { ops, held } = opsHeld(w);
-    const [a, b] = await overlap(pg, held, w.close(o.t, false, "甲說沒退", ops), () => w.close(o.t, true, "乙說退了"));
+    const [a, b] = await overlap(pg, held, w.close(o.t, false, "ecpay_checked", ops), () => w.close(o.t, true, "customer_request"));
     assert.equal(a.error, undefined);
     assert.equal(b.error?.message, "refund_state");
     await w.books(20, [[o, "paid"]]);
@@ -314,16 +314,16 @@ describe("卡住的退款由營運人員結案", () => {
   check("網站、收款身分、別家公司的管理員都不能結案；營運身分也只有那幾個函式；補授權單號、處理發票也一樣只有營運可以", async (w) => {
     const o = await stuck(w, false), denied = { code: "42501" };
     w.later(6 * MIN);
-    const call = "select iv.pay_close_refund($1, false, '理由', $2)", args = [o.t.no, new Date(w.now())];
+    const call = "select iv.pay_close_refund($1, false, 'other', $2)", args = [o.t.no, new Date(w.now())];
     const { world } = await import("./pay-kit.ts"), other = await world(pg);
     for (const who of [w.c.admin, w.c.lead, other.c.admin]) {
       await assert.rejects(as(who, (q) => q(call, args), pg.app), denied);
       await assert.rejects(as(who, (q) => q("select * from iv.pay_stuck($1)", [new Date(w.now())]), pg.app), denied);
       for (const role of ["iv_ops", "iv_pay"]) await assert.rejects(as(who, (q) => q(`set local role ${role}`), pg.app), denied);
     }
-    await assert.rejects(w.close(o.t, false, "理由", w.d.sys), denied);
-    for (const sql of ["select 1 from iv.pay_orders", "select 1 from iv.pay_state", "select 1 from iv.candidates", "select iv.pay_next(now(), 'refund')", "select iv.pay_invoice_to_ecpay(gen_random_uuid(), 1, now())", "select iv.pay_note(gen_random_uuid(), 'x', '理由', now())", "select iv.pay_refunded(gen_random_uuid(), now())", "select iv.pay_swept(now())"]) await assert.rejects(w.ops.tx((q) => q(sql)), denied, sql);
-    for (const sql of ["select iv.pay_set_auth('X', '1', '理由', now())", "select iv.pay_invoice_ecpay('X', '理由', now())", "select iv.pay_invoice_by_hand('X', 'void', null, null, '理由', now())"]) {
+    await assert.rejects(w.close(o.t, false, "other", w.d.sys), denied);
+    for (const sql of ["select 1 from iv.pay_orders", "select 1 from iv.pay_state", "select 1 from iv.candidates", "select iv.pay_next(now(), 'refund')", "select iv.pay_invoice_to_ecpay(gen_random_uuid(), 1, now())", "select iv.pay_note(gen_random_uuid(), 'x', 'other', now())", "select iv.pay_refunded(gen_random_uuid(), now())", "select iv.pay_swept(now())"]) await assert.rejects(w.ops.tx((q) => q(sql)), denied, sql);
+    for (const sql of ["select iv.pay_set_auth('X', '1', 'other', now())", "select iv.pay_invoice_ecpay('X', 'other', now())", "select iv.pay_invoice_by_hand('X', 'void', null, null, 'other', now())"]) {
       await assert.rejects(as(w.c.admin, (q) => q(sql), pg.app), denied, sql);
       await assert.rejects(w.d.sys.tx((q) => q(sql)), denied, sql);
       await refused(w.ops.tx((q) => q(sql)), "not_found");
@@ -333,9 +333,9 @@ describe("卡住的退款由營運人員結案", () => {
   check("營運的紀錄（帳號與理由）不會跟著退款或看訂單回到網站", async (w) => {
     const o = await stuck(w, false);
     w.later(6 * MIN);
-    await w.close(o.t, false, "內部理由");
+    await w.close(o.t, false, "legal");
     const [row] = await as(w.c.admin, (q) => q("select t::text as x from iv.pay_refund($1, $2) t", [o.id, new Date(w.now())]), pg.app);
-    for (const text of [row!.x as string, JSON.stringify(await w.m.orders(w.d, w.c.admin))]) assert.ok(!/內部理由|iv_boss/.test(text), text);
+    for (const text of [row!.x as string, JSON.stringify(await w.m.orders(w.d, w.c.admin))]) assert.ok(!/法律要求|legal|iv_boss/.test(text), text);
     await assert.rejects(as(w.c.admin, (q) => q("select closings from iv.pay_orders"), pg.app), { code: "42501" });
     assert.equal((await w.closings(o)).length, 1);
   });
@@ -438,7 +438,7 @@ describe("綠界回 403：停 30 分鐘", () => {
     w.ec.trouble(PATH.detail, "403");
     await w.refund(a.id);
     await w.refund(b.id);
-    await w.close(b.t, false, "還沒送出");
+    await w.close(b.t, false, "other");
     w.later(HOUR);
     await w.sweep();
     await w.books(20, [[a, "refunded"], [b, "paid"]]);

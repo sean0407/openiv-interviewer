@@ -10,7 +10,7 @@ let w: World;
 before(async () => { w = await openOps(); }, { timeout: 60_000 });
 after(() => w?.close());
 const check = (name: string, f: () => Promise<void>) => test(name, { timeout: 60_000 }, async () => { w.need(); await f(); });
-const WHY = ["--reason", "客戶來電要求"];
+const WHY = ["--reason", "other"];
 /** 執行一個指令：結束碼、印出來的字、這一次新增的紀錄。 */
 async function run(args: string[], on: Db = w.sean) {
   const { ops } = await part<{ ops: (a: string[], d: { on: Db; say: (l: string) => void }) => Promise<number> }>("scripts/ops.ts", "ops");
@@ -33,13 +33,13 @@ describe("查詢", () => {
     }
     const no = await run(["orders", a.no, "--reveal"]);
     assert.equal(no.exit, 1);
-    assert.ok(no.text.includes(MESSAGES.bad_reason!));
+    assert.ok(no.text.includes(MESSAGES.reason_code!));
     clean("被拒絕時", no.text, f.secrets);
-    assert.deepEqual(no.log, pair("orders.reveal", a.no, null, "bad_reason"));
+    assert.deepEqual(no.log, pair("orders.reveal", a.no, null, "reason_code"));
     const yes = await run(["orders", a.no, "--reveal", ...WHY]);
     assert.equal(yes.exit, 0);
     for (const x of [f.name, f.tax, "虛構買受人"]) assert.ok(yes.text.includes(x));
-    assert.deepEqual(yes.log, pair("orders.reveal", a.no, "客戶來電要求", "done"));
+    assert.deepEqual(yes.log, pair("orders.reveal", a.no, "other", "done"));
     const none = await run(["orders", "IV000000000000000000"]);
     assert.match(none.text, /沒有/);
     assert.deepEqual(none.log, pair("orders", "unknown", null, "done"));
@@ -71,12 +71,12 @@ describe("會改資料的", () => {
     const f = await firm(w), a = await paid(w, f), see = await run(["refund", a.no, ...WHY]);
     assert.equal(see.exit, 0);
     assert.ok(see.text.includes(a.no) && see.text.includes("--yes") && /2490/.test(see.text), see.text);
-    assert.deepEqual(see.log, pair("refund", a.no, "客戶來電要求", "preview"));
+    assert.deepEqual(see.log, pair("refund", a.no, "other", "preview"));
     assert.deepEqual([(await order(w, a.id)).status, await f.sum()], ["paid", 20]);
     const go = await run(["refund", a.no, ...WHY, "--yes"], w.amy);
     assert.equal(go.exit, 0, go.text);
     assert.match(go.text, /排程/, "要說清楚還沒退完");
-    assert.deepEqual(go.log, pair("refund", a.no, "客戶來電要求", "done", "ops_amy"));
+    assert.deepEqual(go.log, pair("refund", a.no, "other", "done", "ops_amy"));
     const o = await order(w, a.id);
     assert.deepEqual([o.status, o.closings[0].by, await f.sum()], ["refunding", "ops_amy", 0]);
     clean("印出來的", [see.text, go.text], f.secrets);
@@ -87,20 +87,19 @@ describe("會改資料的", () => {
       const r = await run(["refund", a.no, ...WHY, ...more]);
       assert.equal(r.exit, 1);
       assert.ok(r.text.includes(MESSAGES.refund_late!), r.text);
-      assert.deepEqual(r.log, pair("refund", a.no, "客戶來電要求", "refund_late"));
+      assert.deepEqual(r.log, pair("refund", a.no, "other", "refund_late"));
     }
     assert.equal((await order(w, a.id)).status, "paid");
   });
-  check("沒寫理由、理由有個資：不做，不顯示內容；畫面與紀錄都沒有那段文字", async () => {
+  check("沒寫理由、理由是自由文字、單號不對：不做，不顯示內容；畫面與紀錄都沒有那段文字", async () => {
     const f = await firm(w), a = await paid(w, f);
-    for (const [more, code] of [[[], "bad_reason"], [["--reason", "找 ming@example.com"], "reason_private"]] as const) {
+    for (const [more, code] of [[[], "reason_code"], [["--reason", "找 ming@example.com"], "reason_code"], [["--reason", "other", "--ticket", "ming@example.com"], "bad_ticket"]] as const) {
       const r = await run(["refund", a.no, ...more, "--yes"]);
       assert.equal(r.exit, 1);
       assert.ok(r.text.includes(MESSAGES[code]!), r.text);
       assert.deepEqual(r.log, pair("refund", a.no, null, code));
       clean("印出來的", r.text, ["ming@example.com"]);
-      // 正常的日期與金額也可能被當成號碼，所以要說怎麼改寫
-      if (code === "reason_private") for (const x of [/2,490 元/, /\d{4}-\d{2}-\d{2}/]) assert.match(r.text, x, "沒有說怎麼改寫");
+      if (code === "reason_code") assert.match(r.text, /customer_request（客戶要求）、duplicate/, "沒有說能用哪些");
     }
     assert.equal((await order(w, a.id)).status, "paid");
   });
@@ -111,9 +110,9 @@ describe("會改資料的", () => {
       [["member-stop", f.tax, f.lead.me], "member.stop", `${f.tenant}/${f.lead.me}`, lead, true, false], [["member-start", f.tax, f.lead.me], "member.start", `${f.tenant}/${f.lead.me}`, lead, false, true]
     ] as const) {
       const see = await run([...args, ...WHY]);
-      assert.deepEqual([see.exit, await read(), see.log], [0, was, pair(action, target, "客戶來電要求", "preview")], see.text);
+      assert.deepEqual([see.exit, await read(), see.log], [0, was, pair(action, target, "other", "preview")], see.text);
       const go = await run([...args, ...WHY, "--yes"]);
-      assert.deepEqual([go.exit, await read(), go.log], [0, want, pair(action, target, "客戶來電要求", "done")], go.text);
+      assert.deepEqual([go.exit, await read(), go.log], [0, want, pair(action, target, "other", "done")], go.text);
       const again = await run([...args, ...WHY, "--yes"]);
       assert.equal(again.exit, 1);
       assert.ok(again.text.includes(MESSAGES.ops_same!));
@@ -128,7 +127,7 @@ describe("會改資料的", () => {
       assert.equal((await run([name, to, ...WHY])).exit, 0);
       assert.equal(await status(name), was, "沒有 --yes 就改了");
       const r = await run([name, to, ...WHY, "--yes"]);
-      assert.deepEqual([r.exit, await status(name), r.log], [0, to === "stop", pair(`${name}.${to}`, name, "客戶來電要求", "done")]);
+      assert.deepEqual([r.exit, await status(name), r.log], [0, to === "stop", pair(`${name}.${to}`, name, "other", "done")]);
       assert.equal(await status(name === "ai" ? "signup" : "ai"), false, "動到另一個開關");
     }
   });
@@ -142,13 +141,13 @@ describe("會改資料的", () => {
     ] as const) {
       const was = JSON.stringify(await Promise.all(four.map((x) => order(w, x.id))));
       const see = await run([...args, ...WHY]);
-      assert.deepEqual([see.exit, see.log], [0, pair(action, no, "客戶來電要求", "preview")], see.text);
+      assert.deepEqual([see.exit, see.log], [0, pair(action, no, "other", "preview")], see.text);
       assert.equal(JSON.stringify(await Promise.all(four.map((x) => order(w, x.id)))), was, "沒有 --yes 就改了");
       const go = await run([...args, ...WHY, "--yes"]);
-      assert.deepEqual([go.exit, go.log], [0, pair(action, no, "客戶來電要求", "done")], go.text);
+      assert.deepEqual([go.exit, go.log], [0, pair(action, no, "other", "done")], go.text);
     }
     assert.deepEqual([(await order(w, a.id)).status, (await order(w, b.id)).auth_no, (await inv(d)).status, (await inv(d)).number], ["paid", "987654", "issued", "AB12345678"]);
-    for (const x of four) { const last = (await order(w, x.id)).closings.at(-1); assert.deepEqual([last.by, last.reason], ["ops_sean", "客戶來電要求"]); }
+    for (const x of four) { const last = (await order(w, x.id)).closings.at(-1); assert.deepEqual([last.by, last.reason], ["ops_sean", "其他"]); }
     const bad = await run(["close-refund", d.no, "refunded", ...WHY, "--yes"]);
     assert.equal(bad.exit, 1);
     assert.equal(bad.log[0]![4], null);
@@ -250,7 +249,7 @@ describe("打錯與斷線", () => {
     const r = await run(["refund", a.no, ...WHY, "--yes"], failing(w.sean, /ops_refund/, true));
     assert.equal(r.exit, 0, r.text);
     assert.match(r.text, /做完/);
-    assert.deepEqual(r.log, pair("refund", a.no, "客戶來電要求", "done"));
+    assert.deepEqual(r.log, pair("refund", a.no, "other", "done"));
     const u = await run(["refund", b.no, ...WHY, "--yes"], failing(failing(w.sean, /ops_refund/, true), /ops_end/));
     assert.equal(u.exit, 1);
     assert.match(u.text, /不確定/);
@@ -259,7 +258,7 @@ describe("打錯與斷線", () => {
   });
   check("中途斷線、沒有做：說沒做，紀錄是 unavailable", async () => {
     const f = await firm(w), a = await paid(w, f), r = await run(["refund", a.no, ...WHY, "--yes"], failing(w.sean, /ops_refund/));
-    assert.deepEqual([r.exit, r.log], [1, pair("refund", a.no, "客戶來電要求", "unavailable")]);
+    assert.deepEqual([r.exit, r.log], [1, pair("refund", a.no, "other", "unavailable")]);
     clean("印出來的", r.text, ["虛構秘密", "connection lost"]);
     assert.equal((await order(w, a.id)).status, "paid");
   });

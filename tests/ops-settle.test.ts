@@ -12,7 +12,7 @@ let w: World;
 before(async () => { w = await openOps(); }, { timeout: 60_000 });
 after(() => w?.close());
 const check = (name: string, f: () => Promise<void>) => test(name, { timeout: 60_000 }, async () => { w.need(); await f(); });
-const WHY = ["--reason", "綠界後台核對過"], AT = () => new Date(Date.now() - 60_000).toISOString();
+const WHY = ["--reason", "ecpay_checked"], AT = () => new Date(Date.now() - 60_000).toISOString();
 async function run(...args: string[]) { const out: string[] = []; const exit = await ops(["settle-refund", ...args], { on: w.sean, say: (l) => { out.push(l); } }); return { exit, text: out.join("\n") }; }
 async function unpaid(f: Firm, status = "pending") {
   const no = `IV${randomUUID().replaceAll("-", "").slice(0, 18).toUpperCase()}`;
@@ -33,7 +33,7 @@ check("待付款、失敗、逾時而錢退了：先看不會動；做了是退�
     const go = await run(...args, "--yes");
     assert.equal(go.exit, 0, go.text);
     const now = await order(w, o.id);
-    assert.deepEqual([now.status, now.ecpay_no, now.closings.at(-1).result, now.closings.at(-1).by, now.closings.at(-1).reason, await books(f)], ["refunded", o.ec, "settled_refunded", "ops_sean", "綠界後台核對過", was]);
+    assert.deepEqual([now.status, now.ecpay_no, now.closings.at(-1).result, now.closings.at(-1).by, now.closings.at(-1).reason, await books(f)], ["refunded", o.ec, "settled_refunded", "ops_sean", "已經在綠界後台核對過", was]);
     assert.equal((await w.sys("select iv.pay_paid($1, 2490, $2, '1', now()) as first", [o.no, o.ec]))[0]!.first, false);
     assert.deepEqual([await books(f), (await order(w, o.id)).status], [was, "refunded"], "補查又加了場次");
     assert.deepEqual((await log(w)).slice(-2).map((r) => [r.action, r.target, r.code]), [["settle-refund", o.no, null], ["settle-refund", o.no, "done"]]);
@@ -123,7 +123,7 @@ test("close-deleted：公司刪了才收到的錢，退了或收下；要理由�
   for (const o of [a, b]) assert.match(listed.text, new RegExp(`種類：deleted（[^）]*close-deleted[^）]*）｜訂單：${o.no}`));
   const kept = ["kept", "AB12345678", "2027-03-03T14:05"], was = await order(w, a.id);
   for (const args of [[a.no, "refunded"], [b.no, ...kept]]) {
-    const none = await go("close-deleted", ...args, "--yes"); assert.equal(none.exit, 1); assert.ok(none.text.includes(MESSAGES.bad_reason!));
+    const none = await go("close-deleted", ...args, "--yes"); assert.equal(none.exit, 1); assert.ok(none.text.includes(MESSAGES.reason_code!));
     const see = await go("close-deleted", ...args, ...WHY);
     assert.equal(see.exit, 0, see.text);
     for (const x of [args[0]!, "已付款", "不給場次", "不會向綠界送退款", "--yes"]) assert.ok(see.text.includes(x), `預覽沒有說 ${x}：${see.text}`);
@@ -131,7 +131,7 @@ test("close-deleted：公司刪了才收到的錢，退了或收下；要理由�
   assert.deepEqual(await order(w, a.id), was, "預覽就改了");
   assert.equal((await go("close-deleted", a.no, "refunded", ...WHY, "--yes")).exit, 0); assert.equal((await go("close-deleted", b.no, ...kept, ...WHY, "--yes")).exit, 0);
   const [x, y] = [await order(w, a.id), await order(w, b.id)];
-  assert.deepEqual([x.status, x.gone_open, x.closings.at(-1).result, x.closings.at(-1).by, x.closings.at(-1).reason], ["refunded", false, "deleted_refunded", "ops_sean", "綠界後台核對過"]);
+  assert.deepEqual([x.status, x.gone_open, x.closings.at(-1).result, x.closings.at(-1).by, x.closings.at(-1).reason], ["refunded", false, "deleted_refunded", "ops_sean", "已經在綠界後台核對過"]);
   assert.deepEqual([y.status, y.gone_open, y.closings.at(-1).result], ["paid", false, "deleted_kept"]);
   assert.deepEqual(await w.sys("select number, issued_at from iv.pay_invoices where order_id = $1", [b.id]), [{ number: "AB12345678", issued_at: new Date("2027-03-03T14:05+08:00") }]);
   assert.deepEqual((await log(w)).slice(-2).map((r) => [r.action, r.target, r.code]), [["close-deleted", b.no, null], ["close-deleted", b.no, "done"]]);
@@ -157,7 +157,7 @@ test("刪除中、刪完的公司：訂單查得到，但名稱、統編、買�
     for (const o of [bought, late]) {
       const was = await order(w, o.id);
       await assert.rejects(act(w.sean, "refund", o.no, "ops_refund($1, $2)", [o.no]), /refund_state/, what);
-      for (const more of [[], ["--reveal", ...WHY]]) {
+      for (const more of [[], ["--reveal", "--reason", "other"]]) {
         const r = await go("orders", o.no, ...more);
         assert.equal(r.exit, 0, r.text);
         for (const x of [o.no, "2490", "已刪除的公司"]) assert.ok(r.text.includes(x), `${what}：查不到 ${x}：${r.text}`);
@@ -183,11 +183,11 @@ test("刪除中、刪完的公司：用統編查不到；用公司代號或訂�
   const go = async (...args: string[]) => { const out: string[] = []; const exit = await ops(args, { on: w.sean, say: (l) => { out.push(l); } }); return { exit, text: out.join("\n") }; };
   const f = await firm(w), o = await paid(w, f), names = ["虛構成員姓名"];
   await w.sys("update iv.memberships set name = $2 where tenant_id = $1", [f.tenant, names[0]]);
-  assert.ok((await go("company", f.tax, "--reveal", ...WHY)).text.includes(f.name), "沒在刪的照常");
+  assert.ok((await go("company", f.tax, "--reveal", "--reason", "other")).text.includes(f.name), "沒在刪的照常");
   await w.sys("insert into iv.leavings (tenant_id, asked_by, asked_at, due_at) values ($1, $2, now() - interval '8 days', now() - interval '1 day')", [f.tenant, f.admin.me]);
   await w.sys("update iv.tenants set status = 'deleting' where id = $1", [f.tenant]);
   const check = async (what: string) => {
-    for (const more of [[], ["--reveal", ...WHY]]) {
+    for (const more of [[], ["--reveal", "--reason", "other"]]) {
       for (const cmd of ["orders", "company"]) { const r = await go(cmd, f.tax, ...more); assert.ok(!r.text.includes(o.no) && !r.text.includes(f.tenant), `${what}：用統編還查得到 ${r.text}`); }
       for (const key of [f.tenant, o.no]) {
         const r = await go("company", key, ...more);

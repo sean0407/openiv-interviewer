@@ -141,7 +141,7 @@ describe("從頭走一次", () => {
       await restore(to.owner, dir, shut);
       for (const who of [f.lead, null_]) await closedNow(who, to.app);
       await assert.rejects(open(to.owner, null, file), /no_redo/);
-      await assert.rejects(open(to.owner, "我確認過了", file), /no_redo/, "沒補做過，寫理由也不能開");
+      await assert.rejects(open(to.owner, "verified", file), /no_redo/, "沒補做過，寫理由也不能開");
       // 先看沒有補做的話會怎樣：真的會倒退，這個檢查才有意義
       const unlocked = async <R>(f2: () => Promise<R>) => { await usage(to, "grant"); try { return await f2(); } finally { await usage(to, "revoke"); } };
       const bad = await unlocked(async () => ({ sees: await sees(to.app, people, tokens), consented: await consented(sys) }));
@@ -267,16 +267,16 @@ describe("不知道的時候不能當成沒事", () => {
         await closedNow(f.lead, to.app);
         assert.deepEqual(await to.owner.tx((q) => q("select 1 from iv.invites where revoked_at is null")), [], `${what}：連結還有效`);
       }
-      for (const bad of ["", " ", "請問 ming@example.com", "客戶 0912-345-678", "x".repeat(301)]) await assert.rejects(open(to.owner, bad, file), /bad_reason/);
+      for (const bad of ["", " ", "請問 ming@example.com", "客戶 0912-345-678", "王小明說可以", "verified 王小明"]) await assert.rejects(open(to.owner, bad, file), /bad_reason/);
       await closedNow(f.lead, to.app);
-      await open(to.owner, "已請各公司重新核對", file);
+      await open(to.owner, "verified", file);
       assert.equal((await as(f.lead, (q) => q("select 1 from iv.candidates"), to.app)).length, 1);
       const [last] = await to.owner.tx((q) => q("select action, reason, detail from iv_restore.log order by id desc limit 1"));
-      assert.deepEqual([last!.action, last!.reason, codes(last!.detail)], ["open", "已請各公司重新核對", ["journal_other"]], "誰在有問題時開放的，要查得到");
+      assert.deepEqual([last!.action, last!.reason, codes(last!.detail)], ["open", "verified", ["journal_other"]], "誰在有問題時開放的，要查得到");
       await assert.rejects(redo(to.owner, file, all()), /not_closed/, "開著的網站不能補做");
       // 再關一次，上一次的補做就不算數
       await to.owner.tx(shut);
-      await assert.rejects(open(to.owner, "已確認", file), /no_redo/);
+      await assert.rejects(open(to.owner, "verified", file), /no_redo/);
     });
   });
 
@@ -324,7 +324,7 @@ describe("不知道的時候不能當成沒事", () => {
       assert.equal((await to.owner.tx((q) => q("select active from iv.memberships where account_id = $1", [f.admin.me])))[0]!.active, false, "停用的人不能因為沒有別的管理員就留著");
       await assert.rejects(open(to.owner, null, file), /has_problems/);
       // 確認過、開放之後，這個檔接不上：不會默默接，換新檔就能繼續
-      await open(to.owner, "已核對", file);
+      await open(to.owner, "verified", file);
       await to.owner.tx((q) => q("grant iv_journal to current_user with inherit false, set true"));
       await assert.rejects(journal(asJournal(to.owner), file), /journal_apart/);
       assert.ok((await journal(asJournal(to.owner), file, "restart")).archived);

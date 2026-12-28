@@ -192,13 +192,13 @@ describe("營運處理發票", () => {
     await w.sweep();
     await refused(w.toEcpay(o.t), "invoice_busy");
     w.later(6 * MIN);
-    await refused(w.toEcpay(o.t, " "), "bad_reason");
+    await refused(w.toEcpay(o.t, " "), "reason_code");
     await refused(w.toEcpay({ ...o.t, no: "NOSUCHORDER0000001" }), "not_found");
     await w.toEcpay(o.t);
     await refused(w.toEcpay(o.t), "invoice_state");
     await w.sweep();
     assert.deepEqual([only(w).data.CarrierType, await moved(w, o)], ["1", true]);
-    assert.deepEqual((await w.closings(o)).map((x) => [x.by, x.result, x.reason]), [["iv_boss", "invoice_ecpay", "客戶說條碼停用了"]]);
+    assert.deepEqual((await w.closings(o)).map((x) => [x.by, x.result, x.reason]), [["iv_boss", "invoice_ecpay", "手機條碼不能用"]]);
     w.later(6 * MIN);
     await refused(w.toEcpay(o.t), "invoice_state");
     assert.equal((await w.closings(o)).length, 1);
@@ -216,7 +216,7 @@ describe("營運處理發票", () => {
     w.later(6 * MIN);
     await refused(w.byHand(o.t, "issued", null), "pay_mismatch");
     await assert.rejects(w.byHand(o.t, "issued", "12345678"), { code: "23514" });
-    await refused(w.byHand(o.t, "issued", "YY12345678", ""), "bad_reason");
+    await refused(w.byHand(o.t, "issued", "YY12345678", ""), "reason_code");
     for (const status of ["void", "allowance"]) await refused(w.byHand(o.t, status, null), "invoice_state");
     for (const status of ["none", "todo", ""]) await refused(w.byHand(o.t, status, "YY12345678"), "pay_mismatch");
     await w.byHand(o.t, "issued", "YY12345678");
@@ -226,7 +226,7 @@ describe("營運處理發票", () => {
     for (let i = 0; i < 3; i++) await later(w, DAY);
     assert.deepEqual([w.ec.count(PATH.issue), w.ec.invoices.size], [n, 0]);
     assert.deepEqual((await w.show(o.id)).invoice, { status: "issued", number: "YY12345678" });
-    assert.deepEqual((await w.closings(o)).map((x) => [x.by, x.result, x.reason]), [["iv_boss", "invoice_issued", "後台手動處理"]]);
+    assert.deepEqual((await w.closings(o)).map((x) => [x.by, x.result, x.reason]), [["iv_boss", "invoice_issued", "已經在綠界後台核對過"]]);
   });
   for (const [status, label] of [["void", "作廢"], ["allowance", "折讓"]] as const)
     check(`已人工${label}：退款之後才能記，排程不再處理`, async (w) => {

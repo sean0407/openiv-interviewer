@@ -105,7 +105,7 @@ test("只看會改什麼：真的做一次再取消，訂單、場次、通知�
   try {
     for (const args of [["refund", o.no], ["company-stop", f.tax], ["ai", "stop"], ["invoice-ecpay", o.no]]) {
       const n = (await log(w)).length, lines: string[] = [];
-      assert.equal(await ops([...args, "--reason", "客服要求"], { on: w.sean, say: (l) => lines.push(l) }), 0, lines.join("\n"));
+      assert.equal(await ops([...args, "--reason", "other"], { on: w.sean, say: (l) => lines.push(l) }), 0, lines.join("\n"));
       assert.match(lines.join("\n"), /還沒有做/);
       assert.deepEqual((await log(w)).slice(n).map((r) => r.code), [null, "preview"]);
     }

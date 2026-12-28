@@ -161,11 +161,11 @@ export async function world(pg: Pg, { credits = 0, tax = taxId(), at, live = fal
     swept: async () => (await c.sys("select swept_at from iv.pay_state"))[0]!.swept_at as Date | null,
     neverSwept: () => c.sys("update iv.pay_state set swept_at = null"),
     /** 營運人員結案 */
-    close: (t: Trade, done: boolean | null, reason: string | null = "後台查過了", on: Db = ops) => on.tx((q) => q("select iv.pay_close_refund($1, $2, $3, $4)", [t.no, done, reason, new Date(now())])),
+    close: (t: Trade, done: boolean | null, reason: string | null = "ecpay_checked", on: Db = ops) => on.tx((q) => q("select iv.pay_close_refund($1, $2, $3, $4)", [t.no, done, reason, new Date(now())])),
     /** 營運人員補授權單號、處理發票 */
-    setAuth: (t: Trade, auth: string, reason = "後台查到的") => ops.tx((q) => q("select iv.pay_set_auth($1, $2, $3, $4)", [t.no, auth, reason, new Date(now())])),
-    toEcpay: (t: Trade, reason = "客戶說條碼停用了") => ops.tx((q) => q("select iv.pay_invoice_ecpay($1, $2, $3)", [t.no, reason, new Date(now())])),
-    byHand: (t: Trade, status: string, number: string | null, reason = "後台手動處理") => ops.tx((q) => q("select iv.pay_invoice_by_hand($1, $2, $3, $4, $5, $6)", [t.no, status, number, number && new Date(now()), reason, new Date(now())])),
+    setAuth: (t: Trade, auth: string, reason = "ecpay_checked") => ops.tx((q) => q("select iv.pay_set_auth($1, $2, $3, $4)", [t.no, auth, reason, new Date(now())])),
+    toEcpay: (t: Trade, reason = "barcode_invalid") => ops.tx((q) => q("select iv.pay_invoice_ecpay($1, $2, $3)", [t.no, reason, new Date(now())])),
+    byHand: (t: Trade, status: string, number: string | null, reason = "ecpay_checked") => ops.tx((q) => q("select iv.pay_invoice_by_hand($1, $2, $3, $4, $5, $6)", [t.no, status, number, number && new Date(now()), reason, new Date(now())])),
     /** 訂單整列，網站讀不到的也有 */
     row: async (o: { id: string }) => (await c.sys("select * from iv.pay_orders where id = $1", [o.id]))[0]!,
     /** 誰做了什麼、理由 */

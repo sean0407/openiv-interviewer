@@ -4,12 +4,26 @@ import { pathToFileURL } from "node:url";
 import { opsDb, type Db, type Query, type Row } from "../core/db.ts";
 import { MESSAGES } from "../core/errors.ts";
 
+/** 理由的代碼與句子、每個動作能用哪些：和資料庫的 iv.ops_reason_text、iv.ops_reasons 一樣（tests/ops-reason.test.ts 比對）。擋不擋由資料庫說。 */
+export const REASON: Record<string, string> = {
+  customer_request: "客戶要求", duplicate: "重複付款", our_error: "我們弄錯了", abuse: "濫用", security: "資安問題", maintenance: "維護", cost: "AI 費用異常", legal: "法律要求", resolved: "問題已經處理好",
+  investigate: "查問題", ecpay_checked: "已經在綠界後台核對過", barcode_invalid: "手機條碼不能用", restored: "還原後照紀錄補記", other: "其他"
+};
+const LOOK = ["customer_request", "investigate", "security", "legal", "other"], STOP = ["customer_request", "abuse", "security", "legal", "other"], START = ["customer_request", "our_error", "resolved", "legal", "other"];
+const ON = ["resolved", "maintenance", "our_error", "restored", "other"], HAND = ["ecpay_checked", "customer_request", "duplicate", "our_error", "restored", "legal", "other"];
+export const REASONS: Record<string, string[]> = {
+  "orders.reveal": LOOK, "company.reveal": LOOK, refund: ["customer_request", "duplicate", "our_error", "legal", "other"], "company.stop": STOP, "member.stop": STOP, "company.start": START, "member.start": START,
+  "ai.stop": ["maintenance", "cost", "abuse", "security", "legal", "other"], "signup.stop": ["maintenance", "abuse", "security", "legal", "other"], "ai.start": ON, "signup.start": ON,
+  "invoice-ecpay": ["barcode_invalid", "ecpay_checked", "customer_request", "our_error", "other"], "close-refund": HAND, "set-auth": HAND, "invoice-hand": HAND, "settle-refund": HAND, "close-deleted": HAND
+};
+const codes = (list: string[]) => list.map((x) => `${x}（${REASON[x]}）`).join("、");
+
 const HELP = `用法：node scripts/ops.ts <指令>
-查詢（內容預設遮住，加 --reveal --reason "…" 看完整的）
+查詢（內容預設遮住，加 --reveal --reason <代碼> 看完整的）
   orders <訂單編號｜統編>　　company <訂單編號｜統編｜公司代號>
 查詢
   ai-cost <從> <到>（YYYY-MM-DD，最多 92 天）　　status　　stuck　　log [筆數，最多 500]
-會改資料的，都要 --reason "…"；先看會改什麼，確定後同一行加 --yes
+會改資料的，都要 --reason <代碼>；先看會改什麼，確定後同一行加 --yes
   refund <訂單編號>
   company-stop｜company-start <訂單編號｜統編｜公司代號>
   member-stop｜member-start <訂單編號｜統編｜公司代號> <帳號代號>
@@ -27,14 +41,16 @@ stuck 的種類是 deleted 的：公司已經刪了才收到的錢。先到綠�
 還原之後，或已經在綠界後台退過而這裡對不起來的退款；先在綠界後台看到結果。只改資料庫，不會送退款
   settle-refund <訂單編號> refunded［<綠界交易編號> <付款時間>，這裡還沒付款的才要］
   settle-refund <訂單編號> refunded-kept｜not-refunded
-理由會永久留在紀錄：不要寫人名、電話、Email 或統編。`;
+理由只能用代碼，不能寫文字，也不能附說明；每個指令能用的不一樣，用錯時會列出來
+  ${codes(Object.keys(REASON))}
+要追查時加 --ticket <內部單號>：英文字母、數字與連字號，最長 32 字。理由與單號會永久留在紀錄。`;
 
 const STATUS: Record<string, string> = { pending: "等付款", paid: "已付款", failed: "付款失敗", expired: "逾時沒付", refunding: "退款處理中", refunded: "退款完成", active: "使用中", suspended: "停用中", deleting: "正在刪除", deleted: "已刪除" };
 const LABEL: Record<string, string> = {
   trade_no: "訂單", company: "公司代號", company_name: "公司", tax_id: "統編", buyer_name: "抬頭", email: "Email", plan: "方案", credits: "場次", amount: "金額", status: "狀態",
   created_at: "建立", paid_at: "付款", refund_at: "開始退款", refunded_at: "退款完成", invoice: "發票", invoice_number: "發票號碼", refund_block: "現在不能退款，因為", closings: "處理紀錄",
   name: "名稱", interviews_left: "剩餘場次", ai_limit_micro_usd: "每月 AI 上限（百萬分之一美元）", account: "帳號代號", is_admin: "管理員", can_hire: "可招募", active: "啟用", stopped: "營運停用",
-  kind: "種類", since: "從", early: "先後", at: "時間", who: "誰", action: "動作", target: "對象", reason: "理由", code: "結果"
+  kind: "種類", since: "從", early: "先後", at: "時間", who: "誰", action: "動作", target: "對象", reason: "理由", ticket: "內部單號", code: "結果"
 };
 /** 公司刪了才收到的錢，付款在刪除的前面還是後面。 */
 const GONE: Record<string, string> = {
@@ -163,22 +179,22 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
 }
 
 /** 打錯是 null：認不得、重複或少了值的參數，都不猜意思。 */
-function read(args: string[]): { p: Plan; yes: boolean; reason: string | null } | null {
+function read(args: string[]): { p: Plan; yes: boolean; reason: string | null; ticket: string | null } | null {
   const rest: string[] = [], seen = new Set<string>();
-  let reason: string | null = null;
+  let reason: string | null = null, ticket: string | null = null;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (!a.startsWith("-")) { rest.push(a); continue; }
-    if (!["--yes", "--reveal", "--reason"].includes(a) || seen.has(a)) return null;
+    if (!["--yes", "--reveal", "--reason", "--ticket"].includes(a) || seen.has(a)) return null;
     seen.add(a);
-    if (a !== "--reason") continue;
+    if (a !== "--reason" && a !== "--ticket") continue;
     const next = args[++i];
     if (next === undefined || next.startsWith("--")) return null;
-    reason = next;
+    if (a === "--reason") reason = next; else ticket = next;
   }
   const yes = seen.has("--yes"), reveal = seen.has("--reveal"), p = rest.includes("") ? null : plan(rest, reveal);
   if (!p || (yes && !p.look) || (reveal && !p.action.endsWith(".reveal"))) return null;
-  return { p, yes, reason };
+  return { p, yes, reason, ticket };
 }
 
 /** 只認得出自己丟的代碼；其他錯誤的內容一律不印。 */
@@ -199,16 +215,15 @@ export async function ops(args: string[], { on, say: print }: { on: Db; say: (li
   const say = (line: string) => print(line.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, " "));
   const asked = read(args);
   if (!asked) { say(HELP); return 2; }
-  const { p, yes, reason } = asked, write = !!p.look && yes;
+  const { p, yes, reason, ticket } = asked, write = !!p.look && yes;
   const refuse = (code: string) => {
     say(`沒有做：${MESSAGES[code] ?? MESSAGES.unavailable}`);
-    if (code === "bad_reason") say("營運指令的理由用 --reason \"…\" 寫，最多 500 字，不能空白。");
-    if (code === "bad_reason" || code === "reason_private") say("理由會永久留在紀錄，也不要寫人名。");
+    if (code === "reason_code") say(`這個指令用 --reason 加下面其中一個：${codes(REASONS[p.action] ?? LOOK)}`);
     return 1;
   };
   let run: string;
   try {
-    const [b] = await on.tx((q) => q("select run, code from iv.ops_begin($1, $2, $3)", [p.action, p.target, reason]));
+    const [b] = await on.tx((q) => q("select run, code from iv.ops_begin($1, $2, $3, $4)", [p.action, p.target, reason, ticket]));
     if (b!.code) return refuse(b!.code);
     run = b!.run;
   } catch (e) { return refuse(codeIn(e) ?? "unavailable"); }
@@ -222,7 +237,7 @@ export async function ops(args: string[], { on, say: print }: { on: Db; say: (li
       await end(block ?? (p.look ? "preview" : "done"));
       for (const l of lines.length || block ? lines : ["沒有資料。"]) say(l);
       if (block) return refuse(block);
-      if (p.look) say("還沒有做。確定的話，同一行加上 --yes 再執行一次。理由會永久留在紀錄，不要寫人名。");
+      if (p.look) say("還沒有做。確定的話，同一行加上 --yes 再執行一次。");
       return 0;
     } catch (e) {
       const code = codeIn(e) ?? "unavailable";

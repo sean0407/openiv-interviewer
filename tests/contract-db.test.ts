@@ -435,7 +435,7 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
       { name: "經 pay_refund 退甲公司的", sql: on1("pay_orders", "select iv.pay_refund($1, now())", () => [A.order]), allow: ["admin"] },
       { name: "執行收款的函式：下一筆", sql: on1("pay_orders", "select iv.pay_next(now() + interval '1 day', 'pending')", () => []), allow: [] },
       { name: "執行收款的函式：付款成立", sql: on1("pay_orders", "select iv.pay_paid('ACONTRACT1', 2490, 'AE1', '1', now())", () => []), allow: [] },
-      ...[["補授權單號", "iv.pay_set_auth('ACONTRACT1', '1', '理由', now())"], ["結案", "iv.pay_close_refund('ACONTRACT1', true, '理由', now())"]].map(([what, call]): Write => ({ name: `執行營運的函式：${what}`, sql: on1("pay_orders", `select ${call}`, () => []), allow: [] })),
+      ...[["補授權單號", "iv.pay_set_auth('ACONTRACT1', '1', 'other', now())"], ["結案", "iv.pay_close_refund('ACONTRACT1', true, 'other', now())"]].map(([what, call]): Write => ({ name: `執行營運的函式：${what}`, sql: on1("pay_orders", `select ${call}`, () => []), allow: [] })),
       { name: "執行收款的函式：退款完成", sql: on1("pay_orders", "select iv.pay_refunded($1, now())", () => [A.order]), allow: [] }
     ]
   },
@@ -449,7 +449,7 @@ const MATRIX: Record<string, { read: Read[]; write: Write[] }> = {
       { name: "刪", sql: on1("pay_invoices", "delete from iv.pay_invoices where order_id = $1", () => [A.order]), allow: [] },
       { name: "執行收款的函式：領發票", sql: on1("pay_invoices", "select iv.pay_invoice_next(now() + interval '1 day')", () => []), allow: [] },
       { name: "執行收款的函式：改存綠界載具", sql: on1("pay_invoices", "select iv.pay_invoice_to_ecpay($1, 0, now())", () => [A.order]), allow: [] },
-      ...[["改存綠界載具", "iv.pay_invoice_ecpay('ACONTRACT1', '理由', now())"], ["已人工開立", "iv.pay_invoice_by_hand('ACONTRACT1', 'issued', 'ZZ00000001', now(), '理由', now())"]].map(([what, call]): Write => ({ name: `執行營運的函式：${what}`, sql: on1("pay_invoices", `select ${call}`, () => []), allow: [] })),
+      ...[["改存綠界載具", "iv.pay_invoice_ecpay('ACONTRACT1', 'other', now())"], ["已人工開立", "iv.pay_invoice_by_hand('ACONTRACT1', 'issued', 'ZZ00000001', now(), 'other', now())"]].map(([what, call]): Write => ({ name: `執行營運的函式：${what}`, sql: on1("pay_invoices", `select ${call}`, () => []), allow: [] })),
       { name: "執行收款的函式：記發票結果", sql: on1("pay_invoices", "select iv.pay_invoice_done($1, 0, 'issued', 'ZZ00000001', now())", () => [A.order]), allow: [] }
     ]
   }
@@ -498,7 +498,7 @@ describe("誰看得到什麼：逐表、逐動作、逐身分", () => {
     assert.deepEqual((await sys("select column_name as c from information_schema.columns where table_schema = 'iv' and table_name = 'pay_state' order by 1")).map((r) => r.c), ["checks_paused_until", "id", "paused_until", "swept_at"]);
     const columns = await sys("select table_name || '.' || column_name as c from information_schema.columns where table_schema = 'iv' and table_name in ('ops_log', 'ops_switches', 'alerts') order by 1");
     assert.deepEqual(columns.map((r) => r.c), ["alerts.batches", "alerts.code", "alerts.count", "alerts.first_at", "alerts.last_at", "alerts.orders", "alerts.sent_at", "alerts.trying_at",
-      "ops_log.action", "ops_log.at", "ops_log.code", "ops_log.id", "ops_log.in_tx", "ops_log.reason", "ops_log.run", "ops_log.target", "ops_log.who", "ops_switches.changed_at", "ops_switches.changed_by", "ops_switches.name", "ops_switches.stopped"]);
+      "ops_log.action", "ops_log.at", "ops_log.code", "ops_log.id", "ops_log.in_tx", "ops_log.reason", "ops_log.run", "ops_log.target", "ops_log.ticket", "ops_log.who", "ops_switches.changed_at", "ops_switches.changed_by", "ops_switches.name", "ops_switches.stopped"]);
     for (const t of [...NEW, ...internal].filter((t) => !["signups", "signup_sends", "pay_state", "ops_log", "ops_switches", "alerts"].includes(t))) {
       assert.ok((await sys("select 1 from information_schema.columns where table_schema = 'iv' and table_name = $1 and column_name = 'tenant_id' and is_nullable = 'NO'", [t]))[0], `${t}.tenant_id not null`);
       assert.ok(logged.has(`${t}.insert`), `${t} 有稽核觸發器`);

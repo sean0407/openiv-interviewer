@@ -48,7 +48,7 @@ describe("操作紀錄", () => {
     const f = await firm(w), a = await paid(w, f), b = await paid(w, f);
     const go = (on: Db, run: string, key = a.no) => on.tx((q) => q("select iv.ops_refund($1, $2)", [run, key]));
     await no(go(w.sean, randomUUID()), "ops_run");
-    await no(w.sean.tx(async (q) => { const [r] = await q("select run from iv.ops_begin('refund', $1, '客服要求')", [a.no]); await q("select iv.ops_refund($1, $2)", [r!.run, a.no]); }), "ops_run");
+    await no(w.sean.tx(async (q) => { const [r] = await q("select run from iv.ops_begin('refund', $1, 'other')", [a.no]); await q("select iv.ops_refund($1, $2)", [r!.run, a.no]); }), "ops_run");
     const { run } = await begin(w.sean, "refund", a.no);
     await no(go(w.amy, run), "ops_run");
     await no(go(w.sean, run, b.no), "ops_run");
@@ -56,7 +56,7 @@ describe("操作紀錄", () => {
     await no(w.sean.tx((q) => q("select iv.ops_set_company($1, $2, false)", [run, f.tax])), "ops_run");
     // 紀錄改不了，所以直接放一筆 11 分鐘前的
     const old = randomUUID();
-    await w.sys("insert into iv.ops_log (run, at, who, in_tx, action, target, reason) values ($1, now() - interval '11 minutes', 'ops_sean', '3', 'refund', $2, '舊的')", [old, a.no]);
+    await w.sys("insert into iv.ops_log (run, at, who, in_tx, action, target, reason) values ($1, now() - interval '11 minutes', 'ops_sean', '3', 'refund', $2, 'other')", [old, a.no]);
     await no(go(w.sean, old), "ops_run");
     assert.deepEqual([(await order(w, a.id)).status, (await order(w, b.id)).status], ["paid", "paid"]);
     await go(w.sean, run);
@@ -65,15 +65,15 @@ describe("操作紀錄", () => {
   });
   check("成功留兩列：誰、何時、哪一筆、原因、結果；失敗的開始那一列還在，結果記代碼", async () => {
     const f = await firm(w), a = await paid(w, f, 8 * DAY), b = await paid(w, f);
-    const { run } = await begin(w.sean, "refund", a.no, "客戶打電話來");
+    const { run } = await begin(w.sean, "refund", a.no, "customer_request");
     await no(w.sean.tx((q) => q("select iv.ops_refund($1, $2)", [run, a.no])), "refund_late");
-    assert.deepEqual((await log(w, run)).map((r) => [r.who, r.action, r.target, r.reason, r.code]), [["ops_sean", "refund", a.no, "客戶打電話來", null]], "失敗之後，開始的紀錄不能不見");
+    assert.deepEqual((await log(w, run)).map((r) => [r.who, r.action, r.target, r.reason, r.code]), [["ops_sean", "refund", a.no, "customer_request", null]], "失敗之後，開始的紀錄不能不見");
     const end = (on: Db, r: string, code: string) => on.tx(async (q) => (await q("select iv.ops_end($1, $2) as ok", [r, code]))[0]!.ok as boolean);
     assert.equal(await end(w.amy, run, "done"), false, "別人不能替我寫結果");
     assert.equal(await end(w.sean, run, "refund_late"), true);
     assert.equal(await end(w.sean, run, "done"), false, "結果只能寫一次");
     assert.deepEqual((await log(w, run)).map((r) => r.code), [null, "refund_late"]);
-    const two = await begin(w.amy, "refund", b.no, "重複購買");
+    const two = await begin(w.amy, "refund", b.no, "duplicate");
     await w.amy.tx((q) => q("select iv.ops_refund($1, $2)", [two.run, b.no]));
     const rows = await log(w, two.run);
     assert.deepEqual(rows.map((r) => [r.who, r.target, r.code]), [["ops_amy", b.no, null], ["ops_amy", b.no, "done"]], "做完和紀錄要在同一個交易");
@@ -92,27 +92,23 @@ describe("操作紀錄", () => {
     }
     assert.equal((await log(w)).length, n);
   });
-  check("要理由的動作沒寫理由、理由裡有 Email 或號碼：不能做，但留下紀錄，而且不存那段文字", async () => {
+  check("要理由的動作沒寫理由、理由不是固定代碼：不能做，但留下紀錄，而且不存那段文字", async () => {
     const f = await firm(w), a = await paid(w, f), bad: [string | null, string][] = [
-      [null, "bad_reason"], ["   ", "bad_reason"], ["\u200b\u3000", "bad_reason"], ["長".repeat(501), "bad_reason"],
-      ["請找 ming@example.com", "reason_private"], ["請找 ming＠example.com", "reason_private"], ["電話 0912-345-678", "reason_private"], ["電話 (02) 2345 6789", "reason_private"], ["電話０９１２３４５６７８", "reason_private"], ["統編 12345675", "reason_private"],
+      [null, "reason_code"], ["   ", "reason_code"], ["\u200b\u3000", "reason_code"], ["長".repeat(501), "reason_code"],
+      ["請找 ming@example.com", "reason_code"], ["請找 ming＠example.com", "reason_code"], ["電話 0912-345-678", "reason_code"], ["電話 (02) 2345 6789", "reason_code"], ["電話０９１２３４５６７８", "reason_code"], ["統編 12345675", "reason_code"],
       ...["0912-34-5678", "0912/345/678", "0912–345–678", "0912_345_678", "0912—345—678", "0912·345·678", "0912,345,678", "0912、345、678", "0912 - 345 - 678", "09 12 34 56 78", "0912\u200b345\u200b678", "0912\n345\n678", "+886 912 345 678", "0912x345x678", "(04)2345#6789",
-        "1234.5675", "1234/56/75", "12,345,675", "2027-03-03-345678", "2027-13-45 678", "IV000000000912345678"].map((x): [string, string] => [`請回電 ${x} 謝謝`, "reason_private"])
+        "1234.5675", "1234/56/75", "12,345,675", "2027-03-03-345678", "2027-13-45 678", "IV000000000912345678"].map((x): [string, string] => [`請回電 ${x} 謝謝`, "reason_code"])
     ];
     for (const action of ["refund", "orders.reveal", "company.stop", "company.start", "company.reveal", "member.stop", "member.start", "ai.stop", "ai.start", "signup.stop", "signup.start", "close-refund", "set-auth", "invoice-ecpay", "invoice-hand", "settle-refund"])
-      assert.equal((await begin(w.sean, action, a.no, null)).code, "bad_reason", `${action} 一定要理由`);
+      assert.equal((await begin(w.sean, action, a.no, null)).code, "reason_code", `${action} 一定要理由`);
     for (const [reason, code] of bad) {
       const r = await begin(w.sean, "refund", a.no, reason);
       assert.equal(r.code, code, String(reason));
       assert.deepEqual((await log(w, r.run)).map((x) => [x.reason, x.code]), [[null, null], [null, code]]);
       await no(w.sean.tx((q) => q("select iv.ops_refund($1, $2)", [r.run, a.no])), "ops_run");
     }
-    // 全是數字的訂單編號最像電話；真的有這張訂單才收
-    const digits = `IV${String(Date.now()).padStart(18, "7")}`;
-    await w.sys("insert into iv.pay_orders (tenant_id, trade_no, plan, credits, amount, tax_id, buyer_name, carrier, created_by) values ($1, $2, 'pack20', 20, 2490, $3, '虛構買受人', 'ecpay', $4)", [f.tenant, digits, f.tax, f.admin.me]);
-    for (const good of ["2027-03-03 客戶來電要求退款", "長".repeat(500), "重複購買 20 場，2027/3/3 與 2027/3/4 各一筆", "2026.12.31、2027.01.02 各付一次 NT$2,490、5,990 元", "2027-03-03 14:05 付 2490 元，14:20 又付 5990 元", `和 ${digits} 重複，保留 ${a.no}`, `${digits}、${a.no}：2,490 元付了 2 次`, "60 場買成 20 場，差 3,500 元"]) assert.equal((await begin(w.sean, "refund", a.no, good)).code, null, good);
     for (const action of ["orders", "company", "ai-cost", "status", "stuck", "log"]) assert.equal((await begin(w.sean, action, null, null)).code, null, `${action} 不必寫理由`);
-    assert.equal((await begin(w.sean, "orders", a.no, "ming@example.com")).code, "reason_private", "可以不寫，寫了就要能用");
+    assert.equal((await begin(w.sean, "orders", a.no, "ming@example.com")).code, "reason_code", "可以不寫，寫了就要是代碼");
     assert.equal((await order(w, a.id)).status, "paid");
   });
   check("對象只記訂單編號與代號：統編換成公司代號；貼錯的 Email、電話、姓名都記成 unknown", async () => {
@@ -126,7 +122,7 @@ describe("操作紀錄", () => {
   });
   check("看紀錄：新的在前，有結果也有原因；沒有結果的看得出來", async () => {
     const f = await firm(w), a = await paid(w, f);
-    await begin(w.amy, "refund", a.no, "做到一半斷線");
+    await begin(w.amy, "refund", a.no, "other");
     await refund(w.sean, a.no);
     const rows = await act(w.sean, "log", null, "ops_history($1, $2)", [2], null);
     assert.deepEqual(rows.map((r) => [r.who, r.action, r.target, r.code]), [["ops_sean", "refund", a.no, "done"], ["ops_amy", "refund", a.no, null]]);
@@ -249,7 +245,7 @@ describe("代為退款", () => {
     assert.equal(await f.sum(), 20);
     assert.equal((await refund(w.sean, a.no))[0]!.ops_refund, "refunding");
     const o = await order(w, a.id);
-    assert.deepEqual([o.status, o.tried_at, o.closings.length, o.closings[0].result, o.closings[0].by, o.closings[0].reason], ["refunding", null, 1, "refund", "ops_sean", "客服要求"]);
+    assert.deepEqual([o.status, o.tried_at, o.closings.length, o.closings[0].result, o.closings[0].by, o.closings[0].reason], ["refunding", null, 1, "refund", "ops_sean", "其他"]);
     assert.equal(await f.sum(), 0);
     // 沒有人去問過綠界，所以 tried_at 是空的，排程下一次就輪到
     const next = await w.sys("select trade_no from iv.pay_next(now(), 'refund')");
@@ -289,10 +285,10 @@ describe("代為退款", () => {
     await refund(w.sean, a.no);
     const { run } = await begin(w.sean, "close-refund", a.no);
     await w.sys("update iv.pay_orders set refund_at = now() - interval '1 hour' where id = $1", [a.id]);
-    await w.sean.tx(async (q) => { await q("select iv.pay_close_refund($1, false, '後台查過沒退', now())", [a.no]); await q("select iv.ops_end($1, 'done')", [run]); });
+    await w.sean.tx(async (q) => { await q("select iv.pay_close_refund($1, false, 'ecpay_checked', now())", [a.no]); await q("select iv.ops_end($1, 'done')", [run]); });
     assert.equal((await order(w, a.id)).closings.length, 2);
     const got = await as(f.admin, (q) => q("select * from iv.pay_refund($1, now())", [a.id]), w.app);
-    clean("回給網站的", got, ["ops_sean", "客服要求", "後台查過沒退"]);
+    clean("回給網站的", got, ["ops_sean", "其他", "已經在綠界後台核對過"]);
   });
   check("停權的公司也能退；客戶和營運同時按，只有一個成功", async () => {
     const f = await firm(w), a = await paid(w, f), b = await paid(w, f, HOUR);
