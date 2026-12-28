@@ -183,25 +183,41 @@ try {
     for (const path of ["/", "/members", "/pay"]) assert.ok(pages.includes(path));
     for (const path of pages) assert.equal((await get(path, { headers: { cookie: `iv_session=${state.cookies[0]!.value}` } }, path === "/pay" ? [ECPAY.live] : [])).status, 200, path);
     ok(`登入後的 ${pages.length} 頁：標頭與原始碼`);
-    // 臨時：找出 WebKit 開評分頁為什麼會卡，查完就拿掉
+    // 臨時：一條一條拿掉樣式，找出 WebKit 開評分頁為什麼會卡，查完就拿掉
     if (webkit) {
-      const path = pages.find((x) => /^\/scores\/./.test(x))!, css = (cut: RegExp) => async (ctx: BrowserContext) => { await ctx.route(/\.css/, async (r) => { const got = await r.fetch(); await r.fulfill({ response: got, body: (await got.text()).replace(cut, "") }); }); };
-      const none = async () => {}, kinds: [string, object, (ctx: BrowserContext) => Promise<void>, boolean][] = [
-        ["照舊", {}, none, true], ["不加監聽", {}, none, false], ["沒有 JS", { javaScriptEnabled: false }, none, false], ["窄畫面", { viewport: { width: 700, height: 800 } }, none, true],
-        ["沒有任何樣式", {}, css(/[\s\S]+/), true], ["沒有 sticky", {}, css(/position:sticky/g), true], ["沒有 svh", {}, css(/max-height:[^;}]*svh[^;}]*/g), true], ["沒有自己捲", {}, css(/overflow-y:auto/g), true], ["沒有 has", {}, css(/[^{}]*:has\([^{}]*\{[^{}]*\}/g), true]
-      ];
-      for (const [name, more, set, listen] of kinds) for (let i = 0; i < 3; i++) {
-        const b = (await safari(""))!, ctx = await b.newContext({ storageState: state, ...more }), page = await ctx.newPage(), from = Date.now(), t = () => Date.now() - from, said: string[] = [], open = new Set<string>();
-        const soon = <T>(x: Promise<T>, ms: number) => Promise.race([x.then(String, (e) => `錯 ${String(e).split("\n")[0]!.slice(0, 80)}`), new Promise<string>((r) => setTimeout(r, ms, "沒回應"))]);
-        page.on("request", (r) => open.add(r.url())); for (const e of ["requestfinished", "requestfailed"] as const) page.on(e as "requestfinished", (r) => { open.delete(r.url()); });
-        page.on("domcontentloaded", () => said.push(`dom ${t()}`)); page.on("load", () => said.push(`load ${t()}`)); page.on("crash", () => said.push(`crash ${t()}`)); page.on("console", (m) => said.push(m.text().slice(0, 80)));
-        await set(ctx); if (listen) await ctx.addInitScript(LISTEN);
-        await soon(page.goto(base + path, { waitUntil: "commit" }), 6000);
-        if (name !== "沒有 JS") said.push(`活著 ${await soon(page.waitForFunction(ALIVE, undefined, { timeout: 6000 }).then(() => t()), 7000)}`);
-        said.push(`問得到 ${await soon(page.evaluate(() => `${document.readyState} ${document.querySelectorAll("*").length}`), 3000)}`, `沒結束 ${[...open].map((u) => u.replace(base, "")).join(" ") || "無"}`);
-        console.log(`  probe ${name} ${i + 1}：${said.join("；")}`);
-        await soon(b.close(), 5000);
+      const path = pages.find((x) => /^\/scores\/./.test(x))!, html = await (await fetch(base + path, { headers: { cookie: `iv_session=${state.cookies[0]!.value}` } })).text();
+      const files = [...new Set([...html.matchAll(/\/_next\/static\/[^"\\]+?\.css/g)].map((m) => m[0]))], bare = html.replace(/<script[\s\S]*?<\/script>/g, "").replace(/<link[^>]*>/g, "");
+      const blocks = (css: string) => { const out: string[] = []; let deep = 0, from = 0; for (let i = 0; i < css.length; i++) { if (css[i] === "{") deep++; else if (css[i] === "}" && --deep === 0) { out.push(css.slice(from, i + 1).trim()); from = i + 1; } } return out; };
+      const flat = (css: string): string[] => blocks(css).flatMap((x) => { const m = /^(@(?:media|supports|layer)[^{]*)\{([\s\S]*)\}$/.exec(x); return m ? flat(m[2]!).map((y) => `${m[1]}{${y}}`) : [x]; });
+      const css = (await Promise.all(files.map(async (f) => (await fetch(base + f)).text()))).join("\n");
+      let tries = 0;
+      const once = async (body: string, style: string) => {
+        tries++;
+        const b = (await safari(""))!, page = await (await b.newContext({ javaScriptEnabled: false })).newPage();
+        await page.route("**/*", (r) => r.request().resourceType() === "document" ? r.fulfill({ contentType: "text/html; charset=utf-8", body: body.replace("</head>", () => `<style>${style}</style></head>`) }) : r.abort());
+        const ok = await page.goto("http://probe.test/", { waitUntil: "load", timeout: 4000 }).then(() => true, () => false);
+        await Promise.race([b.close(), new Promise((r) => setTimeout(r, 3000))]);
+        return !ok;
+      };
+      const small = async (items: string[], bad: (x: string[]) => Promise<boolean>) => {
+        for (let n = 2; items.length > 1;) {
+          const size = Math.ceil(items.length / n); let cut = false;
+          for (let i = 0; i < items.length; i += size) { const rest = [...items.slice(0, i), ...items.slice(i + size)]; if (await bad(rest)) { items = rest; n = Math.max(n - 1, 2); cut = true; break; } }
+          if (!cut) { if (size === 1) break; n = Math.min(n * 2, items.length); }
+        }
+        return items;
+      };
+      const all = flat(css);
+      console.log(`  probe 只有原始碼與樣式也會卡：${await once(bare, css)}；拆開再合起來：${await once(bare, all.join("\n"))}；沒有樣式：${await once(bare, "")}；共 ${all.length} 條`);
+      let rules = await small(all, (x) => once(bare, x.join("\n")));
+      console.log(`  probe 最少的樣式（試了 ${tries} 次）：\n${rules.map((x) => `  probe   ${x}`).join("\n")}`);
+      for (let i = 0; i < rules.length; i++) {
+        const m = /^([\s\S]*\{)([^{}]*)(\}+)$/.exec(rules[i]!); if (!m) continue;
+        const say = (d: string[]) => m[1] + d.join(";") + m[3], d = await small(m[2]!.split(";").filter(Boolean), (x) => once(bare, rules.map((r, j) => (j === i ? say(x) : r)).join("\n")));
+        rules = rules.map((r, j) => (j === i ? say(d) : r));
       }
+      console.log(`  probe 最少的宣告（試了 ${tries} 次）：\n${rules.map((x) => `  probe   ${x}`).join("\n")}`);
+      throw new Error("臨時：查完了，停在這裡");
     }
     await each(async (browser, engine) => {
       const shown = new Set<string>();
