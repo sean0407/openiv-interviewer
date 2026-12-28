@@ -1,6 +1,5 @@
 //! 只有這個檔案碰作業系統。現在只有 Mac。
 use std::path::Path;
-use std::process::Command;
 #[cfg(target_os = "macos")]
 use std::sync::mpsc::channel;
 
@@ -19,7 +18,13 @@ use crate::Vault;
 const NAME: &str = if cfg!(debug_assertions) { "com.opensaid.interviewer.dev" } else { "com.opensaid.interviewer" };
 
 /// 用系統的程式打開（瀏覽器、信件、系統設定）
-fn open(what: &str) { let _ = Command::new("/usr/bin/open").arg(what).spawn().map(|mut c| std::thread::spawn(move || c.wait())); }
+#[cfg(not(test))]
+fn open(what: &str) { let _ = std::process::Command::new("/usr/bin/open").arg(what).spawn().map(|mut c| std::thread::spawn(move || c.wait())); }
+/// 測試時只記下來，不能真的在開發的電腦上跳出分頁或系統設定
+#[cfg(test)]
+pub static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+#[cfg(test)]
+fn open(what: &str) { OPENED.lock().unwrap().push(what.into()) }
 pub fn browser(url: &Url) { open(url.as_str()) }
 pub fn settings(what: Device) {
     open(match what { Device::Microphone => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone", Device::SystemSound => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture" })
