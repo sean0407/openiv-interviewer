@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { as } from "../../../../core/db.ts";
 import { codeOf, UserError } from "../../../../core/errors.ts";
 import { exchange } from "../../../../core/google.ts";
-import { signIn } from "../../../../core/leave.ts";
+import { signInKey } from "../../../../core/leave.ts";
 import { begin } from "../../../../core/session.ts";
 import { COOKIE, LEAVE, next, unpack } from "../device.ts";
 
@@ -23,9 +23,9 @@ export async function GET(req: NextRequest) {
     if (!state || !code || req.nextUrl.searchParams.get("state") !== state) throw new UserError("state");
     const who = await exchange(code, client, key, `${base}/api/google/callback`);
     if (!who) throw new UserError("google");
-    const me = await as({ me: null, tenant: null }, (q) => signIn(q, who.email, who.sub, leave));
+    const me = await as({ me: null, tenant: null }, (q) => signInKey(q, who.email, who.sub, leave));
     if (!me) throw new UserError("not_allowed");
-    await begin({ me, tenant: null, at: Date.now() });
+    await begin({ ...me, tenant: null, at: Date.now() });
     return to(next(device, undefined, leave));
   } catch (e) {
     return to(next(device, codeOf(e), leave));

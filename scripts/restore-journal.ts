@@ -10,8 +10,8 @@ import type { Db } from "../core/db.ts";
 export const LEAVE = ["leave_asked", "leave_canceled", "leave_deleted"];
 /** 公司開始刪之後才收到的錢，和人怎麼處理的。 */
 export const GONE = ["gone_paid", "gone_refunded", "gone_kept"];
-/** 這些做了就不會變回來；從資料庫消失只代表那個人或那家公司被刪了。 */
-const FOREVER = ["deleted", "closed", "disabled", "ended", "invite", "request", "refunded", ...LEAVE, ...GONE];
+/** 這些做了就不會變回來；從資料庫消失只代表那個人或那家公司被刪了，或（unbound）同一個人又解除了一次。 */
+const FOREVER = ["deleted", "closed", "disabled", "ended", "invite", "request", "unbound", "refunded", ...LEAVE, ...GONE];
 export const KINDS = [...FOREVER, "withdrawn", "job_closed", "company", "member", "member_ops", "not_admin", "not_hire", "job", "not_lead", "assignment", "refunding"];
 /** at 是資料庫說的時間。seen 是記到它的那一次，所以最晚那時已經寫進資料庫；還沒記完的是 null。 */
 export type Fact = { kind: string; id: string; at: string; seen: string | null };

@@ -13,6 +13,7 @@ const LOOK = ["customer_request", "investigate", "security", "legal", "other"], 
 const ON = ["resolved", "maintenance", "our_error", "restored", "other"], HAND = ["ecpay_checked", "customer_request", "duplicate", "our_error", "restored", "legal", "other"];
 export const REASONS: Record<string, string[]> = {
   "orders.reveal": LOOK, "company.reveal": LOOK, refund: ["customer_request", "duplicate", "our_error", "legal", "other"], "company.stop": STOP, "member.stop": STOP, "company.start": START, "member.start": START,
+  "member.unbind": ["customer_request", "our_error", "security", "restored", "legal", "other"],
   "ai.stop": ["maintenance", "cost", "abuse", "security", "legal", "other"], "signup.stop": ["maintenance", "abuse", "security", "legal", "other"], "ai.start": ON, "signup.start": ON,
   "invoice-ecpay": ["barcode_invalid", "ecpay_checked", "customer_request", "our_error", "other"], "close-refund": HAND, "set-auth": HAND, "invoice-hand": HAND, "settle-refund": HAND, "close-deleted": HAND
 };
@@ -27,6 +28,7 @@ const HELP = `用法：node scripts/ops.ts <指令>
   refund <訂單編號>
   company-stop｜company-start <訂單編號｜統編｜公司代號>
   member-stop｜member-start <訂單編號｜統編｜公司代號> <帳號代號>
+  member-unbind <訂單編號｜統編｜公司代號> <帳號代號> [all]　　解除 Google 綁定；這個人也在別家公司時要加 all
   ai stop｜start　　signup stop｜start
 處理 stuck 列出的，也要 --reason 與 --yes
   close-refund <訂單編號> refunded｜not-refunded
@@ -141,6 +143,14 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
         action: active ? "member.start" : "member.stop", target: key,
         look: change("ops_people", key, active ? "回到停用前的樣子" : "停用，只停這家公司的這個人"),
         go: async (q, run) => { await q("select iv.ops_set_member($1, $2, $3)", [run, key, active]); return []; }
+      };
+    }
+    case "member-unbind": {
+      const key = `${x}/${y}`, all = z === "all";
+      return n !== 2 && !(n === 3 && all) ? null : {
+        action: "member.unbind", target: key,
+        look: change("ops_people", key, `沒有綁定 Google 帳號，瀏覽器與電腦馬上全部登出${all ? "，他在的每一家公司都一樣" : ""}；下次用受邀的 Email 登入，就綁上那時的 Google 帳號。成員資格與權限不變`),
+        go: async (q, run) => { await q("select iv.ops_unbind($1, $2, $3)", [run, key, all]); return []; }
       };
     }
     case "ai": case "signup": return n !== 1 || (x !== "stop" && x !== "start") ? null : {
