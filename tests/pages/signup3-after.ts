@@ -121,7 +121,7 @@ async function walk(t: Pages, browser: Browser, engine: "chrome" | "webkit"): Pr
   await step("核對或開通那一步在網站上就失敗：不說可能已經開好，也不叫人去登入；恢復後再按就能開通", async () => {
     const { f, p } = await apply();
     await field(p, "code").fill(await codeFor(f.email));
-    for (const [name, args] of [["signup_check", "text, text"], ["signup_open", "text"]] as const) {
+    for (const [name, args] of [["signup_check", "text, text"], ["signup_open", "text, text"]] as const) {
       await t.db(`alter function iv.${name}(${args}) rename to ${name}_away`);
       try {
         await sure(p).click();

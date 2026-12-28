@@ -50,9 +50,9 @@ describe("原始碼", () => {
 test("資料庫：沒有函式、觸發器、預設值會寫出決定；網站以外沒有人有權限", LIMIT, async () => {
   assert.deepEqual((await k.sys("select column_name, column_default from information_schema.columns where table_schema = 'iv' and table_name = 'decisions' and column_name in ('decision', 'reason', 'decided_by', 'candidate_id', 'previous_id') order by 1")).map((r) => [r.column_name, r.column_default]),
     ["candidate_id", "decided_by", "decision", "previous_id", "reason"].map((c) => [c, null]));
-  // check_decision 是決定自己的檢查，其他函式都不該提到這張表
-  assert.deepEqual(await k.sys("select proname from pg_proc where pronamespace <> 'pg_catalog'::regnamespace and prosrc ~* '\\mdecisions\\M' order by 1"), [{ proname: "check_decision" }]);
-  assert.deepEqual(await k.sys("select proname from pg_proc where pronamespace = 'iv'::regnamespace and prosrc ~* 'insert\\s+into\\s+(iv\\.)?\"?decisions'"), []);
+  // check_decision 是決定自己的檢查；leave_person 是整家公司到期刪除（只刪不寫，見 tests/leave.test.ts）。其他函式都不該提到這張表
+  assert.deepEqual(await k.sys("select proname from pg_proc where pronamespace <> 'pg_catalog'::regnamespace and prosrc ~* '\\mdecisions\\M' order by 1"), [{ proname: "check_decision" }, { proname: "leave_person" }]);
+  assert.deepEqual(await k.sys("select proname from pg_proc where pronamespace = 'iv'::regnamespace and prosrc ~* '(insert\\s+into|update)\\s+(iv\\.)?\"?decisions'"), []);
   assert.deepEqual((await k.sys("select tgname from pg_trigger where tgrelid = 'iv.decisions'::regclass and not tgisinternal order by 1")).map((r) => r.tgname), ["check_decision", "keep_history", "log_change", "no_change"]);
   assert.deepEqual((await k.sys("select tgname from pg_trigger where tgrelid = 'iv.decisions'::regclass and tgenabled <> 'O'")), [], "升級後要把觸發器打開");
   assert.deepEqual(await k.sys("select 1 from pg_rewrite where ev_class = 'iv.decisions'::regclass"), []);
