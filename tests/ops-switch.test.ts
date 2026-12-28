@@ -147,7 +147,10 @@ describe("所有會問 AI 的入口", () => {
     assert.deepEqual(Object.keys(packages.dependencies).filter((x) => /(?:^|[@/-])(?:ai|openai|anthropic|genai|llm|langchain|mistral|cohere)/i.test(x)), ["@anthropic-ai/sdk"]);
   });
   test("每個入口只有一個送出的地方、一個網址、一個按鈕", () => {
-    assert.deepEqual(having(/\.\s*ask\s*[(<]|\[\s*["'`]ask["'`]\s*\]/), sorted([...all.map((e) => e.core)]));
+    const asks = /\.\s*ask\s*[(<]|\[\s*["'`]ask["'`]\s*\]/g, leave = "app/leave/actions.ts";
+    // 同名而已：公司要求刪除的 ask，不是問 AI。只認這個檔的這一次，而且 l 一定是 core/leave.ts；多一次就要重新看
+    assert.match(code(leave), /^import \* as l from "[./]+\/core\/leave\.ts";$/m); assert.deepEqual([times(leave, asks), times(leave, /\bl\.ask\(q, /g)], [1, 1], leave);
+    assert.deepEqual(site.filter((f) => times(f, asks)), sorted([...all.map((e) => e.core), leave]));
     for (const e of all) assert.equal(times(e.core, /\bai\.ask\s*[(<]/g), 1, `${e.core} 多了一個送出的地方：另外寫一個入口`);
     assert.deepEqual(having(/\baskRoute\b/), sorted([...names.map(route), "core/ask.ts"]));
     for (const [url, e] of Object.entries(ENTRIES)) {
