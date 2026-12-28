@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
+use crate::allowed::PATIENCE;
 use crate::terms::fix;
 use crate::{Access, Ask, Clock, Ears, Event, Keep, Lang, Line, Look, Net, Phase, Refused, Reply, Saying, Sending, Shown, Sides, Sound, Speaker, State, Way, Who, Why};
 
@@ -30,7 +31,7 @@ const UNSURE: Duration = Duration::from_secs(120);
 const SAME: f64 = 0.7;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Mic { Off, Look, Start, Opening, On, Closing }
+enum Mic { Off, Check, Look, Start, Opening, On, Closing }
 
 #[derive(Serialize, Deserialize)]
 struct Item {
@@ -156,6 +157,9 @@ pub struct Desk {
     chosen: Vec<(SystemTime, Speaker)>,
 
     mic: Mic,
+    /// 什麼時候開始問權限；問不到之後還在等晚到的答案
+    checking_since: SystemTime,
+    late: bool,
     want: Option<String>,
     opened: SystemTime,
     /// 這次收音的第 0 秒，是伺服器時間的第幾毫秒
@@ -221,7 +225,7 @@ impl Desk {
         let mut d = Desk {
             ears, net, keep, clock, now,
             interview: None, ended: false, problem: None, dropped: 0, lang: Lang::ZhTw, way: Way::Room, partial: vec![], lanes: vec![], downloading: false, chosen: vec![],
-            mic: Mic::Off, want: None, opened: now, base: 0, last_ms: 0, terms: vec![], muted: false, sure: now, changing: None,
+            mic: Mic::Off, checking_since: now, late: false, want: None, opened: now, base: 0, last_ms: 0, terms: vec![], muted: false, sure: now, changing: None,
             me: None, next: None, items: vec![], ends: vec![], others, expired: 0, visits: vec![], visit_at: now,
             dead: HashSet::new(), doubt: vec![], ids: 0, before: 0, asking: None, sending: None, checking: vec![], look_at: now, sends: Waits::default(), checks: Waits::default(), lost: false, signed_out: false, revoked: false,
             stale: old, keep_at: now, unwritten: false, seq: 0, gone: vec![], told: None,
@@ -248,13 +252,23 @@ impl Desk {
             self.stale = true;
         }
         (self.problem, self.dropped, self.muted, self.lang, self.want, self.last_ms) = (None, 0, false, lang, mic, 0);
-        (self.lost, self.way) = (false, way);
+        (self.lost, self.way, self.late) = (false, way, false);
         self.sends.clear(interview);
         self.chosen.clear();
         self.dead.remove(interview);
         self.expired = 0;
-        if self.ears.access() != Access::Granted { return self.problem = Some(code(&Why::NoPermission).into()); }
-        if way == Way::Call && self.ears.sound() != Access::Granted { return self.problem = Some("no_sound_permission".into()); }
+        // 問系統可能要很久，不在這裡等：沒有馬上答就交給 step
+        self.ears.check(way);
+        match self.ears.checked(way, false) {
+            Some(a) => self.checked_out(a),
+            None => (self.mic, self.asking, self.checking_since) = (Mic::Check, None, self.clock.now()),
+        }
+    }
+    /// 知道能不能收音了：不能就說原因，能就去問公司
+    fn checked_out(&mut self, (mic, sound): (Access, Access)) {
+        self.mic = Mic::Off;
+        self.problem = barred(mic, sound);
+        if self.problem.is_some() { return; }
         if self.me.is_none() { return self.problem = Some("signed_out".into()); }
         if self.revoked { return self.problem = Some("revoked".into()); }
         (self.mic, self.asking) = (Mic::Look, None);
@@ -378,6 +392,7 @@ impl Desk {
             self.problem = Some("slept".into());
             self.close();
         }
+        self.permission();
         for s in self.ears.poll() { self.sound(s); }
         for (id, r) in self.net.poll() {
             let revoked = matches!(&r, Err(Refused::Code(c)) if c == "revoked");
@@ -407,6 +422,25 @@ impl Desk {
         self.send();
         self.check();
         self.changes()
+    }
+
+    /// 開始時在等的權限
+    fn permission(&mut self) {
+        const UNKNOWN: &str = "permission_unknown";
+        if self.mic == Mic::Check {
+            // 時鐘往回跳也算等夠了，不能一直等
+            let over = self.now.duration_since(self.checking_since).map_or(true, |d| d >= PATIENCE);
+            match self.ears.checked(self.way, over) {
+                Some(a) => self.checked_out(a),
+                None if over => (self.mic, self.problem, self.late) = (Mic::Off, Some(UNKNOWN.into()), true),
+                None => {}
+            }
+        } else if self.late {
+            // 畫面已經在說別的，就不用改了
+            if self.problem.as_deref() != Some(UNKNOWN) { self.late = false; }
+            // 人可能走開了：只改說法，再按才開始
+            else if let Some((mic, sound)) = self.ears.checked(self.way, false) { (self.late, self.problem) = (false, barred(mic, sound)); }
+        }
     }
 
     /// 這一次不算，換新的憑證重來
@@ -457,7 +491,7 @@ impl Desk {
     fn active(&self) -> bool { !matches!(self.mic, Mic::Off | Mic::Closing) }
     fn close(&mut self) {
         match self.mic {
-            Mic::Look | Mic::Start => (self.mic, self.asking) = (Mic::Off, None),
+            Mic::Check | Mic::Look | Mic::Start => (self.mic, self.asking) = (Mic::Off, None),
             Mic::Opening | Mic::On => { self.ears.close(); self.mic = Mic::Closing; }
             Mic::Off | Mic::Closing => {}
         }
@@ -929,7 +963,7 @@ impl Desk {
             seq: self.seq,
             interview: self.interview.clone().filter(|_| !hide),
             phase: match self.mic {
-                Mic::Look | Mic::Start | Mic::Opening => Phase::Starting,
+                Mic::Check | Mic::Look | Mic::Start | Mic::Opening => Phase::Starting,
                 Mic::On if self.waiting() => Phase::Starting,
                 Mic::On => Phase::Listening,
                 Mic::Closing => Phase::Stopping,
@@ -991,6 +1025,10 @@ fn read(b: &[u8], now: u64) -> (Vec<Left>, bool) {
 /// 哪一路、為什麼不能用；電腦的聲音和麥克風的說法分開
 fn lost(side: Side, why: &Why) -> &'static str {
     match (side, why) { (Side::Theirs, Why::NoPermission) => "no_sound_permission", (Side::Theirs, Why::NoDevice) => "no_sound_device", _ => code(why) }
+}
+/// 哪一個權限不給用；兩個都不行先說麥克風
+fn barred(mic: Access, sound: Access) -> Option<String> {
+    if mic != Access::Granted { Some(code(&Why::NoPermission).into()) } else if sound != Access::Granted { Some("no_sound_permission".into()) } else { None }
 }
 /// 這一場還在，只是輪不到這台收
 fn elsewhere(code: &str) -> bool { matches!(code, "other_device" | "taken_over") }

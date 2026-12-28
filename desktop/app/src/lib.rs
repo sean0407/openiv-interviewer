@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use interview_audio::Device;
+use opensaid_live::allowed::{Allowed, Look, PATIENCE};
 use opensaid_live::ears::Listener;
 use opensaid_live::http::{Http, Token};
 use opensaid_live::login::Login;
@@ -55,6 +56,8 @@ struct Shell {
     back: Mutex<Option<Url>>,
     /// 上次把網站的 cookie 放進視窗。放 cookie、換頁、換憑證、清 cookie 都拿著它；要一起拿時照 login、它、desk 的順序
     entered: Mutex<Option<Instant>>,
+    /// 能不能收音，和 desk 的耳朵同一份
+    allowed: Arc<Allowed>,
     confirm: Confirm,
     /// 確認視窗開著
     confirming: AtomicBool,
@@ -246,17 +249,42 @@ type Shared<'a> = tauri::State<'a, Shell>;
 
 #[tauri::command]
 fn live_state(shell: Shared) -> opensaid_live::State { lock(&shell.desk).state() }
-#[tauri::command(async)]
-fn live_check() -> Value {
-    let all: Vec<Value> = interview_audio::microphones().into_iter().map(|m| json!({ "id": m.id, "name": m.name, "is_default": m.is_default })).collect();
-    let mut check = json!({ "access": word(interview_audio::access(Device::Microphone)), "microphones": all });
-    // 沒打開就不說，網頁就不會讓人選
-    if CALLS { check["sound"] = word(interview_audio::access(Device::SystemSound)).into(); }
-    check
+/// 系統不回答時最多等幾秒，網頁就會繼續說「正在檢查」；晚一點答了再請網頁看一次
+#[tauri::command]
+async fn live_check<R: Runtime>(app: AppHandle<R>) -> Result<Value, &'static str> {
+    // 會等，所以不佔住其他指令要用的執行緒
+    tauri::async_runtime::spawn_blocking(move || check(&app)).await.unwrap_or(Err(UNKNOWN))
 }
-/// 會跳出系統視窗，最多等 60 秒
+const UNKNOWN: &str = "permission_unknown";
+fn check<R: Runtime>(app: &AppHandle<R>) -> Result<Value, &'static str> {
+    let shell = app.state::<Shell>();
+    let a = &shell.allowed;
+    // 三個一起問，一起等
+    let (mic, sound, list, until) = (a.mic.ask(), CALLS.then(|| a.sound.ask()), a.microphones.ask(), Instant::now() + PATIENCE);
+    let (mic, sound, list) = (get(app, &a.mic, mic, until), sound.map(|s| get(app, &a.sound, s, until)), get(app, &a.microphones, list, until));
+    let (Some(mic), Some(list)) = (mic, list) else { return Err(UNKNOWN) };
+    let all: Vec<Value> = list.into_iter().map(|m| json!({ "id": m.id, "name": m.name, "is_default": m.is_default })).collect();
+    let mut check = json!({ "access": word(mic), "microphones": all });
+    // 沒打開就不說，網頁就不會讓人選
+    if let Some(s) = sound { check["sound"] = s.map_or("unknown", word).into(); }
+    Ok(check)
+}
+fn get<R: Runtime, T: Clone + Send + 'static>(app: &AppHandle<R>, look: &Look<T>, ticket: u64, until: Instant) -> Option<T> {
+    let got = look.wait(ticket, until).or_else(|| look.recent());
+    if got.is_none() {
+        let app = app.clone();
+        // 網頁回到視窗時會再看一次權限，用的就是這個事件
+        look.then(move || { let _ = window(&app).map(|w| w.eval("window.dispatchEvent(new Event('focus'))")); });
+    }
+    got
+}
+/// 會跳出系統視窗。Mac 最多等 60 秒；Windows 規定在主執行緒上叫，不等使用者答
 #[tauri::command(async)]
-fn live_ask(what: Option<String>) -> Result<&'static str, String> { Ok(word(interview_audio::ask(device(what)?))) }
+fn live_ask<R: Runtime>(app: AppHandle<R>, what: Option<String>) -> Result<&'static str, String> {
+    let (device, shell) = (device(what)?, app.state::<Shell>());
+    let main = |f: Box<dyn FnOnce() + Send>| app.run_on_main_thread(f).is_ok();
+    shell.allowed.ask(device, if cfg!(windows) { Some(&main) } else { None }).map(word).ok_or_else(|| UNKNOWN.into())
+}
 /// 沒說就是麥克風（舊的網頁）
 fn device(what: Option<String>) -> Result<Device, String> {
     match what.as_deref() {
@@ -323,8 +351,9 @@ fn desk_sign_out<R: Runtime>(app: AppHandle<R>, anyway: Option<bool>) { sign_out
 
 // ───── 組起來
 
-pub fn make<R: Runtime>(builder: Builder<R>, home: &Url, parts: Parts) -> tauri::Result<App<R>> {
-    let shell = Shell { home: home.clone(), desk: Mutex::new(parts.desk), http: parts.http, vault: Mutex::new(parts.vault), login: Mutex::default(), outs: AtomicU64::new(0), back: Mutex::default(), entered: Mutex::default(), confirm: parts.confirm, confirming: AtomicBool::new(false) };
+pub fn make<R: Runtime>(builder: Builder<R>, home: &Url, parts: Parts) -> tauri::Result<App<R>> { make_with(builder, home, parts, Allowed::system()) }
+pub fn make_with<R: Runtime>(builder: Builder<R>, home: &Url, parts: Parts, allowed: Arc<Allowed>) -> tauri::Result<App<R>> {
+    let shell = Shell { home: home.clone(), desk: Mutex::new(parts.desk), http: parts.http, vault: Mutex::new(parts.vault), login: Mutex::default(), outs: AtomicU64::new(0), back: Mutex::default(), entered: Mutex::default(), allowed, confirm: parts.confirm, confirming: AtomicBool::new(false) };
     let app = builder.manage(shell).invoke_handler(tauri::generate_handler![
         live_state, live_check, live_ask, live_start, live_stop, live_end, live_speaking, live_fix, live_lang, desk_sign_in, desk_settings, desk_open, desk_sign_out, desk_discard
     ]).build(tauri::generate_context!())?;
@@ -387,7 +416,8 @@ pub fn run() {
     let vault = system::Keychain::token(&home);
     let (token, who) = remembered(&vault).unzip();
     let http = Http::new(home.as_str(), token);
-    let ears = Listener::new(interview_audio::engine::apple());
+    let allowed = Allowed::system();
+    let ears = Listener::new(interview_audio::engine::apple()).sharing(allowed.clone());
     let mut desk = Desk::new(Box::new(ears), Box::new(http.clone()), system::unsent(&home), Arc::new(SystemClock));
     if let Some(who) = who { desk.signed_in(who); }
     let builder = Builder::default()
@@ -408,7 +438,7 @@ pub fn run() {
     let opened = Arc::new(OnceLock::<AppHandle>::new());
     let handle = opened.clone();
     let confirm = Box::new(move |words: &str| handle.get().and_then(window).is_some_and(|w| system::confirm(&w, words)));
-    let app = make(builder, &home, Parts { desk, http, vault: Box::new(vault), confirm }).expect("OpenSaid could not start");
+    let app = make_with(builder, &home, Parts { desk, http, vault: Box::new(vault), confirm }, allowed).expect("OpenSaid could not start");
     let _ = opened.set(app.handle().clone());
     app.run(|app, e| match e {
         RunEvent::Opened { urls } => for url in urls { let app = app.clone(); std::thread::spawn(move || came_back(&app, &url)); },

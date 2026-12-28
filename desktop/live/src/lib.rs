@@ -1,4 +1,5 @@
 //! 面對面面試的規則：開始、佇列、接續、說話者、術語、HTTP、加密存檔、登入連結。約定在 CONTRACT.md「桌面 App：面對面面試」。
+pub mod allowed;
 mod desk;
 pub mod ears;
 pub mod http;
@@ -122,6 +123,13 @@ pub trait Ears: Send {
     fn access(&self) -> Access;
     /// 能不能收電腦播放的聲音
     fn sound(&self) -> Access;
+    /// 開始問這種方式要的權限，不等。真的麥克風這兩個都要自己寫；上面兩個馬上有答案的才用預設的
+    fn check(&mut self, _: Way) {}
+    /// 上次 check 的答案：麥克風、電腦的聲音（面對面不用問）。None 是還沒問到；late 是等太久了，不久前問到的也算
+    fn checked(&self, way: Way, _late: bool) -> Option<(Access, Access)> {
+        let mic = self.access();
+        Some((mic, if way == Way::Call && mic == Access::Granted { self.sound() } else { Access::Granted }))
+    }
     fn open(&mut self, way: Way, mic: Option<String>, lang: Lang);
     fn poll(&mut self) -> Vec<Sound>;
     fn set_lang(&mut self, lang: Lang);
