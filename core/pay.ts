@@ -473,6 +473,10 @@ async function handleInvoice(d: Open, i: Row) {
   if (i.work === "issue") {
     const made = await issue(d, i);
     await done("issued", made.number, made.at);
+  } else if (i.work === "find") {
+    // 統編被取消了：上次可能其實開好了，只查不開。沒有、或已經作廢的停著，pay_stuck 列成 held 等人處理
+    const was = await findInvoice(d, i);
+    if (was && !was.voided) await done("issued", was.number, was.at);
   } else if (i.number) await done(await cancelInvoice(d, i));
   else {
     // 開過就先記下號碼，下一輪再作廢
@@ -481,7 +485,7 @@ async function handleInvoice(d: Open, i: Row) {
   }
 }
 
-export type Swept = { done: boolean; stuck: { kind: "refund" | "auth" | "invoice" | "deleted"; trade_no: string; since: Date }[] };
+export type Swept = { done: boolean; stuck: { kind: "refund" | "auth" | "invoice" | "held" | "deleted"; trade_no: string; since: Date }[] };
 /** 排程：做完退款、開發票與作廢或折讓、補查付款。不丟錯。done 是有沒有跑完並記下來，沒有的話 60 分鐘後就不能下單；stuck 是要人處理的。 */
 export async function sweep(d: Deps): Promise<Swept> {
   const { config, wrong } = d;
