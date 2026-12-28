@@ -263,7 +263,7 @@ async function visit(t: Pages) {
   });
   if (!safari) return;
   try {
-    for (let i = 0; i < 14; i++) console.log(`  probe 第 ${i + 1} 次 ${await walk(t, safari, "webkit").then(() => "過", (e: Error) => `沒過 ${e.message.replaceAll("\n", " ").slice(0, 300)}`)}`);
+    for (let i = 0; i < 10; i++) console.log(`  probe 第 ${i + 1} 次 ${await walk(t, safari, "webkit").then(() => "過", (e: Error) => `沒過 ${e.message.replaceAll("\n", " ").slice(0, 300)}`)}`);
     throw new Error("臨時：查完了，停在這裡");
   } finally {
     await safari.close();

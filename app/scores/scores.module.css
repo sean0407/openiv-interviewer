@@ -1,6 +1,8 @@
-/* 評分頁。顏色與間距沿用 globals.css 的變數。 */
+/* 評分頁。顏色與間距沿用 globals.css 的變數。
+   直的一排用 flex，不要用單欄 grid：這一頁包很多層，WebKit（Safari、Mac 的 App）每多一層 grid 就多重算好幾次，五層就整頁當掉。 */
 .tight { margin: 0; }
-.sides, .side { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-content: start; }
+.sides { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-content: start; }
+.side { display: flex; flex-direction: column; gap: var(--s4); }
 /* 逐字稿很長：自己捲動，評分表才不會被推到很下面 */
 .said { list-style: none; margin: 0; padding: 0; max-height: 50svh; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
 .said li { padding-left: var(--s3); border-left: 3px solid var(--line); }
@@ -14,7 +16,7 @@
   .said { max-height: calc(100svh - 150px); }
 }
 
-.skill { margin: 0; min-width: 0; padding: var(--s3); border: 1px solid var(--line); border-radius: var(--radius); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
+.skill { margin: 0; min-width: 0; padding: var(--s3); border: 1px solid var(--line); border-radius: var(--radius); display: flex; flex-direction: column; gap: var(--s3); }
 .skill legend { font-weight: 600; padding: 0 var(--s1); }
 .skill [aria-invalid] { border-color: var(--bad); }
 .hint, .missing { font-size: var(--fs-sm); margin-top: calc(-1 * var(--s2)); }
@@ -28,10 +30,10 @@
 .top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s3); }
 .top h3 { margin: 0; min-width: 0; font-size: var(--fs-base); font-weight: 600; }
 .top span { flex: none; }
-.person { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+.person { display: flex; flex-direction: column; gap: var(--s2); }
 .person + .person { border-top: 2px solid var(--edge); padding-top: var(--s4); }
-.lines { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
-.line { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); border-top: 1px solid var(--line); padding-top: var(--s3); }
+.lines { display: flex; flex-direction: column; gap: var(--s3); }
+.line { display: flex; flex-direction: column; gap: var(--s1); border-top: 1px solid var(--line); padding-top: var(--s3); }
 .line h4 { margin: 0; font-size: var(--fs-sm); font-weight: 500; }
 .score { font-size: var(--fs-lg); font-weight: 600; }
 .quote { margin: var(--s1) 0 0; padding-left: var(--s3); border-left: 3px solid var(--main); white-space: pre-wrap; }
