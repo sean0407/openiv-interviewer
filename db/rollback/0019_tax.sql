@@ -4,13 +4,14 @@
 -- 先把網站換回不用 iv.tax_lost 的版本，再執行。最後把 public.migrations 裡 0019_tax.sql 那一列拿掉。
 set local role iv_owner;
 set local lock_timeout = '5s';
-lock table iv.tenants, iv.ops_log, iv.tax_claims in access exclusive mode;
+lock table iv.tenants, iv.ops_log, iv.tax_claims, iv.tax_redo in access exclusive mode;
 do $$ begin
-  if exists (select 1 from iv.ops_log where action like 'tax.%') or exists (select 1 from iv.tax_claims) then raise exception 'ops_log_exist'; end if;
+  if exists (select 1 from iv.ops_log where action like 'tax.%') or exists (select 1 from iv.tax_claims) or exists (select 1 from iv.tax_redo) then raise exception 'ops_log_exist'; end if;
 end $$;
 drop trigger tax_forget on iv.tenants;
-drop function iv.ops_tax(uuid, text), iv.ops_tax_release(uuid, text, text, text), iv.ops_tax_set(uuid, text, text), iv.tax_change(uuid, text), iv.tax_close(uuid), iv.tax_forget(), iv.tax_lost(), iv.tax_held(uuid, text);
--- 換回 0006、0015、0017 的樣子，一字不差
+drop trigger tax_wait on iv.tenants;
+drop function iv.ops_tax(uuid, text), iv.tax_wait(), iv.tax_redone(uuid, uuid, text), iv.tax_away(uuid, text, text), iv.ops_tax_left(uuid), iv.ops_tax_release(uuid, text, text, text), iv.ops_tax_set(uuid, text, text), iv.tax_change(uuid, text), iv.tax_close(uuid), iv.tax_forget(), iv.tax_lost(), iv.tax_held(uuid, text);
+-- 換回 0006、0011、0015、0017 的樣子，一字不差
 create or replace function iv.pay_draft(p_plan text, p_carrier text, p_barcode text, p_tax_id text, p_buyer_name text, p_now timestamptz, out v_credits integer, out v_amount integer, out v_tax text, out v_buyer text)
 language plpgsql volatile set search_path = pg_catalog, pg_temp as $$
 begin
@@ -53,6 +54,29 @@ begin
     case when i.ecpay_at is null then o.carrier else 'ecpay' end, case when i.ecpay_at is null then o.barcode end,
     (select m.email from iv.memberships m where m.tenant_id = o.tenant_id and m.account_id = o.created_by);
 end $$;
+create or replace function iv.pay_stuck(p_now timestamptz) returns table (kind text, trade_no text, since timestamptz) language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select x.kind, x.trade_no, x.since from (
+    select case when o.auth_no is null or o.auth_bad_at is not null then 'auth' else 'refund' end, o.trade_no, coalesce(o.auth_bad_at, o.refund_at), case when o.auth_bad_at is not null then interval '0' when o.auth_no is null then interval '1 hour' else interval '24 hours' end from iv.pay_orders o where o.status = 'refunding'
+    union all
+    select 'invoice', o.trade_no, case o.status when 'paid' then o.paid_at else o.refunded_at end, interval '24 hours' from iv.pay_invoices v join iv.pay_orders o on o.id = v.order_id
+      where (v.status = 'todo' and o.status in ('paid', 'refunded')) or (v.status = 'issued' and o.status = 'refunded')
+    union all
+    select 'deleted', o.trade_no, o.paid_at, interval '0' from iv.pay_orders o where o.gone_open
+  ) x (kind, trade_no, since, wait) where x.since < p_now - x.wait or x.kind = 'deleted' order by x.since $$;
+create or replace function iv.leave_ask(p_name text, p_key text) returns timestamptz language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare t iv.tenants; v_now timestamptz; v_due timestamptz;
+begin
+  if not iv.leave_admin() then raise exception 'forbidden'; end if;
+  select * into t from iv.tenants where id = iv.tenant() for no key update;
+  if not iv.leave_admin() then raise exception 'forbidden'; end if;
+  if iv.leaving(t.id) then raise exception 'leave_asked'; end if;
+  if btrim(p_name) is distinct from btrim(t.name) then raise exception 'bad_company_name'; end if;
+  -- 沒有密鑰就留不下比對值，之後會重複送試用
+  if (length(p_key) >= 32) is not true then raise exception 'refused'; end if;
+  v_now := clock_timestamp(); v_due := v_now + interval '7 days';
+  insert into iv.leavings (tenant_id, asked_by, asked_at, due_at, mark) values (t.id, iv.me(), v_now, v_due, iv.tax_mark(t.tax_id, p_key));
+  return v_due;
+end $$;
 create or replace function iv.signup_open(p_token text, p_key text default null) returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare s iv.signups; v_tenant uuid; v_account uuid; v_trial boolean;
 begin
@@ -79,6 +103,16 @@ begin
   delete from iv.signups where token_hash = s.token_hash;
   return v_trial;
 end $$;
+create or replace function iv.ops_switch(p_run uuid, p_name text, p_stop boolean) returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare v_changed boolean;
+begin
+  perform iv.ops_use(p_run, array[p_name || case when p_stop then '.stop' else '.start' end], p_name);
+  insert into iv.ops_switches as s (name, stopped, changed_at, changed_by) values (p_name, p_stop, clock_timestamp(), session_user)
+    on conflict (name) do update set stopped = excluded.stopped, changed_at = excluded.changed_at, changed_by = excluded.changed_by where s.stopped <> excluded.stopped;
+  v_changed := found;
+  perform iv.ops_end(p_run, 'done');
+  return v_changed;
+end $$;
 create or replace function iv.ops_reasons(p_action text) returns text[] language sql immutable set search_path = pg_catalog, pg_temp as $$
   select case
     when p_action in ('orders', 'orders.reveal', 'company', 'company.reveal', 'ai-cost', 'status', 'stuck', 'log') then array['customer_request', 'investigate', 'security', 'legal', 'other']
@@ -96,5 +130,5 @@ alter table iv.ops_log drop constraint ops_log_action_check;
 alter table iv.ops_log add constraint ops_log_action_check check (action in ('orders', 'orders.reveal', 'company', 'company.reveal', 'ai-cost', 'status', 'stuck', 'log',
     'refund', 'company.stop', 'company.start', 'member.stop', 'member.start', 'member.unbind', 'ai.stop', 'ai.start', 'signup.stop', 'signup.start',
     'close-refund', 'set-auth', 'invoice-ecpay', 'invoice-hand', 'settle-refund', 'close-deleted'));
-drop table iv.tax_claims;
+drop table iv.tax_claims, iv.tax_redo;
 reset role;
