@@ -494,7 +494,7 @@ describe("誰看得到什麼：逐表、逐動作、逐身分", () => {
     // 營運的三張（db/0011_ops.sql）不屬於任何公司：操作紀錄、停止開關、等著通知的錯誤，內容只收固定格式。只有這六張可以例外
     assert.deepEqual((await sys("select column_name as c from information_schema.columns where table_schema = 'iv' and table_name = 'pay_state' order by 1")).map((r) => r.c), ["checks_paused_until", "id", "paused_until", "swept_at"]);
     const columns = await sys("select table_name || '.' || column_name as c from information_schema.columns where table_schema = 'iv' and table_name in ('ops_log', 'ops_switches', 'alerts') order by 1");
-    assert.deepEqual(columns.map((r) => r.c), ["alerts.code", "alerts.count", "alerts.first_at", "alerts.last_at", "alerts.orders", "alerts.sent_at", "alerts.trying_at",
+    assert.deepEqual(columns.map((r) => r.c), ["alerts.batches", "alerts.code", "alerts.count", "alerts.first_at", "alerts.last_at", "alerts.orders", "alerts.sent_at", "alerts.trying_at",
       "ops_log.action", "ops_log.at", "ops_log.code", "ops_log.id", "ops_log.in_tx", "ops_log.reason", "ops_log.run", "ops_log.target", "ops_log.who", "ops_switches.changed_at", "ops_switches.changed_by", "ops_switches.name", "ops_switches.stopped"]);
     for (const t of [...NEW, ...internal].filter((t) => !["signups", "signup_sends", "pay_state", "ops_log", "ops_switches", "alerts"].includes(t))) {
       assert.ok((await sys("select 1 from information_schema.columns where table_schema = 'iv' and table_name = $1 and column_name = 'tenant_id' and is_nullable = 'NO'", [t]))[0], `${t}.tenant_id not null`);
