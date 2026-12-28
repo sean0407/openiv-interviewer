@@ -5,7 +5,9 @@
 //   等管理員  說要等管理員，沒有勾選框
 //   App       代表公司的那一份請在瀏覽器操作；不同意是登出這台電腦
 //   /legal    不用登入；文字沒準備好時兩頁都說還沒準備好，不露出占位
-//   註冊      欄位 agreed 沒先勾，旁邊有 /legal 的連結
+//   註冊      欄位 agreed 沒先勾，旁邊有 /legal 的連結；輸入驗證碼時換了版，才出現連結「重新勾選」回 /signup
+//   最上面    還不能用時，公司名稱連到 /agree，主選單與右邊的選單只有打得開的；同意之後整列回來
+//   App 的字  在等同意時，每一頁有一句「N 句…同意（準備好）之後才送」，沒有「正在收尾」「正在存」「停止收音」
 //   不用同意  下面的 free()：/agree 有路走到結案與刪除、登入的電腦、付款；那幾頁的內容裡沒有會被轉回 /agree 的連結
 //     /closing/<id>  每一項同意是一個 group（名稱含「逐字稿」「AI」「留用」），有同意的才有「登記撤回」；每個有效的連結有「作廢」（欄位 invite）
 //     /pay           看得到場數、購買紀錄、按得到「退款」；沒有「前往付款」，寫出先同意才能購買
@@ -19,9 +21,11 @@ import { C1, hasTable, legalFile, OPEN_PAGES, texts, under, V1, V2 } from "../ag
 import { closingKit } from "../closing-kit.ts";
 import { strict } from "../pages-strict.ts";
 import { ENV } from "../pay-kit.ts";
-import { mailTo, taxId } from "../signup-kit.ts";
+import { codeIn, mailTo, taxId } from "../signup-kit.ts";
 import { openJob } from "./candidates.ts";
 import { BRIDGE } from "./live.ts";
+
+const push = (p: Page, more: object) => p.evaluate((m) => (window as unknown as { app: { push: (m: object) => void } }).app.push(m), more);
 
 /** 很長、又沒有地方可以斷行的一段，窄畫面不能撐破。 */
 const LONG = `https://opensaid.example.com/${"very-long-address".repeat(12)}`;
@@ -134,6 +138,9 @@ async function agree(t: Pages) {
     // ---- 換新版：進行中的那一場還能用，其他都先看新版；開著舊畫面按下去要重看 ----
     file.put(wide(V2));
     assert.deepEqual([await at_(person, `/interviews/${live.id}`), await at_(person, "/interviews")], [`/interviews/${live.id}`, "/agree"]);
+    await person.goto(`${t.base}/interviews/${live.id}`);
+    assert.deepEqual(await person.locator('header a[href^="/"]').evaluateAll((a) => a.map((x) => x.getAttribute("href"))), ["/agree", "/devices"], "這一頁打得開，選單的其他頁還是打不開");
+    await person.goto(`${t.base}/agree`);
     await shows(person, `測試用隱私說明 ${V2}`);
     file.put(wide("2026-04-09"));
     await box(person, "user").check();
@@ -185,6 +192,7 @@ async function free(t: Pages) {
   const all = ["transcript", "ai_score", "keep"] as never;
   // 進行中、負責人自己欠分；已結案、本人要求刪除
   const open = await k.interview(c, { name: "打電話來的人", consent: all, team: [lead, iv] }), done = await k.interview(c, { name: "已經結案的人", consent: all, team: [iv] });
+  const next = await k.interview(c, { name: "還在談的人", status: "live", consent: all, team: [lead] });
   // 這條連線一句一個交易，換不了身分，所以直接寫
   const agreed = (who: { me: string }, kind: string) => k.f.add("agreements", { tenant_id: tenant, account_id: who.me, kind, version: kind === "user" ? V1 : C1 });
   await t.db("update iv.candidates set status = 'closed' where id = $1", [done.candidate]);
@@ -200,8 +208,8 @@ async function free(t: Pages) {
   await t.set("IV_FAKE_LEGAL", file.path);
   for (const [n, v] of Object.entries(ENV)) await t.set(n, v);
   try {
-    const hrefs = (p: Page) => p.locator("main a[href]").evaluateAll((a) => [...new Set(a.map((x) => x.getAttribute("href")!))].filter((h) => h.startsWith("/")));
-    /** 打開這一頁，回內容裡的連結；沒有一個會打不開或被轉回 /agree。「/」在 /agree 上是「再看一次」，本來就會轉回來。 */
+    const hrefs = (p: Page) => p.locator("header a[href], main a[href]").evaluateAll((a) => [...new Set(a.map((x) => x.getAttribute("href")!))].filter((h) => h.startsWith("/")));
+    /** 打開這一頁，回最上面與內容裡的連結；沒有一個會打不開或被轉回 /agree。「/」在 /agree 上是「再看一次」，本來就會轉回來。 */
     const visit = async (p: Page, path: string) => {
       await p.goto(t.base + path);
       assert.equal(new URL(p.url()).pathname, path, "被轉走了");
@@ -231,11 +239,30 @@ async function free(t: Pages) {
     };
     const boss = await who("lead"), chief = await who("admin"), person = await who("iv"), idle = await who("idle");
     const one = (r: { candidate: string }) => `/closing/${r.candidate}`;
+    const menu = (p: Page) => p.locator('header nav[aria-label="主選單"] a').allInnerTexts();
+    /** 公司名稱：平常回首頁，還不能用時回到要同意的那一頁。 */
+    const brand = (p: Page) => p.locator("header a.brand").getAttribute("href");
     const round = async (state: string) => {
       await roads(boss, ["/closing", "/devices"], `${state}，負責人`);
       await visit(boss, "/closing");
       await visit(boss, one(open));
       await visit(boss, one(done));
+      assert.deepEqual(await menu(boss), [], `${state}：負責人的主選單沒有一個打得開`);
+      await visit(person, "/devices");
+      assert.deepEqual(await menu(person), [], state);
+    };
+    const waits = (p: Page) => p.getByText(/2 句.*(同意|準備好)/);
+    /** App 在等同意：說得出幾句在等，不能一直說正在收尾。 */
+    const queued = async (p: Page, problem: string) => {
+      for (const path of ["/agree", "/closing"]) {
+        await p.goto(t.base + path);
+        await push(p, { interview: open.id, phase: "idle", problem, waiting: 2 });
+        await waits(p).first().waitFor();
+        assert.deepEqual([await p.getByText(/正在收尾|正在存/).count(), await p.getByRole("button", { name: "停止收音" }).count()], [0, 0]);
+        if (path === "/agree") await t.look(p, `agree-app-waiting-${problem}`);
+        await push(p, { waiting: 0 });
+        await waits(p).waitFor({ state: "detached" });
+      }
     };
     /** 管理員：看得到紀錄、按得到退款，買不了。這裡不按「確定退款」，不會連到綠界。 */
     const money = async (state: string) => {
@@ -248,6 +275,8 @@ async function free(t: Pages) {
       assert.deepEqual([await chief.getByRole("button", { name: "前往付款" }).count(), await chief.locator('main input[name="plan"], main select[name="plan"]').count()], [0, 0], "還沒同意不能買");
       await row.getByRole("button", { name: "退款", exact: true }).click();
       await row.getByRole("button", { name: "確定退款" }).waitFor();
+      assert.deepEqual([await menu(chief), await brand(chief), await chief.locator('header a[href="/devices"]').count()], [["購買場次"], "/agree", 1], state);
+      await visit(chief, "/devices");
     };
 
     // ---- 從沒同意過 ----
@@ -273,16 +302,19 @@ async function free(t: Pages) {
     await app.addInitScript(BRIDGE);
     await roads(app, ["/closing"], "App");
     await visit(app, one(open));
-    await ctx.close();
+    assert.deepEqual([await menu(app), await app.locator('header a[href="tauri://localhost/sign-out"]').count()], [[], 1]);
+    await queued(app, "agree_first");
 
     // ---- 自己好了，等管理員 ----
     await agreed(lead, "user");
     await round("等管理員");
+    await queued(app, "agree_admin");
     await withdraw(boss, done, /AI/, "ai_score");
 
     // ---- 文字還沒準備好 ----
     file.put("{");
     await round("還沒準備好");
+    await queued(app, "legal_missing");
     await withdraw(boss, done, /留用/, "keep");
     await revoke(boss, done);
     await t.look(boss, "agree-free-missing");
@@ -294,8 +326,60 @@ async function free(t: Pages) {
     for (const kind of ["user", "company"]) await agreed(admin, kind);
     assert.ok((await visit(boss, one(open))).includes(`/candidates/${open.candidate}`), "同意之後照舊連到應徵者頁");
     await boss.getByRole("group", { name: /留用/ }).getByRole("button", { name: "登記撤回" }).waitFor();
+    assert.deepEqual([await menu(boss), await brand(boss)], [["職缺", "應徵者", "面試", "評分", "告知頁"], "/"], "同意之後選單照舊");
     await visit(chief, "/pay");
     await chief.getByRole("button", { name: "前往付款" }).waitFor();
+    assert.deepEqual([await menu(chief), await brand(chief)], [["職缺", "成員", "購買場次", "告知頁"], "/"]);
+
+    // ---- 面試頁：字在等同意時，不能說「正在存，先不要關掉」 ----
+    assert.equal((await app.goto(`${t.base}/interviews/${next.id}`))!.status(), 200);
+    await push(app, { interview: next.id, phase: "idle", problem: "agree_first", waiting: 2 });
+    await app.getByRole("alert").filter({ hasText: /同意/ }).first().waitFor();
+    await waits(app).first().waitFor();
+    assert.deepEqual([await waits(app).count(), await app.getByText(/正在收尾|正在存/).count()], [1, 0], "說一次就好");
+    await t.look(app, "agree-app-room");
+    await ctx.close();
   } finally { for (const n of ["IV_FAKE_LEGAL", ...Object.keys(ENV)]) await t.set(n, undefined); file.done(); }
 }
-export default strict(async (t) => { await agree(t); await free(t); });
+/** 註冊填到輸入驗證碼時換了新版：那一頁沒有勾選框，要有路回去勾。 */
+async function changed(t: Pages) {
+  const file = legalFile(), f = { company: `換版的公司 ${randomUUID().slice(0, 8)}`, tax: taxId(), email: mailTo(), name: "王測試" };
+  const dev = async () => ((await (await fetch(`${t.base}/signup/dev`)).json()) as { mails: { to: string; text: string }[] }).mails.filter((m) => m.to === f.email);
+  file.put(texts());
+  await t.set("IV_FAKE_LEGAL", file.path);
+  const ctx = await t.browser.newContext({ viewport: { width: 375, height: 700 } });
+  try {
+    assert.equal((await fetch(`${t.base}/signup/dev`, { method: "POST", body: JSON.stringify({ reset: true, mode: "ok" }) })).status, 204);
+    const p = await ctx.newPage(), field = (n: string) => p.locator(`input[name="${n}"]:not([type=hidden])`), again = p.getByRole("link", { name: "重新勾選" });
+    await p.goto(`${t.base}/signup`);
+    for (const [n, v] of Object.entries(f)) await field(n).fill(v);
+    await field("agreed").check();
+    await p.getByRole("button", { name: /驗證碼/ }).click();
+    await p.waitForURL(`${t.base}/signup/code`);
+    await field("code").waitFor();
+    assert.equal(await again.count(), 0, "沒有換版就不用說");
+    file.put(texts(V2, C1));
+    for (const press of [/^確認/, /重寄/]) {
+      await p.goto(`${t.base}/signup/code`);
+      assert.equal(await again.count(), 0);
+      await field("code").fill(codeIn((await dev()).at(-1)!.text));
+      await p.getByRole("button", { name: press }).click();
+      const said = p.getByRole("alert").filter({ hasText: /重新勾選/ });
+      await said.first().waitFor();
+      assert.doesNotMatch(await said.first().innerText(), /重新整理/, "這一頁重新整理沒有用");
+      await again.waitFor();
+    }
+    await t.look(p, "agree-signup-changed");
+    await again.click();
+    await p.waitForURL(`${t.base}/signup`);
+    for (const [n, v] of Object.entries(f)) assert.equal(await field(n).inputValue(), v, "填過的還在");
+    assert.deepEqual([await field("agreed").isChecked(), await field("agreed").getAttribute("value")], [false, V2]);
+    await field("agreed").check();
+    await p.getByRole("button", { name: /驗證碼/ }).click();
+    await p.waitForURL(`${t.base}/signup/code`);
+    await field("code").fill(codeIn((await dev()).at(-1)!.text));
+    await p.getByRole("button", { name: /^確認/ }).click();
+    await p.getByText("已開通").first().waitFor();
+  } finally { await ctx.close(); await t.set("IV_FAKE_LEGAL", undefined); file.done(); }
+}
+export default strict(async (t) => { await agree(t); await free(t); await changed(t); });

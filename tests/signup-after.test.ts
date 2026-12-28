@@ -12,7 +12,7 @@ before(async () => { db = await localDb(); });
 after(() => db?.end());
 
 /** 按下確認之後，畫面上會說的話。沒有 afterEnter 的舊版只看 say()，才會因為句子不對而失敗，不是因為少了函式。 */
-const told = (code: string): { error: string; data?: "login" } => (typeof s.afterEnter === "function" ? s.afterEnter(code) : { error: s.say(code) });
+const told = (code: string): { error: string; data?: string } => (typeof s.afterEnter === "function" ? s.afterEnter(code) : { error: s.say(code) });
 const opened = async (tax: string) => (await db.tx((q) => q("select (select coalesce(sum(amount), 0)::int from iv.quota_ledger l where l.tenant_id = t.id) as credits from iv.tenants t where tax_id = $1", [tax]))).map((r) => r.credits as number);
 
 test("開通已經提交、回覆沒收到：每一步的句子都帶他去登入，不會說成別人註冊的", async () => {

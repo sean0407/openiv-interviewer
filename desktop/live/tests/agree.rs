@@ -6,7 +6,7 @@ use opensaid_live::{Ask, Lang, Phase, Refused, Speaker};
 
 const LATER: [&str; 3] = ["agree_first", "agree_admin", "legal_missing"];
 const DAY: f64 = 86_400.0;
-fn gate(w: &World, code: Option<&str>) { w.server().refuse = code.map(Into::into); }
+fn gate(w: &World, code: Option<&str>) { w.server().gate = code.map(Into::into); }
 fn asks(w: &World) -> usize { w.server().asks.len() }
 /// 收音中說了一句，還沒送出去就被擋
 fn blocked(code: &str) -> World {
@@ -15,6 +15,15 @@ fn blocked(code: &str) -> World {
     gate(&w, Some(code));
     w.until(20.0, "停止收音", |w| !w.mic().on && w.page.phase == Phase::Idle);
     w
+}
+
+/// 接下來這麼久，畫面一直是停好的樣子：不能又說正在收尾，也不能自己收音
+fn stays_stopped(w: &mut World, secs: f64, what: &str) {
+    let end = w.now() + secs;
+    while w.now() < end {
+        w.step();
+        assert_eq!((w.page.phase, w.mic().on), (Phase::Idle, false), "{what}：收音早就停了");
+    }
 }
 
 #[test]
@@ -67,6 +76,11 @@ fn the_end_waits_too() {
         w.desk.end();
         w.run(120.0);
         assert_eq!((w.desk.ending(), w.desk.unsent(), w.problem()), (1, 1, Some(code)), "{code}：結束與最後一句都要留著");
+        stays_stopped(&mut w, 600.0, code);
+        w.crash();
+        w.run(60.0);
+        stays_stopped(&mut w, 600.0, "重開之後");
+        assert_eq!((w.desk.ending(), w.desk.unsent(), w.page.waiting, w.problem()), (1, 1, 1, Some(code)));
         gate(&w, None);
         w.until(60.0, "存好並結束", |w| w.page.phase == Phase::Ended);
         w.all_once(&["最後一句".into()]);
@@ -83,9 +97,36 @@ fn the_end_waits_too() {
         gate(&w, Some(code));
         w.run(120.0);
         assert_eq!((w.desk.ending(), w.server().room(ROOM).ended), (1, 0), "{code}：待送的結束不見了");
+        stays_stopped(&mut w, 600.0, code);
+        assert_eq!((w.desk.ending(), w.problem()), (1, Some(code)));
         gate(&w, None);
         w.until(60.0, "結束", |w| w.page.phase == Phase::Ended);
         assert_eq!(w.server().room(ROOM).ended, 1);
+    }
+}
+
+/// 結束還在等的時候又按開始：不能開麥克風，也不能把結束或字弄丟。剛同意就按也一樣，不會收到一半被結束
+#[test]
+fn starting_again_while_the_end_waits_is_refused() {
+    for code in LATER {
+        for agreed_first in [false, true] {
+            let mut w = World::live();
+            w.say("最後一句", 2.0);
+            gate(&w, Some(code));
+            w.desk.end();
+            w.run(60.0);
+            if agreed_first { gate(&w, None); }
+            w.desk.start(ROOM, None, Lang::ZhTw);
+            if !agreed_first {
+                w.run(5.0);
+                stays_stopped(&mut w, 60.0, code);
+                assert_eq!((w.desk.ending(), w.desk.unsent(), w.problem()), (1, 1, Some(code)));
+                gate(&w, None);
+            }
+            w.until(60.0, "存好並結束", |w| w.page.phase == Phase::Ended);
+            w.all_once(&["最後一句".into()]);
+            assert_eq!((w.server().room(ROOM).ended, w.mic().opens.len(), w.desk.ending()), (1, 1, 0), "{code}：麥克風不能再開");
+        }
     }
 }
 
@@ -145,13 +186,36 @@ fn it_is_not_an_answer_about_the_interview() {
         w.all_once(&["不能不見的一句".into()]);
         assert_eq!(w.server().room(ROOM).ended, 1);
     }
-    // 真的不在了：同意之後問清楚才刪
-    let mut w = blocked("agree_first");
-    w.server().rooms.remove(ROOM);
-    w.run(60.0);
-    assert_eq!(w.desk.unsent(), 1);
-    gate(&w, None);
-    w.until(90.0, "問清楚就刪掉", |w| w.desk.unsent() == 0);
+}
+
+/// 還沒同意時，應徵者撤回、結案、刪除或不再指派：伺服器先說這些，留在電腦上的字馬上刪，不等同意
+#[test]
+fn words_that_can_never_be_saved_do_not_wait_for_agreeing() {
+    type Change = fn(&World);
+    let over: [(&str, Change); 3] = [("no_consent", |w| w.server().room(ROOM).no_consent = true), ("no_consent", |w| w.server().room(ROOM).close()), ("not_found", |w| { w.server().rooms.remove(ROOM); })];
+    for code in LATER {
+        for (n, (said, change)) in over.iter().enumerate() {
+            for end in [false, true] {
+                let mut w = blocked(code);
+                if end { w.desk.end(); w.run(30.0); }
+                change(&w);
+                w.until(60.0, "刪掉沒存的", |w| w.desk.unsent() == 0);
+                w.run(5.0);
+                assert_eq!((w.problem(), w.page.dropped, w.page.waiting, w.shown().len()), (Some(*said), 1, 0, 0), "{code}，第 {n} 種");
+                stays_stopped(&mut w, 60.0, said);
+                assert!(!w.disk().bytes.as_ref().is_some_and(|b| String::from_utf8_lossy(b).contains("還沒送的一句")), "檔案裡還有");
+            }
+        }
+        // 只撤回線上會議：線上收的刪掉
+        let mut w = World::call();
+        w.side_says(interview_audio::Speaker::Theirs, "線上收的一句", 2.0);
+        gate(&w, Some(code));
+        w.until(20.0, "停止收音", |w| !w.mic().on && w.page.phase == Phase::Idle);
+        assert_eq!(w.desk.unsent(), 1);
+        w.server().room(ROOM).no_call = true;
+        w.until(60.0, "刪掉線上收的", |w| w.desk.unsent() == 0);
+        assert_eq!((w.problem(), w.page.dropped, w.stored().len()), (Some("no_call_consent"), 1, 0));
+    }
 }
 
 #[test]

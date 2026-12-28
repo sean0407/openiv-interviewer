@@ -75,13 +75,15 @@ async function app(who: Staff) {
 }
 const ROOM = "app/api/desk/interviews/[id]";
 /** 桌面 App 的一次呼叫，回「狀態 代碼」或「好」。 */
-async function desk(token: string, method: string, route: string, at: { id?: string; line?: string } = {}, body?: unknown) {
+const desk = async (...a: Parameters<typeof ask>) => (await ask(...a)).said;
+/** 同上，也要回來的內容。 */
+async function ask(token: string, method: string, route: string, at: { id?: string; line?: string } = {}, body?: unknown): Promise<{ said: string; json: any }> {
   const m = await load(`../${route}/route.ts`);
   const res: Response = await m[method](new Request(`${SITE}/api/desk`, { method, headers: { authorization: `Bearer ${token}` }, ...(body !== undefined && { body: JSON.stringify(body) }) }), { params: Promise.resolve(at) });
   const json = res.status === 204 ? {} : await res.json();
-  if (res.ok) return "好";
+  if (res.ok) return { said: "好", json };
   assert.equal(json.error.message, MESSAGES[json.error.code], "要有給人看的句子");
-  return `${res.status} ${json.error.code}`;
+  return { said: `${res.status} ${json.error.code}`, json };
 }
 const line = (text = "剛說的一句") => ({ client_id: randomUUID(), speaker: "candidate", text, start_ms: 0, end_ms: 900 });
 /** App 與網頁改說話的人時用的編號，是送字時自己編的那一個。 */
@@ -162,6 +164,8 @@ describe("說明與條款的文字", () => {
     for (const c of ["agree_first", "agree_admin", "legal_missing"]) {
       assert.notEqual(say(c).what, say("沒有這個代碼").what, `app/interviews/words.ts 還沒有 ${c}`);
       assert.match(say(c).what + say(c).next, /收音/, c);
+      assert.match(say(c).next, /字.*留/, `${c}：字還在`);
+      assert.match(say(c).next, /自己送|自動送|自動補送/, `${c}：字在等，好了之後不用人再做什麼`);
     }
     assert.match(MESSAGES.agree_admin!, /管理員/);
   });
@@ -203,7 +207,9 @@ describe("沒有同意之前，伺服器全部擋下，一個字都不存", () =
           let got: string;
           if (path.startsWith("app/api/desk/")) for (const id of [r.id, live.id]) {
             got = await desk(token, method, path.replace(/\/route\.ts$/, ""), { id, line: await spoken(live.id) }, method === "GET" ? undefined : { mode: "room", lines: [line("不該存")], speaker: "unknown" });
-            if (got !== `409 ${want}`) wrong.push(`${method} ${path}：${got}`);
+            // 還沒開始的那一場本來就不能存字、也沒有這一句，先說哪一個都可以
+            const never = id === r.id && path.includes("/lines") ? ["409 not_live", "404 not_found"] : [];
+            if (![`409 ${want}`, ...never].includes(got)) wrong.push(`${method} ${path}：${got}`);
           } else {
             login(c.iv);
             const res: Response = await m[method](new Request(`${SITE}/x`, { method, headers: { origin: SITE, host: new URL(SITE).host, "sec-fetch-site": "same-origin" }, ...(method !== "GET" && { body: JSON.stringify({ tenant: c.tenant, input: { job: c.job, candidate: r.candidate, interview: r.id } }) }) }), { params: Promise.resolve({ id: r.id }) });
@@ -217,6 +223,64 @@ describe("沒有同意之前，伺服器全部擋下，一個字都不存", () =
       assert.deepEqual(await everything(sys), was, "有東西被寫進去");
     });
   }
+
+  for (const [state, want] of Object.entries(GATE)) test(`${state}：App 問的那一場已經不能再記錄，就先說那個，字才會馬上從電腦刪掉`, async () => {
+    const c = await firm(), b = await firm(), token = await app(c.iv), wait = `409 ${want}`, none = "404 not_found";
+    if (state === "等管理員") await agreed(c.iv, "user", V1);
+    type Met = Awaited<ReturnType<typeof meet>>;
+    const set = (item: string) => (r: Met) => k.f.add("consents", { tenant_id: c.tenant, candidate_id: r.candidate, item, granted: false, notice_id: c.notice });
+    // 每一列：發生什麼、[查詢, 存面對面的字, 存線上收的字, 改說話的人, 開始, 結束]；transcript 是查詢回 200 時一定要有的
+    const CASES: [string, (r: Met) => Promise<unknown>, string[]][] = [
+      ["還能記錄", async () => {}, [wait, wait, wait, wait, wait, wait]],
+      ["撤回逐字稿", set("transcript"), ["好", "409 no_consent", "409 no_consent", "409 no_consent", wait, wait]],
+      ["結案", (r) => k.raw.close(c.lead, [r.candidate], [r.id]), ["好", "409 candidate_closed", "409 candidate_closed", "409 candidate_closed", wait, wait]],
+      ["只撤回線上會議", set("call"), [wait, wait, "409 no_call_consent", wait, wait, wait]],
+      ["已經結束", (r) => sys("update iv.interviews set status = 'ended' where id = $1", [r.id]), [wait, "409 not_live", "409 not_live", wait, wait, wait]],
+      ["不再指派給我", (r) => sys("delete from iv.assignments where candidate_id = $1 and account_id = $2", [r.candidate, c.iv.me]), Array(6).fill(none)],
+      ["刪掉了", async (r) => { await k.raw.close(c.lead, [r.candidate], [r.id]); await k.raw.drop(c.lead, r.candidate, (await sys("select name from iv.candidates where id = $1", [r.candidate]))[0]!.name as string); }, Array(6).fill(none)]
+    ];
+    const talk = (way: string) => ({ ...line("不該存"), way });
+    const every = async (id: string, said: string) => [
+      await ask(token, "GET", ROOM, { id }), await ask(token, "POST", `${ROOM}/lines`, { id }, { lines: [talk("room")] }), await ask(token, "POST", `${ROOM}/lines`, { id }, { lines: [talk("call")] }),
+      await ask(token, "PATCH", `${ROOM}/lines/[line]`, { id, line: said }, { speaker: "unknown" }), await ask(token, "POST", `${ROOM}/start`, { id }, { mode: "room" }), await ask(token, "POST", `${ROOM}/end`, { id })
+    ];
+    const met: { what: string; id: string; said: string; want: string[] }[] = [];
+    for (const [what, change, want] of CASES) {
+      const r = await meet(c, "live"), said = await spoken(r.id);
+      await change(r);
+      met.push({ what, id: r.id, said, want });
+    }
+    const theirs = await meet(b, "live"), any = met[0]!.said;
+    met.push({ what: "別家的", id: theirs.id, said: await spoken(theirs.id), want: Array(6).fill(none) }, { what: "不存在的", id: randomUUID(), said: any, want: Array(6).fill(none) });
+
+    if (state === "文字還沒準備好") file.put("{");
+    const was = await everything(sys), wrong: string[] = [], gone = new Set<string>();
+    for (const m of met) {
+      const got = await every(m.id, m.said);
+      got.forEach((g, i) => { if (g.said !== m.want[i]) wrong.push(`${m.what} 第 ${i + 1} 個：${g.said}，要 ${m.want[i]}`); });
+      if (m.want[0] === none) gone.add(JSON.stringify(got.map((g) => g.json)));
+      if (m.want[0] === "好" && got[0]!.said === "好") {
+        const { json } = got[0]!;
+        assert.deepEqual([json.transcript, json.call, json.terms], [false, false, []], `${m.what}：沒同意的人不能拿到資料裡的術語`);
+        assert.deepEqual(Object.keys(json).sort(), ["call", "last_ms", "status", "terms", "transcript"], m.what);
+      }
+    }
+    assert.deepEqual(wrong, []);
+    assert.equal(gone.size, 1, "沒有指派、刪掉、別家的、不存在的，要一字不差，不然問得出有沒有這一場");
+    assert.deepEqual(await everything(sys), was, "有東西被寫進去，或佔住了那一場");
+
+    // 同意之後說的一樣：先說的不是另一套規則
+    file.put(texts());
+    await all(c, c.iv);
+    for (const m of met) {
+      const now = [await desk(token, "GET", ROOM, { id: m.id }), await desk(token, "POST", `${ROOM}/lines`, { id: m.id }, { lines: [talk("room")] }), await desk(token, "POST", `${ROOM}/lines`, { id: m.id }, { lines: [talk("call")] }), await desk(token, "PATCH", `${ROOM}/lines/[line]`, { id: m.id, line: m.said }, { speaker: "unknown" })];
+      now.forEach((x, i) => { if (m.want[i] !== wait) assert.equal(x, m.want[i], `${m.what} 第 ${i + 1} 個`); });
+    }
+
+    // 被登出的還是先說登入
+    await sys("update iv.devices set revoked_at = now() where token_hash = $1", [sha(token)]);
+    for (const m of met) assert.equal(await desk(token, "GET", ROOM, { id: m.id }), "401 signed_out", m.what);
+  });
 
   test("頁面：context() 轉到 /agree；都同意了就照常", async () => {
     const c = await firm(), { context } = await load("../core/session.ts"), to = async (who: Staff) => { login(who); return context().then((x: any) => x.here.tenant_id, (e: Error) => e.message); };
@@ -436,13 +500,17 @@ describe("註冊時就要勾", () => {
   const enter = signup.enter as (d: signup.Deps, token: string | null, code: unknown, agreed?: unknown) => ReturnType<typeof signup.enter>;
   const filled = (agreed?: unknown) => ({ company: "虛構公司", tax: taxId(), email: mailTo(), name: "王測試", ...(agreed !== undefined && { agreed }) }) as signup.Fields;
 
+  /** 輸入驗證碼那一頁沒有勾選框，重新整理沒有用：要叫人回去重新勾選。 */
+  const retick = (error?: string) => { assert.match(error ?? "", /新版.*重新勾選/); assert.doesNotMatch(error!, /重新整理/); };
+
   test("沒勾、舊版、文字沒準備好：不碰資料庫、不寄信、不算次數", async () => {
     const w = world(), was = await everything(sys);
     for (const [agreed, want] of [[undefined, "agree_tick"], ["", "agree_tick"], [null, "agree_tick"], ["on", "agree_changed"], [V2, "agree_changed"], [C1, "agree_changed"], [3, "agree_changed"]] as const) assert.deepEqual(await signup.start(w.d, filled(agreed)), { ok: false, code: want }, String(agreed));
     file.put("{");
     assert.deepEqual(await signup.start(w.d, filled(V1)), { ok: false, code: "signup_off" });
     assert.deepEqual([w.mails, w.hits, await everything(sys)], [[], [], was]);
-    for (const c of ["agree_tick", "agree_changed"]) assert.equal(signup.say(c), MESSAGES[c]);
+    assert.equal(signup.say("agree_tick"), MESSAGES.agree_tick);
+    assert.match(signup.say("agree_changed"), /新版.*勾選/, "填表那一頁");
   });
 
   test("勾了現在這一版就能申請，填的和以前一樣；開通時還不算同意", async () => {
@@ -482,7 +550,9 @@ describe("註冊時就要勾", () => {
       file.put("{");
       assert.deepEqual([(await press()).error, await made(), jar.get(signup.COOKIE)], [signup.say("signup_off"), 0, cookie]);
       file.put(texts(V2, C1));
-      assert.deepEqual([(await press()).error, await made(), jar.get(signup.COOKIE)], [signup.say("agree_changed"), 0, cookie]);
+      const { error } = await press();
+      assert.deepEqual([await made(), jar.get(signup.COOKIE)], [0, cookie]);
+      retick(error);
       await assert.rejects(m.apply(form({ ...f, agreed: V2 })), /redirect \/signup\/code/);
       await assert.rejects(press(), /redirect \/signup\/code/);
       assert.equal(await made(), 1);
@@ -501,7 +571,7 @@ describe("註冊時就要勾", () => {
       await assert.rejects(m.apply(form({ ...f, agreed: V1 })), /redirect \/signup\/code/);
       assert.equal(code(await m.resend(form({ email: f.email }))), "好");
       file.put(texts(V2, C1));
-      assert.equal(code(await m.resend(form({ email: f.email }))), "agree_changed");
+      retick(((await m.resend(form({ email: f.email }))) as Said).error);
       assert.equal(box.mails.length, 2);
     } finally { if (was === undefined) delete (process.env as any).NODE_ENV; else (process.env as Record<string, string>).NODE_ENV = was; delete (globalThis as any).ivSignup; }
   });
