@@ -27,7 +27,7 @@ create table iv.ops_log (
   in_tx xid8 not null default pg_current_xact_id(),
   action text not null check (action in ('orders', 'orders.reveal', 'company', 'company.reveal', 'ai-cost', 'status', 'stuck', 'log',
     'refund', 'company.stop', 'company.start', 'member.stop', 'member.start', 'ai.stop', 'ai.start', 'signup.stop', 'signup.start',
-    'close-refund', 'set-auth', 'invoice-ecpay', 'invoice-hand', 'settle-refund')),
+    'close-refund', 'set-auth', 'invoice-ecpay', 'invoice-hand', 'settle-refund', 'close-deleted')),
   -- 訂單編號、公司代號、公司代號/帳號代號、日期範圍、開關名稱；對不到的寫 unknown，不留原文
   target text check (target ~ '^[A-Za-z0-9./-]{1,80}$'),
   reason text check (length(reason) <= 500),
@@ -51,7 +51,7 @@ alter table iv.ops_switches enable row level security;
 
 -- 等著通知的錯誤，一種一列：固定代碼、次數、時間、訂單編號，沒有錯誤訊息
 create table iv.alerts (
-  code text primary key check (code in ('db_down', 'db_error', 'page_error', 'ai_failed', 'ai_usage_lost', 'mail_failed', 'pay_config', 'pay_error', 'pay_stuck', 'sweep_stopped', 'other')),
+  code text primary key check (code in ('db_down', 'db_error', 'page_error', 'ai_failed', 'ai_usage_lost', 'mail_failed', 'pay_config', 'pay_error', 'pay_stuck', 'pay_deleted', 'sweep_stopped', 'other')),
   count integer not null check (count >= 0),
   first_at timestamptz not null,
   last_at timestamptz not null,
@@ -96,7 +96,10 @@ declare o iv.pay_orders; v_pending bigint; v_used bigint; v_before bigint;
 begin
   select * into o from iv.pay_orders where id = p_order;
   if not found then return 'not_found'; end if;
-  if o.status <> 'paid' then return 'refund_state'; end if;
+  -- 公司開始刪之後不再退：場次帳正在刪或已經沒有了。錢由人到綠界後台處理
+  if o.status <> 'paid' or exists (select 1 from iv.tenants where id = o.tenant_id and status in ('deleting', 'deleted')) then return 'refund_state'; end if;
+  -- 沒加過這一包的場次（公司刪了才收到的錢）：沒有東西可以收回，不能拿別包的來扣
+  if (to_jsonb(o) ->> 'gone_open')::boolean is true or not exists (select 1 from iv.quota_ledger l where l.order_id = o.id and l.kind = 'purchase') then return 'refund_state'; end if;
   if (p_now < o.paid_at + interval '168 hours') is not true then return 'refund_late'; end if;
   v_pending := iv.pending(o.tenant_id);
   select v_pending - coalesce(sum(l.amount) filter (where l.kind = 'use'), 0),
@@ -204,12 +207,13 @@ create function iv.ops_orders(p_run uuid, p_key text) returns table (trade_no te
   created_at timestamptz, paid_at timestamptz, refund_at timestamptz, refunded_at timestamptz, invoice text, invoice_number text, refund_block text, closings jsonb)
 language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 #variable_conflict use_column
-declare l iv.ops_log := iv.ops_use(p_run, array['orders', 'orders.reveal', 'refund', 'close-refund', 'set-auth', 'invoice-ecpay', 'invoice-hand', 'settle-refund'], p_key); v_full boolean := l.action = 'orders.reveal';
+declare l iv.ops_log := iv.ops_use(p_run, array['orders', 'orders.reveal', 'refund', 'close-refund', 'set-auth', 'invoice-ecpay', 'invoice-hand', 'settle-refund', 'close-deleted'], p_key); v_full boolean := l.action = 'orders.reveal';
 begin
-  return query select o.trade_no, o.tenant_id, case when v_full then t.name else iv.ops_mask(t.name) end, case when v_full then o.tax_id else iv.ops_mask(o.tax_id) end,
-    case when v_full then o.buyer_name else iv.ops_mask(o.buyer_name) end, case when v_full then m.email else iv.ops_mask(m.email) end,
+  -- 刪除中、刪完的公司：訂單照樣查得到，但名稱、統編、買受人、Email 都不帶出來，要理由的那一種也一樣
+  return query select o.trade_no, o.tenant_id, case when g.gone then '已刪除的公司' when v_full then t.name else iv.ops_mask(t.name) end, case when g.gone then null when v_full then o.tax_id else iv.ops_mask(o.tax_id) end,
+    case when g.gone then null when v_full then o.buyer_name else iv.ops_mask(o.buyer_name) end, case when g.gone then null when v_full then m.email else iv.ops_mask(m.email) end,
     o.plan, o.credits, o.amount, o.status, o.created_at, o.paid_at, o.refund_at, o.refunded_at, v.status, v.number, iv.pay_refund_why(o.id, now()), case when v_full then o.closings end
-    from iv.pay_orders o join iv.tenants t on t.id = o.tenant_id join iv.memberships m on m.tenant_id = o.tenant_id and m.account_id = o.created_by left join iv.pay_invoices v on v.order_id = o.id
+    from iv.pay_orders o join iv.tenants t on t.id = o.tenant_id cross join lateral (select t.status in ('deleting', 'deleted') as gone) g left join iv.memberships m on m.tenant_id = o.tenant_id and m.account_id = o.created_by left join iv.pay_invoices v on v.order_id = o.id
     where o.trade_no = p_key or (l.action in ('orders', 'orders.reveal') and t.tax_id = p_key) order by o.created_at desc, o.trade_no limit 50;
 end $$;
 -- 一家公司的現況，和它的成員。stopped 是營運停的
@@ -271,15 +275,19 @@ end $$;
 --   refunded-kept  錢退了，但場次已經用掉、收不回來：只記退款，場次不動。夠收回的不能用
 --   not-refunded   錢沒退：維持現在的樣子，只留紀錄
 create function iv.ops_settle_refund(p_run uuid, p_trade_no text, p_how text, p_ecpay_no text, p_paid_at timestamptz) returns integer language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
-declare l iv.ops_log := iv.ops_use(p_run, array['settle-refund'], p_trade_no); o iv.pay_orders; v_paid boolean; v_moved integer := 0;
+declare l iv.ops_log := iv.ops_use(p_run, array['settle-refund'], p_trade_no); o iv.pay_orders; v_paid boolean; v_own boolean; v_moved integer := 0;
 begin
   -- 和退款、扣場、收款同一個順序鎖
   perform 1 from iv.tenants where id = (select tenant_id from iv.pay_orders where trade_no = p_trade_no) for no key update;
   select * into o from iv.pay_orders where trade_no = p_trade_no for no key update;
   if not found then raise exception 'not_found'; end if;
   v_paid := o.status = 'paid';
+  -- 這一包真的加過場次才收得回來，不能拿別包的來扣
+  v_own := exists (select 1 from iv.quota_ledger x where x.order_id = o.id and x.kind = 'purchase');
   -- 還在退的用 close-refund；退完的不用再記
   if o.status in ('refunding', 'refunded') or p_how is null or p_how not in ('refunded', 'refunded-kept', 'not-refunded') or (p_how = 'refunded-kept' and not v_paid) then raise exception 'refund_state'; end if;
+  -- 公司刪了才收到、還沒處理的，用 close-deleted（iv.pay_close_deleted）
+  if v_paid and ((to_jsonb(o) ->> 'gone_open')::boolean is true or (p_how = 'refunded' and not v_own)) then raise exception 'refund_state'; end if;
   if p_how = 'refunded' and not v_paid then
     if (p_ecpay_no ~ '^[A-Za-z0-9]{1,20}$' and p_paid_at between o.created_at - interval '1 day' and now()) is not true or (o.ecpay_no is not null and o.ecpay_no <> p_ecpay_no)
       or exists (select 1 from iv.pay_orders x where x.ecpay_no = p_ecpay_no and x.id <> o.id) then raise exception 'pay_mismatch'; end if;
@@ -289,7 +297,7 @@ begin
   if p_how = 'refunded' and not v_paid then
     update iv.pay_orders set status = 'refunded', ecpay_no = p_ecpay_no, paid_at = p_paid_at, refund_at = now(), refunded_at = now(), tried_at = null where id = o.id;
   elsif v_paid and p_how <> 'not-refunded' then
-    if iv.balance(o.tenant_id) - iv.pending(o.tenant_id) >= o.credits then
+    if v_own and iv.balance(o.tenant_id) - iv.pending(o.tenant_id) >= o.credits then
       if p_how = 'refunded-kept' then raise exception 'refund_state'; end if;
       v_moved := -o.credits;
     elsif p_how = 'refunded' then raise exception 'refund_used';
@@ -349,7 +357,7 @@ create function iv.alert_add(p_batch text, p_items text, p_now timestamptz) retu
 declare i record; a iv.alerts; v_batch uuid := p_batch; v_due boolean := false;
 begin
   for i in
-    select case when x.code in ('db_down', 'db_error', 'page_error', 'ai_failed', 'ai_usage_lost', 'mail_failed', 'pay_config', 'pay_error', 'pay_stuck', 'sweep_stopped') then x.code else 'other' end as code,
+    select case when x.code in ('db_down', 'db_error', 'page_error', 'ai_failed', 'ai_usage_lost', 'mail_failed', 'pay_config', 'pay_error', 'pay_stuck', 'pay_deleted', 'sweep_stopped') then x.code else 'other' end as code,
         x.count, x.first_at, x.last_at, x.mailed,
         case when x.sent_at is not null then least(x.sent_at, p_now) end as sent_at, case when x.trying_at is not null then least(x.trying_at, p_now) end as trying_at, array(select o.trade_no from iv.pay_orders o where o.trade_no = any (x.orders) order by o.trade_no limit 20) as orders
       from jsonb_to_recordset(p_items::jsonb) as x(code text, count integer, first_at timestamptz, last_at timestamptz, orders text[], sent_at timestamptz, trying_at timestamptz, mailed uuid)
