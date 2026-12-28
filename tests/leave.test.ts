@@ -658,8 +658,9 @@ describe("資料庫檔", () => {
         await fresh.tx((q) => script(q, up));
         assert.deepEqual(await fresh.tx(rules), first);
         await fresh.tx((q) => script(q, down)); assert.deepEqual(await fresh.tx(rules), plain); await fresh.tx((q) => script(q, up));
+        await o.asks(x); // 回復時不見了，再要求一次
       }
-      await o.asks(x); await o.due(x); await l.sweep(o.job(), null);
+      await o.due(x); await l.sweep(o.job(), null);
       await refused(fresh.tx((q) => script(q, down)), ["company_deleted"]);
       assert.deepEqual(await fresh.tx(rules), first, "拒絕時什麼都沒動");
     } finally { await fresh.end(); }
