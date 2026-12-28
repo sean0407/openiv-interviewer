@@ -9,13 +9,13 @@ import type { Page } from "../../../core/live.ts";
 import { finish, fixSpeaker, manual } from "../actions.ts";
 import css from "../interviews.module.css";
 import { together, type Lang, type Said, type Side, type Way } from "../state.ts";
-import { clock, PHASE, say, saySide, SPEAKER, STATUS, TONE, WAY } from "../words.ts";
-import { invoke, keepWay, lastWay, useInApp, useLive, useMicrophones, useRoom, type Check } from "./bridge.ts";
+import { clock, PHASE, say, saySide, SPEAKER, STATUS, TONE, WAITING, WAY } from "../words.ts";
+import { invoke, keepWay, lastWay, UNKNOWN, useInApp, useLive, useMicrophones, useRoom, type Check } from "./bridge.ts";
 
 const NOW: [Speaker, string, string][] = [["candidate", "應徵者", "1"], ["interviewer", "我", "2"], ["unknown", "不確定", "0"]];
 const LANGS: [Lang, string][] = [["zh-TW", "中文"], ["en-US", "英文"]];
 /** 這些狀況收不了音，要讓人可以改用手動。 */
-const STUCK = ["no_consent", "no_call_consent", "no_interviews_left", "no_permission", "no_device", "no_sound_permission", "no_sound_device", "no_model", "hearing_failed"];
+const STUCK = ["no_consent", "no_call_consent", "no_interviews_left", "no_permission", "no_device", "no_sound_permission", "no_sound_device", "no_model", "hearing_failed", UNKNOWN];
 const SIDES: Side[] = ["candidate", "interviewer"];
 
 const One = memo(function One({ line: l, speaker, fix }: { line: Said; speaker: Speaker; fix?: (line: string, to: Speaker) => void }) {
@@ -101,7 +101,7 @@ function End({ id, live }: { id: string; live?: () => void }) {
 export function Room({ interview: i, name, stored, children }: { interview: Pick<Page, "id" | "status" | "mode" | "mine" | "active" | "transcript" | "call">; name: string; stored: Line[]; children: ReactNode }) {
   const { id } = i, inApp = useInApp(), router = useRouter(), tenant = useContext(Tenant);
   useRoom(id);
-  const live = useLive(inApp === true), { check, recheck } = useMicrophones(inApp === true && i.mine);
+  const live = useLive(inApp === true), { check, unsure, busy: checking, recheck } = useMicrophones(inApp === true && i.mine);
   const [mic, setMic] = useState(""), [picked, setPicked] = useState<Lang | null>(null), [chosen, choose] = useState<Way | null>(null), [failed, setFailed] = useState<string | null>(null);
   const own = live?.interview === id, phase = live?.phase ?? "idle", running = phase === "starting" || phase === "listening" || phase === "stopping";
   const busy = own && running, over = i.status === "ended" || (own && phase === "ended"), partial = own ? live.partial : "", partials = (own && live.partials) || [];
@@ -113,6 +113,25 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
     setFailed(null);
     return invoke<unknown>(name, args).catch(() => setFailed("App 沒有回應，這次沒有完成。請再試一次。"));
   }, []);
+
+  // 連按只送一次。開始：選的一樣、App 的狀態也還沒變（最多等 1 秒），就是同一次
+  const started = useRef<{ live: typeof live; what: string; at: number } | null>(null), asking = useRef(false), [silent, setSilent] = useState<"mic" | "sound" | null>(null);
+  const start = (args: Record<string, unknown>) => {
+    const was = started.current, at = performance.now(), what = JSON.stringify(args);
+    if (was && was.live === live && was.what === what && at - was.at < 1000) return;
+    started.current = { live, what, at };
+    send("live_start", args);
+  };
+  // 問權限要等人在系統視窗回答，可能很久
+  const allow = async (what: "mic" | "sound") => {
+    if (asking.current) return;
+    asking.current = true;
+    setFailed(null);
+    setSilent(null);
+    await invoke("live_ask", what === "sound" ? { what } : {}).catch((e) => e === UNKNOWN ? setSilent(what) : setFailed("App 沒有回應，這次沒有完成。請再試一次。"));
+    asking.current = false;
+    recheck(true);
+  };
 
   // 線上會議照聲音從哪裡來就知道是誰，不用選
   const call = busy && live.way === "call";
@@ -164,11 +183,13 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
   // App 沒有說 sound（舊版，或還沒開放線上會議）就只有面對面。這一場已經開始就照它的方式，不然照上次選的
   const both = check?.sound !== undefined, used = begun ? live.way ?? i.mode : i.mode;
   const way: Way = !both ? "room" : chosen ?? (status === "live" && used !== "manual" ? used : lastWay());
-  // 線上會議才有的狀況，選回面對面就不用再說；刪了幾句還是要說
-  const past = !busy && chosen === "room" && (told === "no_sound_permission" || told === "no_sound_device" || (told === "no_call_consent" && !live?.dropped)), problem = past ? null : told;
+  // 線上會議才有的狀況，選回面對面就不用再說；刪了幾句還是要說。麥克風也還不知道時沒有「開始收音」可以按，由操作區說
+  const past = !busy && chosen === "room" && (told === "no_sound_permission" || told === "no_sound_device" || (told === UNKNOWN && live?.way === "call" && check?.access === "granted") || (told === "no_call_consent" && !live?.dropped)), problem = past || (told === UNKNOWN && !check) ? null : told;
   // 線上會議要另外同意；只說不能用，不說是誰不同意
   const callable = i.call && told !== "no_call_consent", barred = canStart && agreed && way === "call" && !callable;
-  const online = canStart && agreed && way === "call" && callable, deaf = online && check?.access === "granted" && check.sound !== "granted";
+  const online = canStart && agreed && way === "call" && callable, deaf = online && check?.access === "granted" && check.sound !== "granted" && check.sound !== "unknown";
+  // 還不知道就照樣可以按開始：App 會先問清楚才收
+  const maybe = online && check?.access === "granted" && check.sound === "unknown", lost = canStart && agreed && !check && unsure;
   // 被登出是整台電腦的事，看別場的時候也不能說成過期
   const revoked = live?.revoked ?? live?.problem === "revoked", signedOut = revoked || live?.sending === "signed_out", expired = revoked ? "revoked" : "signed_out";
   const code = problem === "signed_out" ? expired : problem ?? (denied ? "no_permission" : signedOut ? expired : null);
@@ -178,9 +199,10 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
   else if (asked?.old && !failing) ask({ ...asked, old: false });
   const said = code ? say(code, live?.dropped) : null;
   const settings = code === "no_permission" ? "mic" : deaf || code === "no_sound_permission" ? "sound" : null, signIn = signedOut || code === "signed_out";
-  const byHand = canStart && status === "planned" && (!agreed || denied || deaf || barred || (problem !== null && STUCK.includes(problem)));
+  const byHand = canStart && status === "planned" && (!agreed || denied || deaf || barred || lost || (problem !== null && STUCK.includes(problem)));
   // App 裡有這一場就由它結束；沒有的話（例如別台電腦開始的）直接跟公司說
   const end = i.mine && !over && (own || status === "live") && <End id={id} live={own && i.mode !== "manual" ? () => send("live_end") : undefined} />;
+  const quiet = (silent === "mic" && check?.access === "not_asked") || (silent === "sound" && deaf);
   const waiting = live && (own || !running) && live.waiting > 0 && (
     own && !active ? `已經結案，還沒存的 ${live.waiting} 句不會再存，${signedOut ? "重新登入、確認過之後" : "連上網路後"}就會從這台電腦刪掉。`
       : live.sending === "offline" ? `連不上公司網站，${live.waiting} 句還沒存。連上後會自動補送，先不要關掉 App。`
@@ -205,10 +227,11 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
       </section>
       {/* 平常整塊貼在底部；視窗很矮時只有 panel 貼著，紅字跟著內容捲（見 CSS），按鈕才不會被擠出去，也不會蓋住名字 */}
       <div className={css.foot}>
-        {(said || failed) && (
+        {(said || failed || quiet) && (
           <div role="alert" className={`note bad ${css.alert}`}>
             {said && <p><strong>{said.what}</strong>{said.next}</p>}
             {failed && <p>{failed}</p>}
+            {quiet && <p>{WAITING.ask}</p>}
           </div>
         )}
         <div className={css.panel}>
@@ -216,7 +239,7 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
           {(settings || signIn) && <div className={css.buttons}>
             {signIn && <button type="button" onClick={() => send("desk_sign_in")}>重新登入</button>}
             {settings && <button type="button" onClick={() => send("desk_settings", settings === "sound" ? { what: "sound" } : undefined)}>打開系統設定</button>}
-            {(denied || deaf) && <button type="button" onClick={recheck}>我改好了</button>}
+            {(denied || deaf) && <button type="button" onClick={() => recheck()}>我改好了</button>}
           </div>}
           {controls()}
         </div>
@@ -256,6 +279,7 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
       {waiting && <p>{waiting}</p>}
       {running ? <p>App 正在收另一場面試。<Link href={`/interviews/${live!.interview}`}>回到那一場</Link>，停止之後才能開始這一場。</p>
         : !agreed ? <p>{problem !== "no_consent" && "應徵者還沒有同意逐字稿，所以不能收音。請應徵者先用他的連結同意，再重新整理這一頁。"}{status === "planned" && "也可以改用手動記錄，不扣場數，但這一場之後就不能再收音。"}</p>
+        : lost ? <p role="status">{WAITING.check}</p>
         : !check || !live ? <p role="status">正在檢查麥克風…</p>
         : check.access === "not_asked" ? <p>收音之前，要先允許 OpenSaid 使用麥克風。按下面的按鈕後，電腦會再問你一次。聲音只用來轉成文字，不會存成檔案。</p> : null}
       {hears && live && <div className={css.setup}>
@@ -268,10 +292,12 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
       {barred && told !== "no_call_consent" && <p>這一場目前不能用線上會議收音。可以把收音方式改成「面對面」，或{status === "planned" ? "改用手動記錄" : "自己做筆記"}，不影響應徵。</p>}
       {/* 視窗很矮時上面的說明會被蓋住，最要緊的一句放在按鈕旁邊；已經有紅字就不放，不然按鈕會被擠出去 */}
       {hears && live && online && (deaf || !said) && <p className={css.side}>{deaf ? "系統會寫成「螢幕錄製」，只收聲音，不錄畫面。" : "會收到這台電腦播放的所有聲音，不只是會議。"}</p>}
+      {hears && maybe && code !== UNKNOWN && <p role="status" className={css.side}>{WAITING.sound}</p>}
       <div className={css.buttons}>
-        {ready && live && <button type="button" className="main" onClick={() => send("live_start", { interview: id, mic: check.microphones.some((m) => m.id === mic) ? mic : null, lang, ...(both && { way }) })}>開始收音</button>}
-        {agreed && !running && check?.access === "not_asked" && <button type="button" className="main" onClick={() => send("live_ask").then(recheck)}>允許使用麥克風</button>}
-        {deaf && <button type="button" className="main" onClick={() => send("live_ask", { what: "sound" }).then(recheck)}>允許收電腦的聲音</button>}
+        {ready && live && <button type="button" className="main" onClick={() => start({ interview: id, mic: check.microphones.some((m) => m.id === mic) ? mic : null, lang, ...(both && { way }) })}>開始收音</button>}
+        {agreed && !running && check?.access === "not_asked" && <button type="button" className="main" onClick={() => allow("mic")}>允許使用麥克風</button>}
+        {deaf && <button type="button" className="main" onClick={() => allow("sound")}>允許收電腦的聲音</button>}
+        {(lost || (hears && maybe)) && <button type="button" className={lost ? "main" : undefined} onClick={() => recheck()}>{checking ? "正在檢查…" : "再檢查一次"}</button>}
         {byHand && <Manual id={id} />}
         {end}
       </div>

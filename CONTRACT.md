@@ -192,7 +192,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 | 指令 | 做什麼 |
 |---|---|
 | `live_state` | 完整狀態（欄位見下） |
-| `live_check` → `{access: "granted"／"denied"／"not_asked", sound: 同左, microphones: [{id, name, is_default}]}`、`live_ask {what?}` → `access` | 看權限與麥克風，`sound` 是電腦播放的聲音；`live_ask` 會跳出系統視窗，只能在使用者按下按鈕後叫。`what` 是 `mic`（沒給也是）或 `sound` |
+| `live_check` → `{access: "granted"／"denied"／"not_asked", sound: 同左／"unknown", microphones: [{id, name, is_default}]}`、`live_ask {what?}` → `access` | 看權限與麥克風，`sound` 是電腦播放的聲音，`unknown` 是系統還沒回答；兩個指令問不到時回錯誤 `permission_unknown`，見「系統還沒回答權限」；`live_ask` 會跳出系統視窗，只能在使用者按下按鈕後叫。`what` 是 `mic`（沒給也是）或 `sound` |
 | `live_start {interview, mic, lang, way?}`、`live_stop`、`live_end` | `mic: null` 是系統預設；`lang` 是 `zh-TW` 或 `en-US`；`way` 是 `room`（沒給也是）或 `call`，其他的拒絕。都馬上回，結果看狀態 |
 | `live_speaking {speaker}`、`live_fix {clientId, speaker}`、`live_lang {lang}` | 現在誰在說話、改某一句、換語言 |
 | `desk_sign_in`、`desk_settings {what?}` | 用系統瀏覽器登入、打開系統的麥克風設定；`what: "sound"` 是電腦聲音那一頁 |
@@ -211,7 +211,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 - 事件的 `lines` 只有新增或改過的句子，`gone` 是作廢的 `client_id`（換語言會重聽最後幾秒）。`seq` 每次加 1，跳號就重新叫 `live_state`。先聽事件再要狀態。
 - `lines` 是 `{client_id, speaker, text, start_ms, end_ms, saved}`；`phase` 是 `idle／starting／listening／stopping／ended`；`sending` 是 `ok／offline／signed_out`；`waiting` 是還沒存的句數。
 - `way`、`partials`、`sides` 見「線上會議」；舊版 App 沒有這三個，網頁就照面對面顯示。
-- `problem`：`no_permission`、`no_device`、`no_sound_permission`、`no_sound_device`（後兩個是電腦的聲音）、`no_model`、`hearing_failed`、`missed`（停止時漏了一點）、`slept`、`lang_failed`、`no_consent`（`dropped` 是刪掉幾句）、`no_call_consent`（沒有線上會議的同意，`dropped` 同上）、`consent_unknown`（線上會議 2 分鐘問不到同意）、`offline`（開始不了）、`signed_out`、`revoked`（這台被登出了）、`still_open`（停下來再查，發現還能記錄）、`no_interviews_left`，或伺服器代碼原樣（`other_device` 是另一台電腦正在收這一場；`taken_over` 是中途有另一台接手過，現在沒有人在收）。每一種都要說發生什麼、接下來怎麼做，已有的字留在畫面上。
+- `problem`：`no_permission`、`permission_unknown`（按了開始，系統 3 秒內沒回答能不能收音，沒有開始）、`no_device`、`no_sound_permission`、`no_sound_device`（後兩個是電腦的聲音）、`no_model`、`hearing_failed`、`missed`（停止時漏了一點）、`slept`、`lang_failed`、`no_consent`（`dropped` 是刪掉幾句）、`no_call_consent`（沒有線上會議的同意，`dropped` 同上）、`consent_unknown`（線上會議 2 分鐘問不到同意）、`offline`（開始不了）、`signed_out`、`revoked`（這台被登出了）、`still_open`（停下來再查，發現還能記錄）、`no_interviews_left`，或伺服器代碼原樣（`other_device` 是另一台電腦正在收這一場；`taken_over` 是中途有另一台接手過，現在沒有人在收）。每一種都要說發生什麼、接下來怎麼做，已有的字留在畫面上。
 
 - `revoked` 是這台電腦被登出了，重新登入後才變回 `false`；按「結束面試」、看別場、`problem` 換成別的都不影響它。畫面用它分辨「被登出」和「登入過期」；舊版 App 沒有這個欄位，就照 `problem` 看。
 - 它前面的五個欄位是整台電腦的，不分哪一場，也不帶任何內容：`others` 是別的帳號或公司還沒送出的句數、`others_ending` 是別的帳號或公司還沒送出的「結束面試」場數；`expiring` 是 24 小時內會因為滿 7 天被刪的句數、`expired` 是已經因此刪掉的句數（下次開始收音或登出後歸零），這兩個每個帳號的都算；`unkept` 是 `true` 時，這台電腦存不了未送出的字。
@@ -250,9 +250,15 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 **開始前的權限**
 - 順序：麥克風 → 電腦的聲音 → 查這一場（同意）→ 伺服器開始 → 最後才開兩路。少一樣就都不開，**不可以默默只收一路**。
 - 兩路都準備好（`Ready`）才算開始：之前 `phase` 是 `starting`、`sides` 是 `null`，聽到的都不要。這之前任何一路不能用，兩路都關、這次不算開始收音，`problem` 說是哪一路。公司那邊若已開始，照原本的規則可以改用面對面接著同一場，開始時間不變、不多扣場。
-- 電腦的聲音只在選了線上會議、而且逐字稿與線上會議都已經同意時才談。不是 `granted` 就不給「開始收音」，改給「允許收電腦的聲音」（按了才跳系統視窗）、「打開系統設定」、「我改好了」。要先說系統會寫成「螢幕錄製」、我們只收聲音，允許後可能要關掉 App 再打開。「系統會寫成『螢幕錄製』，只收聲音」這一句按鈕旁也要有，360×480 看得到。拒絕的人還是可以改選面對面，或改用手動。
+- 電腦的聲音只在選了線上會議、而且逐字稿與線上會議都已經同意時才談。`denied`、`not_asked` 就不給「開始收音」，改給「允許收電腦的聲音」（按了才跳系統視窗）、「打開系統設定」、「我改好了」。要先說系統會寫成「螢幕錄製」、我們只收聲音，允許後可能要關掉 App 再打開。「系統會寫成『螢幕錄製』，只收聲音」這一句按鈕旁也要有，360×480 看得到。拒絕的人還是可以改選面對面，或改用手動。
 - Mac 分不出「沒問過」和「拒絕了」，都是 `denied`，所以兩種都放同樣三個按鈕。Windows 沒有這個權限，元件回 `granted`，自然就不會問。
-- 不是 `granted` 卻叫 `live_start`：`problem` 是 `no_sound_permission`，不問伺服器。
+- **系統還沒回答權限**：App 最多等 3 秒，問不到就說不知道，不是沒有權限，畫面不可以說成被拒絕。晚到的答案到了，App 讓網頁收到一次 `focus`，網頁重看；`problem` 由 App 自己收掉或換成別的。**不管哪一種都不自己開始收音**，要人再按。
+  - `live_check` 回錯誤 `permission_unknown`（麥克風或清單問不到）：不停在「正在檢查」，說等幾秒，給「再檢查一次」與「改用手動記錄」，沒有「開始收音」。之前已經知道可以收，就照舊能按。
+  - `sound` 是 `unknown`：可以選線上會議、可以按「開始收音」（App 會先問清楚才收），旁邊說還沒確認，也給「再檢查一次」。
+  - `live_ask` 回錯誤 `permission_unknown`：說請等幾秒、再按一次同一個按鈕。
+  - `problem` 是 `permission_unknown`：說等幾秒再按「開始收音」。
+  - 「開始收音」、兩個「允許」、「再檢查一次」連按只送一次。
+- 不是 `granted`（也不是還不知道）卻叫 `live_start`：`problem` 是 `no_sound_permission`，不問伺服器。
 - 收音沒有在進行時，選回面對面之後，`no_sound_permission`、`no_sound_device` 與沒有刪字的 `no_call_consent` 的紅字和「打開系統設定」都要消失；麥克風的狀況照樣顯示。
 
 **其中一路有狀況**：收音中 `sides` 是 `{candidate, interviewer}`，面對面或沒在收音時是 `null`。每一路是 `ok`、`quiet`，或停掉的原因 `no_permission`、`no_device`、`no_model`、`hearing_failed`。

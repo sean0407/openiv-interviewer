@@ -5,6 +5,7 @@ type Said = { what: string; next: string };
 
 const SAY: Record<string, Said> = {
   no_permission: { what: "OpenSaid 沒有使用麥克風的權限，所以沒有收音。", next: "請打開系統設定，在「隱私權與安全性」的「麥克風」允許 OpenSaid，再回來按「開始收音」。" },
+  permission_unknown: { what: "電腦還沒回答能不能收音，所以還沒開始。", next: "請等幾秒，再按一次「開始收音」。一直這樣的話，請關掉 OpenSaid 再打開，或改用手動記錄。" },
   no_device: { what: "找不到麥克風，或麥克風被拔掉了，收音已經停止。", next: "請接上麥克風，或改選另一支麥克風，再按「開始收音」。" },
   no_sound_permission: { what: "OpenSaid 沒有收電腦聲音的權限，所以沒有收音。", next: "請按「打開系統設定」，在「螢幕錄製與系統錄音」允許 OpenSaid。OpenSaid 只收聲音，不會錄畫面。改好後可能要關掉 OpenSaid 再打開。也可以改選「面對面」或用手動記錄。" },
   no_sound_device: { what: "收不到電腦播放的聲音，收音已經停止。", next: "請確認電腦的喇叭或耳機接好、選對了，再按「開始收音」。" },
@@ -30,6 +31,13 @@ const SAY: Record<string, Said> = {
   taken_over: { what: "另一台電腦接手過這場面試，所以這台沒有在收音。", next: "要繼續請再按「開始收音」。這台已經有的字會照樣存到公司。" }
 };
 const OTHER: Said = { what: "發生沒有預期的狀況，收音可能已經停止。", next: "已經有的字都還在。請再試一次，還是不行就改用手動記錄。" };
+
+/** 系統還沒回答，不是沒有權限：都要說等一下、按哪個鈕再試。 */
+export const WAITING = {
+  check: "電腦還沒回答能不能用麥克風，請等幾秒。有答案時這裡會自己更新，也可以按「再檢查一次」。",
+  sound: "還沒確認能不能收電腦的聲音。按「開始收音」會先確認，也可以按「再檢查一次」。",
+  ask: "電腦還沒回答。請等幾秒，有答案時這裡會自己更新；沒有的話，請再按一次同一個按鈕。"
+} as const;
 
 /** dropped：還沒存就刪掉的句數。撤回同意、結案時會刪；送字時才發現這一場不在了（應徵者已刪除，或不再指派給我）也會刪。 */
 export function say(code: string, dropped = 0): Said {

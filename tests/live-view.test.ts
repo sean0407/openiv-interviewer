@@ -44,7 +44,7 @@ test("公司存的加上 App 裡的：同一句只出現一次、照時間排；
   assert.equal(ids(together("a", [], live({ lines: [line("y", 5), line("x", 5)] }))), ids(together("a", [], live({ lines: [line("x", 5), line("y", 5)] }))));
 });
 /** 桌面 App 會說的每一種狀況，見 CONTRACT.md。 */
-const CODES = ["no_permission", "no_device", "no_model", "hearing_failed", "missed", "slept", "lang_failed", "no_consent", "offline", "signed_out", "no_interviews_left", "interview_ended", "not_live", "candidate_closed", "already_started", "not_found", "other_device", "taken_over", "still_open", "revoked"];
+const CODES = ["no_permission", "no_device", "no_model", "hearing_failed", "missed", "slept", "lang_failed", "no_consent", "offline", "signed_out", "no_interviews_left", "interview_ended", "not_live", "candidate_closed", "already_started", "not_found", "other_device", "taken_over", "still_open", "revoked", "permission_unknown"];
 test("每一種狀況都說發生什麼、接下來怎麼做；不露出代碼", async () => {
   const { say } = await words(), seen = new Set<string>();
   for (const code of [...CODES, "something_new"]) {
@@ -58,6 +58,10 @@ test("每一種狀況都說發生什麼、接下來怎麼做；不露出代碼",
   assert.equal(seen.size, CODES.length + 1, "不同的狀況要說得出差別");
   assert.match(say("no_permission").next, /系統設定|允許/);
   assert.match(say("no_device").next, /麥克風/);
+  // 還不知道，不是沒有權限
+  const late = say("permission_unknown");
+  assert.match(late.next, /等幾秒.*「開始收音」/);
+  assert.doesNotMatch(late.what + late.next, /拒絕|沒有[^。]*權限|不允許/);
   assert.match(say("slept").next, /繼續|開始收音/);
   assert.match(say("no_interviews_left").next, /手動/);
   assert.match(say("signed_out").next, /登入/);

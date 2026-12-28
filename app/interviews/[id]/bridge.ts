@@ -1,6 +1,6 @@
 "use client";
 // 和桌面 App 的外殼說話。指令見 CONTRACT.md「網頁叫得動的指令」；沒有 __TAURI__ 就是一般瀏覽器。
-import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { apply, type Live, type Way } from "../state.ts";
 
 type Tauri = {
@@ -8,8 +8,10 @@ type Tauri = {
   event: { listen: <T>(name: string, f: (e: { payload: T }) => void) => Promise<() => void> };
 };
 type Access = "granted" | "denied" | "not_asked";
-/** sound：能不能收電腦播放的聲音；舊版 App 沒有這一項，也就不能收線上會議。 */
-export type Check = { access: Access; sound?: Access; microphones: { id: string; name: string; is_default: boolean }[] };
+/** 系統幾秒內沒有回答能不能收音：live_check、live_ask 回這個錯誤，problem 也會是它。還不知道，不是沒有權限。 */
+export const UNKNOWN = "permission_unknown";
+/** sound：能不能收電腦播放的聲音，unknown 是系統還沒回答；舊版 App 沒有這一項，也就不能收線上會議。 */
+export type Check = { access: Access; sound?: Access | "unknown"; microphones: { id: string; name: string; is_default: boolean }[] };
 const tauri = () => (window as unknown as { __TAURI__?: Tauri }).__TAURI__;
 export const invoke = <T,>(name: string, args: Record<string, unknown> = {}) => tauri()!.core.invoke<T>(name, args);
 
@@ -64,16 +66,36 @@ export function useLive(on: boolean): Live | null {
   return live;
 }
 
-/** 麥克風權限與清單；回到視窗時再看一次（可能剛在系統設定改過，或剛接上麥克風）。不會跳出系統視窗。 */
+/**
+ * 麥克風權限與清單；回到視窗時再看一次（可能剛在系統設定改過，或剛接上麥克風；App 等到晚到的答案時也送 focus）。不會跳出系統視窗。
+ * unsure：最近一次問不到。那時只留著「可以收」的舊答案，別的可能已經改了，不能再照著說。
+ */
 export function useMicrophones(on: boolean) {
-  const [check, set] = useState<Check | null>(null), [again, setAgain] = useState(0);
+  const [check, set] = useState<Check | null>(null), [unsure, setUnsure] = useState(false), [busy, setBusy] = useState(false);
+  const look = useRef((_new: boolean) => {});
   useEffect(() => {
     if (!on) return;
-    let here = true;
-    const look = () => { invoke<Check>("live_check").then((c) => { if (here) set(c); }, () => {}); };
-    look();
-    window.addEventListener("focus", look);
-    return () => { here = false; window.removeEventListener("focus", look); };
-  }, [on, again]);
-  return { check, recheck: () => setAgain((n) => n + 1) };
+    let here = true, asking = false, again = false;
+    // 一次只問一個。問到一半有新的事（changed），那個答案可能是舊的，問完再問一次；只是又按了一下就不用
+    const run = async (changed: boolean) => {
+      if (asking) { again ||= changed; return; }
+      asking = true;
+      setBusy(true);
+      do {
+        again = false;
+        const c = await invoke<Check>("live_check").catch(() => null);
+        if (!here) return;
+        set((was) => c ?? (was?.access === "granted" ? was : null));
+        setUnsure(!c);
+      } while (again);
+      asking = false;
+      setBusy(false);
+    };
+    const focused = () => { run(true); };
+    look.current = run;
+    focused();
+    window.addEventListener("focus", focused);
+    return () => { here = false; look.current = () => {}; window.removeEventListener("focus", focused); };
+  }, [on]);
+  return { check, unsure, busy, recheck: useCallback((changed = false) => look.current(changed), []) };
 }

@@ -6,6 +6,8 @@
 //   沒有電腦聲音的權限   按鈕「允許收電腦的聲音」「打開系統設定」「我改好了」，沒有「開始收音」；隨時改得回面對面
 //   沒有電腦聲音的權限時，按鈕旁邊也要有「系統會寫成『螢幕錄製』」這一句，360x480 也看得到
 //   沒有線上會議的同意   （i.call 不是 true）選了線上會議就沒有「開始收音」，也不問電腦聲音的權限；說法中性，提示面對面或手動；隨時改得回面對面
+//   系統還沒回答權限     （live_check 或 live_ask 回錯誤 permission_unknown、sound 是 unknown、problem 是 permission_unknown）說等一下、按哪個鈕再試，不說成沒有權限；
+//                        live_check 失敗有按鈕「再檢查一次」；sound 是 unknown 時照樣有「開始收音」，旁邊說還沒確認；App 送 focus 就自己更新，絕不自己開始收音
 //   線上會議收音中       沒有「現在誰在說話」；其中一路有狀況就用 role=status 說是誰的聲音、怎麼辦
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -23,12 +25,14 @@ const CALL = `${BRIDGE};(() => {
   Object.assign(app, { sound: "granted", ask: "granted" });
   Object.assign(app.state, { way: "room", partials: [], sides: null });
   window.__TAURI__.core.invoke = async (name, args = {}) => {
+    // 系統卡住：等一下才說問不到（真的是 3 秒）
+    if ((name === "live_check" && app.stuck) || (name === "live_ask" && app.stuck_ask)) { app.calls.push([name, args]); await new Promise((r) => setTimeout(r, 600)); throw "permission_unknown"; }
     if (name === "live_ask" && args.what === "sound") { app.calls.push([name, args]); return (app.sound = app.ask); }
     const r = await was(name, args);
     return name === "live_check" ? { ...r, sound: app.sound } : r;
   };
 })()`;
-type App = { calls: [string, Record<string, unknown>][]; push: (more: object) => void; sound: string };
+type App = { calls: [string, Record<string, unknown>][]; push: (more: object) => void; sound: string; access: string; stuck?: boolean; stuck_ask?: boolean };
 const push = (page: Page, more: object) => page.evaluate((m) => (window as unknown as { app: App }).app.push(m), more);
 const calls = (page: Page, name: string) => page.evaluate((n) => (window as unknown as { app: App }).app.calls.filter((c) => c[0] === n).map((c) => c[1]), name);
 const until = async (what: string, ok: () => Promise<boolean>) => { for (let i = 0; !(await ok()); i++) { assert.ok(i < 80, `等不到：${what}`); await new Promise((r) => setTimeout(r, 100)); } };
@@ -416,6 +420,127 @@ async function call(t: Pages) {
       await push(page, { gone: await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("[data-line]")].map((e) => e.dataset.line)) });
     }
     assert.ok(!bad.length, bad.join("；"));
+  });
+
+  await step("15 系統還沒回答能不能收音：說等一下、可以再試，不說成沒有權限；晚到的答案自己更新，不自己開始；連按只送一次", async () => {
+    const id = await meet("權限還沒回答"), BLAME = /拒絕|沒有[^。]*權限|沒有預期|沒有回應|不允許|[a-z]+_[a-z]+/;
+    const set = (page: Page, more: object) => page.evaluate((m) => { Object.assign((window as unknown as { app: App }).app, m); }, more);
+    /** App 等到晚到的答案時做的事 */
+    const late = (page: Page, more: object) => page.evaluate((m) => { Object.assign((window as unknown as { app: App }).app, m); window.dispatchEvent(new Event("focus")); }, more);
+    const five = (page: Page, name: string) => button(page, name).evaluate((b) => { for (let i = 0; i < 5; i++) (b as HTMLButtonElement).click(); });
+    const main = (page: Page) => page.locator("main").innerText(), rest = (page: Page) => page.waitForTimeout(900);
+    const sizes = async (page: Page, name: string, buttons: string[], text: RegExp) => {
+      await t.look(page, name);
+      await small(page, name, buttons);
+      for (const [width, height] of [[320, 480], [360, 480], [375, 480], [360, 560]] as const) for (const [where, wheel] of [["top", -9000], ["end", 9000]] as const) {
+        await page.setViewportSize({ width, height });
+        await page.mouse.move(100, 60);
+        await page.mouse.wheel(0, wheel);
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: `shots/${name}-${where}-${width}x${height}.png` });
+        for (const b of buttons) assert.ok(await button(page, b).evaluate((e) => { const r = e.getBoundingClientRect(), mid = (r.left + r.right) / 2; return [r.top + 4, r.bottom - 4].every((y) => { const top = y >= 0 && y <= innerHeight ? document.elementFromPoint(mid, y) : null; return !!top && e.contains(top); }); }), `${name} ${where} ${width}x${height}：按不到「${b}」`);
+        if (where === "top") assert.ok(await page.locator("h1").evaluate((e) => { const r = e.getBoundingClientRect(); return [r.top + 4, r.bottom - 4].every((y) => e.contains(document.elementFromPoint(r.left + 8, y))); }), `${name} ${width}x${height}：名字被蓋住`);
+        // 很矮時紅字跟著內容捲，捲到底就要整句看得到
+        if (where === "end") assert.ok(await page.getByText(text).evaluateAll((all) => all.some((e) => [...e.getClientRects()].every((r) => [r.top + 3, r.bottom - 3].every((y) => { const top = y >= 0 && y <= innerHeight ? document.elementFromPoint(r.left + 3, y) : null; return !!top && (e.contains(top) || top.contains(e)); })))), `${name} ${width}x${height}：看不到說明`);
+      }
+      await page.setViewportSize({ width: 1100, height: 760 });
+    };
+
+    // 麥克風都還不知道
+    for (const how of ["按鈕", "晚到的答案"]) {
+      const page = await open(id, "window.app.stuck = true");
+      await page.getByText("正在檢查麥克風…").waitFor();
+      await button(page, "再檢查一次").waitFor();
+      assert.equal(await page.getByText("正在檢查麥克風…").count(), 0);
+      await page.getByText(/還沒回答.*等/).waitFor();
+      assert.doesNotMatch(await main(page), BLAME);
+      assert.equal(await button(page, "開始收音").count(), 0);
+      const n = (await calls(page, "live_check")).length;
+      await five(page, "再檢查一次");
+      await rest(page);
+      assert.equal((await calls(page, "live_check")).length, n + 1, "連按只問一次");
+      await page.getByText(/還沒回答.*等/).waitFor();
+      // 按了開始才卡住的，換成同一種說法：那時沒有「開始收音」可以按
+      await push(page, { interview: id, way: "room", sides: null, phase: "idle", problem: "permission_unknown" });
+      await rest(page);
+      assert.doesNotMatch(await main(page), BLAME);
+      assert.doesNotMatch(await main(page), /按「開始收音」/, "叫人按不存在的按鈕");
+      await push(page, { problem: null });
+      if (how === "按鈕") { await sizes(page, "call-mic-unknown", ["再檢查一次", "改用手動記錄"], /還沒回答.*等/); await set(page, { stuck: false }); await button(page, "再檢查一次").click(); }
+      else await late(page, { stuck: false });
+      await button(page, "開始收音").waitFor();
+      assert.equal(await button(page, "再檢查一次").count(), 0);
+      await rest(page);
+      assert.equal((await calls(page, "live_start")).length, 0, "不能自己開始收音");
+      // 已經知道可以收，之後一次問不到不能把人擋下來
+      await late(page, { stuck: true });
+      await rest(page);
+      await button(page, "開始收音").waitFor();
+      // 本來是沒有權限、改好了回來卻問不到：不能還說沒有權限
+      await late(page, { stuck: false, access: "denied" });
+      await button(page, "我改好了").waitFor();
+      await set(page, { stuck: true });
+      await button(page, "我改好了").click();
+      await button(page, "再檢查一次").waitFor();
+      assert.doesNotMatch(await main(page), BLAME);
+    }
+
+    // 只有電腦的聲音還不知道
+    const page = await open(id, `window.app.sound = "unknown"`), unsure = page.getByText(/還沒確認能不能收電腦的聲音/);
+    await button(page, "開始收音").waitFor();
+    assert.equal(await unsure.count(), 0, "面對面用不到");
+    await way(page).selectOption("call");
+    await unsure.waitFor();
+    assert.equal(await button(page, "允許收電腦的聲音").count(), 0);
+    assert.doesNotMatch(await main(page), BLAME);
+    await page.getByText(/播放的所有聲音/).first().waitFor();
+    await sizes(page, "call-sound-unknown", ["開始收音", "再檢查一次"], /還沒確認能不能收電腦的聲音/);
+    await five(page, "開始收音");
+    await until("開始", async () => (await calls(page, "live_start")).length > 0);
+    await rest(page);
+    assert.deepEqual((await calls(page, "live_start")).map((c) => c.way), ["call"], "連按只送一次");
+    const alert = page.getByRole("alert").filter({ hasText: /還沒回答/ });
+    await push(page, { interview: id, way: "call", sides: null, phase: "idle", problem: "permission_unknown" });
+    await alert.filter({ hasText: /等幾秒.*「開始收音」/ }).waitFor();
+    assert.doesNotMatch(await main(page), BLAME);
+    await sizes(page, "call-start-unknown", ["開始收音", "再檢查一次"], /等幾秒.*「開始收音」/);
+    // 卡住的是電腦的聲音，選面對面就不用再說
+    await way(page).selectOption("room");
+    await until("面對面不用說", async () => (await alert.count()) === 0);
+    await way(page).selectOption("call");
+    await alert.waitFor();
+    // 晚到的答案：App 收掉說法，並請網頁重看
+    await push(page, { problem: null });
+    await late(page, { sound: "granted" });
+    await until("說明不見", async () => (await alert.count()) + (await unsure.count()) + (await button(page, "再檢查一次").count()) === 0);
+    await button(page, "開始收音").waitFor();
+    await rest(page);
+    assert.equal((await calls(page, "live_start")).length, 1, "不能自己開始收音");
+    // 晚到的答案是不行，才說沒有權限
+    await late(page, { sound: "unknown" });
+    await unsure.waitFor();
+    await late(page, { sound: "denied" });
+    await button(page, "允許收電腦的聲音").waitFor();
+    assert.equal(await unsure.count(), 0);
+
+    // 按了允許，系統沒有回答
+    for (const [name, more, open_] of [["允許使用麥克風", { access: "not_asked" }, { access: "granted" }], ["允許收電腦的聲音", { access: "granted", sound: "denied" }, { sound: "granted" }]] as const) {
+      const page = await open(id, `localStorage.setItem("opensaid.way", "call"); window.app.stuck_ask = true; Object.assign(window.app, ${JSON.stringify(more)})`);
+      await button(page, name).waitFor();
+      await five(page, name);
+      const told = page.getByRole("alert").filter({ hasText: /還沒回答/ });
+      await told.waitFor();
+      await rest(page);
+      assert.equal((await calls(page, "live_ask")).length, 1, "連按只問一次");
+      assert.equal(await told.count(), 1, "再看一次權限不能把說明收掉");
+      assert.doesNotMatch(await told.innerText(), BLAME);
+      if (more.access === "not_asked") await sizes(page, "call-ask-unknown", [name], /還沒回答/);
+      await late(page, open_);
+      await button(page, "開始收音").waitFor();
+      assert.equal(await told.count(), 0);
+      await rest(page);
+      assert.equal((await calls(page, "live_start")).length, 0);
+    }
   });
 
   await step("12 換語言：先顯示選的；換不成回到原本的，之後再選同一個或選回來都會送", async () => {
