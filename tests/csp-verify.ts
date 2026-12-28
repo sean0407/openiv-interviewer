@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +28,10 @@ const port = await new Promise<number>((ok, no) => {
 const base = `http://127.0.0.1:${port}`, kept = readFileSync("next-env.d.ts", "utf8");
 // 建置時沒有收款設定，啟動時才給：換模式不必重新建置，也不會忘了
 const env = { ...process.env, NODE_ENV: "production" as const, DATABASE_URL: "", ECPAY_MODE: "", AUTH_SECRET };
-const built = spawnSync("node", [next, "build"], { env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+// 正式版沒有核准的說明與條款就誰都進不去（CONTRACT.md「使用者的說明與條款」）：只在建置時換成編的文字，建完馬上換回來
+const LEGAL = "core/legal-text.ts", own = existsSync(LEGAL) ? readFileSync(LEGAL, "utf8") : null, day = "2026-01-05";
+if (own !== null) writeFileSync(LEGAL, `export const TEXTS = ${JSON.stringify({ user: { version: day, approved: day, privacy: "虛構的說明", terms: "虛構的條款" }, company: { version: day, approved: day, dpa: "虛構的約定" } })};\n`);
+const built = (() => { try { return spawnSync("node", [next, "build"], { env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }); } finally { if (own !== null) writeFileSync(LEGAL, own); } })();
 writeFileSync("next-env.d.ts", kept);
 assert.equal(built.status, 0, `正式版建不起來：${built.stdout.slice(-800)}${built.stderr.slice(-800)}`);
 let n = 0;
@@ -180,6 +183,7 @@ try {
   more = await site("live", async () => {
     const t = { db: dbAt(socket) }, email = "csp@csp.test", { lead, pages } = await filled(t, email, true), state = signed(lead.me, lead.tenant);
     await crowd(t as Pages, email, 6);
+    if (own !== null) for (const kind of ["user", "company"]) await t.db("insert into iv.agreements (tenant_id, account_id, kind, version) values ($1, $2, $3, $4)", [lead.tenant, lead.me, kind, day]);
     for (const path of ["/", "/members", "/pay"]) assert.ok(pages.includes(path));
     for (const path of pages) assert.equal((await get(path, { headers: { cookie: `iv_session=${state.cookies[0]!.value}` } }, path === "/pay" ? [ECPAY.live] : [])).status, 200, path);
     ok(`登入後的 ${pages.length} 頁：標頭與原始碼`);

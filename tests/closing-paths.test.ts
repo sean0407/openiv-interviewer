@@ -214,8 +214,8 @@ describe("驗收 IV15", () => {
       or column_name ~* 'audio|video|record(ing)?$|media|blob|wav|mp3|file')`), []);
     assert.deepEqual(await k.sys("select 1 from pg_largeobject_metadata"), []);
     assert.deepEqual(having(/MediaRecorder|getUserMedia|getDisplayMedia|AudioWorklet|type=["']file["']|\bBlob\(\s*\[[^\]]*audio/, site), []);
-    assert.deepEqual(having(/["'](?:node:)?fs(?:\/promises)?["']/, site.filter((f) => !["core/db.ts", "core/ai.ts"].includes(f))), [], "網站不寫檔案；core/db.ts 讀 db/*.sql，core/ai.ts 只讀本機替身的回覆");
-    for (const f of ["core/db.ts", "core/ai.ts"]) assert.doesNotMatch(code(f), /writeFile|appendFile|createWriteStream|mkdtemp|mkdirSync|openSync/, f);
+    assert.deepEqual(having(/["'](?:node:)?fs(?:\/promises)?["']/, site.filter((f) => !["core/db.ts", "core/ai.ts", "core/legal.ts"].includes(f))), [], "網站不寫檔案；core/db.ts 讀 db/*.sql，core/ai.ts 只讀本機替身的回覆，core/legal.ts 只讀本機的假條款");
+    for (const f of ["core/db.ts", "core/ai.ts", "core/legal.ts"].filter((f) => site.includes(f))) assert.doesNotMatch(code(f), /writeFile|appendFile|createWriteStream|mkdtemp|mkdirSync|openSync/, f);
   });
 
   test("桌面 App 只有 keep.rs 寫檔案，寫的是鎖過的字；沒有存聲音，沒有 AI 金鑰，安裝檔只多帶授權說明", () => {

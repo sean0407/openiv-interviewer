@@ -185,6 +185,8 @@ async function world(tag: string) {
   // 停止使用：內部表，網站身分碰不到。用取消過的一次，才不會擋住下面的開始面試與下單
   await add("leavings", { ...t, asked_by: me.admin, due_at: new Date(), canceled_by: me.admin, canceled_at: new Date() });
   await add("leave_exports", { ...t, account_id: me.admin, expires_at: new Date(), people: [c1], parts: [1] });
+  // db/0018_agree.sql 套用之後才有
+  if ((await sys("select to_regclass('iv.agreements') is not null as ok"))[0]!.ok) await add("agreements", { ...t, account_id: me.iv1, kind: "user", version: "2026-01-05" });
   await sys("insert into iv.quota_ledger (tenant_id, kind, amount, interview_id) values ($1, 'use', -1, $2) on conflict (interview_id) do nothing", [tenant, i1]);
   await add("ai_usage", { ...t, day: "2020-01-01", purpose: "resume", micro_usd: 10 });
   // 排程剛跑完，才能下單

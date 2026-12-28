@@ -434,6 +434,66 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 - 開通的人是管理員，也有招募權限（不然只有一個人的公司開不了職缺）。
 - Email 已經是別家公司的成員也可以開：同一個帳號多一家公司，登入後到 `/choose` 選；原本的公司不受影響，也不會知道。
 
+## 使用者的說明與條款（`db/0018_agree.sql`）
+公司的人（管理員、負責人、面試官）第一次使用前，先看 OpenSaid 的隱私說明與服務條款。沒有同意，除了登入要用的帳號，他輸入的東西一個字都不存、也不送出去。應徵者的告知與同意是另一件事，不動。檢查在 `tests/agree.test.ts`、`tests/agree-db.test.ts`、`tests/pages/agree.ts`；回復檔 `db/rollback/0018_agree.sql`。
+
+**文字只放一個地方**：`core/legal-text.ts` 只有資料，匯出 `TEXTS`：
+| 哪一組 | 內容 | 誰同意 |
+|---|---|---|
+| `user` | `version`、`approved`、`privacy`（隱私說明）、`terms`（服務條款） | 每一個人，在每一家公司各一次 |
+| `company` | `version`、`approved`、`dpa`（資料處理約定） | 任何一位管理員，代表公司一次，要勾「我有權代表公司」；只能在瀏覽器 |
+
+- `version`、`approved`（核准那天）都是 `YYYY-MM-DD`。改一個字就換 `version`；兩組各自算。
+- repo 是公開的，**沒經律師看過的文字不能放進來**，現在是占位，寫著 `【待填】`。
+- `core/legal.ts` 的 `legal(env, texts)` 說現在是哪一種：`ready`（同時帶 `user`、`company`）、`off`、`missing`（帶 `why`，只有欄位名稱）。
+  - 缺一欄、空白、日期不對、還有 `【待填`、`【要問律師`、`草稿`、`測試用` 任何一個，就是 `missing`。
+  - **正式環境或有 `DATABASE_URL`**：只看 `TEXTS`，不理會 `IV_FAKE_LEGAL`，也沒有開關可以跳過。
+  - 本機：`IV_FAKE_LEGAL` 是一個 JSON 檔（和 `TEXTS` 同樣子，可以有 `測試用`），每次重新讀，讀不到或不完整是 `missing`；沒設就是 `off`，不擋。
+- `missing` 時網站照常啟動（應徵者還要能撤回），但是不能註冊（`signup_off`，不碰資料庫、不寄信），誰都不能同意，所以公司的人都不能輸入（`legal_missing`）。啟動時 `checkLegal()` 記一行 `[legal]` 與欄位名稱。
+
+**在伺服器擋**：`context()`、`forForm()`、`desk()` 預設都擋，新的頁面、動作、網址不用記得加。先核對登入與公司，再看同意，然後才做事、問 AI 或說內容哪裡不對。頁面轉到 `/agree`。
+| 狀況 | 代碼 |
+|---|---|
+| 自己還沒同意現在這一版；或我是管理員而公司那一份還沒同意 | `agree_first` |
+| 自己好了，公司那一份還沒有，我不是管理員 | `agree_admin` |
+| 文字還沒準備好 | `legal_missing` |
+
+不管有沒有同意都能用的，只有收回、刪除、帶走資料和登入登出：
+- 頁面：`/login`、`/choose`、`/agree`、`/legal`、`/leave`、`/closing`、`/closing/[id]`、`/devices`、`/interviews/device`、註冊與應徵者的頁面。
+- 動作：登入、登出、切換公司、允許 App 登入、登出電腦、結案、刪除應徵者、代為撤回同意、作廢連結、停止使用的全部、註冊與應徵者的動作。
+- 網址：結案與公司的匯出、`/api/desk/token`、`/api/desk/session`、Google 登入、各個排程與付款通知。
+
+**換了新版**：下一次使用就要再同意，沒有寬限期。以前同意過舊版的人（自己和公司兩份都要有過），已經開始的那一場可以做完：App 的查詢、重送開始、存字、改說話的人、結束，網頁的那一場面試、結束、改說話的人。還沒開始的不能開始，其他都要先同意。從來沒同意過的，進行中的也不行。`missing` 時也照這樣算，舊的不作廢。
+
+**`/agree`**
+- 直接看得到全文與版本，純文字，不用點開；`/legal` 不用登入也能重看。都回 200；不需要同意的人打開 `/agree`，寫已經同意。
+- 兩個勾選框分開，都不先勾：`user`、`company`，值是畫面上那一版的 `version`。只列這個人還沒同意的。
+- 動作 `agree`（`app/agree/actions.ts`）：都沒勾 `agree_tick`；值不是現在的版本 `agree_changed`；不是管理員勾公司的 `forbidden`；App 勾公司的 `browser_only`。有一個不對就兩個都不記。全部完成轉到 `/`；還差一份就留在這一頁。
+- 不是管理員、只差公司那一份：說要等管理員，沒有勾選框。
+- **不同意**：按「不同意，登出」，不記錄，帳號與公司的資料都不動，下次登入再問。App 登出的是這台電腦。管理員另外看得到停止使用（`/leave`）的連結；有好幾家公司的看得到換公司的連結。
+
+**註冊**：`/signup` 多一個必勾的 `agreed`，值是 `user` 的版本，旁邊有 `/legal` 的連結。`start()` 的 `Fields` 多 `agreed`，在次數、資料庫、寄信之前就核對（`agree_tick`、`agree_changed`）；進行中的申請記著它，重寄時再核對一次。這裡只是還沒有帳號之前的擋，不算紀錄；開通後第一次登入在 `/agree` 才記。
+
+**App**：不用改。字要先開始面試才會存，開始與查詢都擋，所以同意之前沒有字會送出去。App 換網頁登入照常，視窗裡先看到 `/agree`。舊的 App 收到新代碼時不開麥克風、已經有的字留在電腦，說明由網站的 `app/interviews/words.ts` 說，要有 `agree_first`、`agree_admin`、`legal_missing` 三句。
+
+**資料庫**
+- `iv.agreements`：`tenant_id`、`account_id`、`kind`（`user`、`company`）、`version`、`at`。主鍵是前四欄，外鍵 `(tenant_id, account_id)` 到 `memberships`，刪成員時一起刪。只能新增，擁有者也不能改刪，公司真的刪除時（`iv.purging`）除外。有 RLS 與稽核觸發器。**不記** IP、瀏覽器、姓名、Email。
+- `iv_app` 對這張表沒有任何權限，只能叫兩個函式：
+  - `iv.agree(p_kind text, p_version text)`：記自己的。不是啟用中的成員、不是管理員卻記 `company`：`forbidden`；種類或版本格式不對：`refused`。同一版再記一次不算錯，也不多一筆，同時按也一樣。
+  - `iv.agreed(p_user text, p_company text)`：回一列 `mine`、`company`，各是 `yes`（這一版）、`old`（只有別版）、`no`；參數是 null 時沒有 `yes`。不是啟用中的成員，零列。
+- 公司那一份看的是「這家公司有沒有人代表同意過」：那位管理員離職或降為一般成員，仍然算數。停用的人恢復後不用重新同意。
+- 回復檔拿掉表與兩個函式，紀錄會不見，要先換回舊程式。
+
+**公司刪除**：跟著成員一起刪，不另外留證明（**待法務**）。**從備份還原**：備份之後的同意會不見，本人再同意一次就好，不記進紀錄檔、不補做；不會變成沒同意卻算同意。
+
+| 新代碼 | 意思 |
+|---|---|
+| `agree_first`、`agree_admin` | 要先同意、要等管理員代表公司同意 |
+| `agree_tick`、`agree_changed` | 沒有勾、剛換了新版要重看 |
+| `legal_missing` | 說明與條款還沒準備好 |
+
+**上線順序**：先套 0018 再換程式。換上核准的文字之前，正式網站沒有人能用。`tests/csp-verify.ts` 建置正式版時，會暫時把 `core/legal-text.ts` 換成編的文字，建完馬上換回來。
+
 ## 比較與決定（`db/0008_decisions.sql`）
 AI 不替人決定：不排名、不算總分或平均、不預選、不寫「建議錄取」這類字，說明文字也不寫。
 

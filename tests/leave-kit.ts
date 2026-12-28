@@ -60,6 +60,8 @@ export function leaveKit(on: () => Db, app?: () => Db) {
     const order = await buy({ tenant, admin }, { tax, name: `${tag}抬頭` });
     await sys("update iv.memberships set active = false where tenant_id = $1 and account_id = $2", [tenant, gone.me]);
     const x = { tenant, name, tag, tax, admin, second, gone, lead, other, onJob, iv, c, one, shut, order, elsewhere, accounts: ids };
+    // db/0018_agree.sql 套用之後才有
+    if ((await sys("select to_regclass('iv.agreements') is not null as ok"))[0]!.ok) await f.add("agreements", { ...t, account_id: iv.me, kind: "user", version: "2026-01-05" });
     // 要求過又取消的一次、匯出過一次
     await asks(x); await run(admin, l.cancel); await run(admin, (q) => l.makeExport(q, name));
     return x;
