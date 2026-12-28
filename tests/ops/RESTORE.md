@@ -175,7 +175,8 @@ node scripts/restore.ts redo --stopped <第 1 步的時間> --damaged <和第 4 
      - 綠界已經有發票（多半是刪除之前就付過，還原到的時間還在「待付款」）：不要退，`close-deleted <訂單編號> kept <原本的發票號碼> <開立時間>`。
      - 沒有發票，決定不收：先在綠界後台退好，再 `close-deleted <訂單編號> refunded`。
      - 沒有發票，決定收下：自己開好發票，再 `close-deleted <訂單編號> kept <發票號碼> <開立時間>`。
-   - 刪掉的公司，錢退了、資料庫還是已付款：場次帳已經沒有了，用 `settle-refund <訂單編號> refunded-kept`，不是 `refunded`。
+     - 收下之後才退款的不會列在 `stuck`：在後台退款並作廢那張發票，再用一次 `close-deleted <訂單編號> refunded`。`settle-refund` 不收這種。
+   - 刪掉的公司，刪除之前就付的錢退了、資料庫還是已付款：場次帳已經沒有了，用 `settle-refund <訂單編號> refunded-kept`，不是 `refunded`。
    - 還原後發票是「還沒開」的，排程會先向綠界查有沒有開過，不會開第二張。刪掉的公司沒有 Email，查不到又開不成的，一天後會列在 `stuck`：在綠界後台處理好，用 `invoice-hand` 記。
    - 沒有記到的那一段裡，已經在綠界退過、資料庫卻是「已付款」的，**不要按退款**，也用 `settle-refund`。
 

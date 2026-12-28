@@ -272,3 +272,70 @@ test("還原到還沒開發票的時候：那張可能早就開好了。補做�
     assert.deepEqual([work[a], work[b]], [["issue", true], ["cancel", true]], "沒有先查綠界有沒有開過");
   });
 });
+
+test("刪除後收到、先收下後來又退的：備份停在付款前、收下前、退款前都補得回來，收下和退款兩筆紀錄都在、發票作廢；只收下的不會變退款，再補一次不變", T, async () => {
+  w.need();
+  while ((await k.once()).more);
+  const x = await k.small(), file = path("journal"), dir = path("copy");
+  const ids = [await old(x), await old(x), await old(x), await old(x), await old(x)] as const, [before, open_, kept, only, left] = ids;
+  await k.asks(x); await k.due(x); while ((await k.once()).more);
+  const close = async (id: string, back: boolean) => k.sys(`select iv.pay_close_deleted($1, ${back}, $2, ${back ? "null" : "now() - interval '3 minutes'"}, '後台處理', now())`, [await no(id), back ? null : `EF${String(++n).padStart(8, "0")}`]);
+  for (const id of [open_, kept, only, left]) await pay(id, `E9KEEP${++n}`);
+  await close(kept, false); await close(left, false);
+  await journal(reader, file, "new"); await backup(w.owner, dir);
+  await pay(before, `E9KEEP${++n}`);
+  for (const id of [before, open_, only]) await close(id, false);
+  await journal(reader, file);
+  for (const id of [before, open_, kept]) await close(id, true);
+  await journal(reader, file);
+  // 處理的時間也要一樣，到微秒
+  const see = async (q: Query) => [await orders(q, [...ids]), await q("select o.id, c ->> 'result' as how, ((c ->> 'at')::timestamptz)::text as at from iv.pay_orders o, jsonb_array_elements(o.closings) with ordinality e (c, i) where o.id = any($1) and c ->> 'result' like 'deleted%' order by o.id, i", [[...ids]])];
+  const was = await see(k.sys), of = (rows: Record<string, unknown>[], id: string) => rows.find((r) => r.id === id)!;
+  for (const id of [before, open_, kept]) assert.deepEqual([of(was[0]!, id).status, of(was[0]!, id).bill, of(was[0]!, id).how], ["refunded", "void", ["deleted_kept", "deleted_refunded"]], "沒有測到");
+  await fresh(async (to, sys, kit) => {
+    await restore(to.owner, dir, shut);
+    const r = await redo(to.owner, file, all());
+    assert.deepEqual([r.problems, r.applied, r.done.gone_paid, r.done.gone_kept, r.done.gone_refunded], [[], true, 1, 3, 3]);
+    assert.deepEqual(await see(sys), was, "和出事前不一樣");
+    const once = JSON.stringify(await kit.all(x.tenant)), again = await redo(to.owner, file, all());
+    assert.deepEqual([again.done, again.problems], [{}, []]);
+    assert.equal(JSON.stringify(await kit.all(x.tenant)), once, "重複執行不能有影響");
+    assert.deepEqual(await sys("select 1 from iv.quota_ledger where tenant_id = $1", [x.tenant]), []);
+    assert.deepEqual((await sys("select trade_no from iv.pay_stuck(now())")).filter((s) => s.trade_no === before), []);
+    await open(to.owner, null, file);
+    const keys = () => readJournal(file)!.facts.map(keyOf).filter((y) => y.startsWith("gone")).sort(), had = keys();
+    await journal(await reads(to.owner), file);
+    assert.deepEqual(keys(), had, "下一次出事時就不知道了");
+  });
+});
+
+test("很大的公司：一批刪不完就接著刪到完，不算刪不動；一直說還有剩的到上限就停，列成沒刪完，處理好再補做", T, async () => {
+  w.need();
+  while ((await k.once()).more);
+  const a = await k.small(), file = path("journal"), dir = path("copy");
+  // 一批最多 200 位應徵者、約 2 萬列
+  await k.sys("insert into iv.candidates (tenant_id, job_id, name, email) select c.tenant_id, c.job_id, '虛構的人', 'p' || i || '@example.com' from iv.candidates c, generate_series(1, 450) i where c.id = $1", [a.meet.candidate]);
+  await k.sys("insert into iv.audit (tenant_id, action, target) select $1::uuid, 'jobs.update', i::text from generate_series(1, 45000) i", [a.tenant]);
+  await journal(reader, file, "new"); await backup(w.owner, dir);
+  await k.asks(a); await k.due(a);
+  for (;;) { const r = await k.once(); assert.deepEqual([r.failed, r.codes], [0, []]); if (!r.more) break; }
+  assert.equal(await stateOf(k.sys, a.tenant), "deleted");
+  await journal(reader, file);
+  const was = await asks(k.sys, a.tenant);
+  await fresh(async (to, sys, kit) => {
+    await restore(to.owner, dir, shut);
+    const real = (await sys("select pg_get_functiondef('iv.leave_purge(uuid, integer)'::regprocedure) as x"))[0]!.x as string;
+    await sys("create or replace function iv.leave_purge(p_tenant uuid, p_limit integer) returns boolean language sql set search_path = pg_catalog, pg_temp as 'select false'");
+    assert.deepEqual((await redo(to.owner, file, all())).problems, [{ code: "leave_left", id: a.tenant, state: "P0001" }]);
+    await assert.rejects(open(to.owner, "我確認過了", file), /leave_left/);
+    await sys(real);
+    const r = await redo(to.owner, file, all());
+    assert.deepEqual([r.problems, r.done.leave_deleted], [[], 1]);
+    assert.equal(await stateOf(sys, a.tenant), "deleted");
+    assert.deepEqual(await asks(sys, a.tenant), was);
+    // 補回原本的刪除時間，會多一筆稽核；都沒有人
+    assert.deepEqual((await kit.log(a.tenant)).map((x) => [x.actor, x.action]), [[null, "tenants.purge"], [null, "leavings.update"]]);
+    assert.deepEqual((await redo(to.owner, file, all())).done, {});
+    await open(to.owner, null, file);
+  });
+});

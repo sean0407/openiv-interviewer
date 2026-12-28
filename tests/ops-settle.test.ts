@@ -136,7 +136,14 @@ test("close-deleted：公司刪了才收到的錢，退了或收下；要理由�
   assert.deepEqual(await w.sys("select number, issued_at from iv.pay_invoices where order_id = $1", [b.id]), [{ number: "AB12345678", issued_at: new Date("2027-03-03T14:05+08:00") }]);
   assert.deepEqual((await log(w)).slice(-2).map((r) => [r.action, r.target, r.code]), [["close-deleted", b.no, null], ["close-deleted", b.no, "done"]]);
   assert.equal((await books(f)).n, 0);
-  for (const no of [a.no, plain.no]) { const r = await go("close-deleted", no, "refunded", ...WHY, "--yes"); assert.equal(r.exit, 1); assert.ok(r.text.includes(MESSAGES.refund_state!)); }
+  // 收下之後才在後台退的：settle-refund 不會作廢發票，所以不收；再用一次 close-deleted，訂單變退款、發票變作廢，兩筆紀錄都在
+  for (const how of ["refunded", "refunded-kept", "not-refunded"]) for (const more of [[], ["--yes"]]) { const r = await run(b.no, how, ...WHY, ...more); assert.equal(r.exit, 1, how); assert.ok(r.text.includes(MESSAGES.refund_state!), r.text); assert.deepEqual(await order(w, b.id), y, how); }
+  const again = await go("close-deleted", b.no, "refunded", ...WHY); assert.equal(again.exit, 0, again.text); assert.match(again.text, /發票.*作廢/); assert.deepEqual(await order(w, b.id), y, "預覽就改了");
+  assert.equal((await go("close-deleted", b.no, "refunded", ...WHY, "--yes")).exit, 0);
+  const z = await order(w, b.id); assert.deepEqual([z.status, z.gone_open, z.closings.slice(-2).map((c: { result: string }) => c.result)], ["refunded", false, ["deleted_kept", "deleted_refunded"]]);
+  assert.deepEqual(await w.sys("select status, number from iv.pay_invoices where order_id = $1", [b.id]), [{ status: "void", number: "AB12345678" }]);
+  assert.equal((await books(f)).n, 0);
+  for (const no of [a.no, b.no, plain.no]) { const r = await go("close-deleted", no, "refunded", ...WHY, "--yes"); assert.equal(r.exit, 1); assert.ok(r.text.includes(MESSAGES.refund_state!)); }
   for (const args of [[a.no], [a.no, "kept"], [a.no, "kept", "AB1", "2027-03-03T14:05"], [a.no, "kept", "AB12345678", "昨天"], [a.no, "refunded", "AB12345678", "2027-03-03T14:05"], [f.tax, "refunded"], [a.no, "not-refunded"]]) assert.equal((await go("close-deleted", ...args, ...WHY, "--yes")).exit, 2, args.join(" "));
 });
 

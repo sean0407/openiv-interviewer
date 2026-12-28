@@ -77,13 +77,19 @@ create or replace function iv_restore.known(p_marks jsonb, p_purged boolean defa
 -- 補做：早就刪完的公司再刪一次，回傳真的刪完的。用刪除公司自己的函式，刪完的時間照紀錄的。
 -- 一家刪不掉只退回那一家，原因的代碼（只有 SQLSTATE）記在那一次要求上，和每天刪除的排程一樣。在這裡接住錯，不在程式裡：連線那一邊有查詢失敗過，就算接住了，整筆交易還是會取消
 create or replace function iv_restore.purge(p_rows jsonb) returns setof text language plpgsql set search_path = pg_catalog, pg_temp as $$
-declare w record;
+declare w record; v_done boolean; v_n integer;
 begin
   for w in select * from jsonb_to_recordset(p_rows) x (id text, a text, b text, at timestamptz) loop
     begin
       update iv.tenants set status = 'deleting' where id::text = w.a and status not in ('deleting', 'deleted');
       if exists (select 1 from iv.tenants where id::text = w.a and status = 'deleting') then
-        if not iv.leave_purge(w.a::uuid, 1000000000) then raise exception 'not finished'; end if;
+        -- 一次只刪一批（和每天的排程一樣大，約 2 萬列），回 false 是還有剩：接著叫到刪完。每一批都有進度，一萬批還沒完就是壞了，不能一直繞
+        v_done := false; v_n := 0;
+        while not v_done loop
+          v_n := v_n + 1;
+          if v_n > 10000 then raise exception 'not finished'; end if;
+          v_done := iv.leave_purge(w.a::uuid, 200);
+        end loop;
         update iv.leavings set done_at = w.at where id::text = w.b and done_at is not null;
         if not found then raise exception 'not finished'; end if;
         return next w.id;

@@ -338,4 +338,19 @@ describe("接在哪些地方", () => {
       assert.ok((await b.rows()).some((r) => r.code === "db_error" && r.count > 0), "沒寄成的次數要留著");
     } finally { delete process.env.JOB_CRON_SECRET; delete kept.ivJob; }
   });
+  check("每天刪除公司的排程：刪不動的、設定寫錯沒做成的都通知一次；只是還沒做完的不通知；沒有密碼的不能觸發", async (b) => {
+    const { GET } = await part<{ GET: (r: Request) => Promise<Response> }>("app/leave/sweep/route.ts", "GET"), kept = globalThis as unknown as { ivJob?: Promise<Db> }, key = "fake-leave-secret-".padEnd(40, "0"), was = [process.env.LEAVE_CRON_SECRET, process.env.LEAVE_KEEP_YEARS];
+    const call = async (given = key) => (await GET(new Request("http://localhost/leave/sweep", { headers: { authorization: `Bearer ${given}` } }))).status;
+    const act = (row: object) => { kept.ivJob = Promise.resolve({ tx: (run) => run(async (sql) => (/leave_run/.test(sql) ? [{ deleted: 0, waiting: 0, failed: 0, more: false, codes: [], ...row }] : [])), end: async () => {} }); };
+    process.env.LEAVE_CRON_SECRET = key; delete process.env.LEAVE_KEEP_YEARS;
+    try {
+      act({ waiting: 1 });
+      assert.deepEqual([await call(), b.mails.length], [200, 0]);
+      act({ failed: 1, codes: ["57014"] });
+      assert.deepEqual([await call("wrong"), b.mails.length], [401, 0]);
+      assert.deepEqual([await call(), b.mails.length], [500, 1]); assert.match(b.mails[0]!.subject, /other 1 次/);
+      b.later(HOUR); process.env.LEAVE_KEEP_YEARS = "abc"; act({});
+      assert.deepEqual([await call(), b.mails.length], [500, 2]); assert.match(b.mails[1]!.subject, /other 1 次/);
+    } finally { delete kept.ivJob; for (const [i, name] of ["LEAVE_CRON_SECRET", "LEAVE_KEEP_YEARS"].entries()) if (was[i] === undefined) delete process.env[name]; else process.env[name] = was[i]; }
+  });
 });

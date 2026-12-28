@@ -349,21 +349,25 @@ async function gone(q: Query, j: Journal, problems: Redone["problems"], done: Re
   const mine = (kind: string) => j.facts.filter((x) => x.kind === kind), WHY = "還原後照紀錄補記";
   for (const x of mine("gone_paid")) {
     const [no, ecpay] = x.id.split(":") as [string, string];
-    const read = async () => (await q("select status, gone_open, closings @> '[{\"result\": \"deleted_refunded\"}]' or closings @> '[{\"result\": \"deleted_kept\"}]' as handled from iv.pay_orders where trade_no = $1 for no key update", [no]))[0];
+    const read = async () => (await q("select status, gone_open, closings @> '[{\"result\": \"deleted_kept\"}]' as kept, closings @> '[{\"result\": \"deleted_refunded\"}]' as refunded from iv.pay_orders where trade_no = $1 for no key update", [no]))[0];
     let o = await read();
     if (o && ["pending", "failed", "expired"].includes(o.status)) {
       await q("update iv.pay_orders set status = 'paid', ecpay_no = $2, paid_at = $3::text::timestamptz, tried_at = null, gone_open = true where trade_no = $1", [no, ecpay, x.at]);
       done.gone_paid = (done.gone_paid ?? 0) + 1;
       o = await read();
     }
-    if (o?.handled) continue;
-    if (!o?.gone_open) { problems.push({ code: "gone_by_hand", id: no }); continue; }
+    if (o?.refunded) continue;
+    if (!o?.gone_open && !o?.kept) { problems.push({ code: "gone_by_hand", id: no }); continue; }
     const back = mine("gone_refunded").find((y) => y.id === no), kept = mine("gone_kept").find((y) => y.id.startsWith(`${no}:`));
-    if (back) await q("select iv.pay_close_deleted($1, true, null, null, $2, $3::text::timestamptz)", [no, WHY, back.at]);
-    else if (kept) await q("select iv.pay_close_deleted($1, false, $2, timestamptz 'epoch' + $3::text::bigint * interval '1 microsecond', $4, $5::text::timestamptz)", [no, ...kept.id.split(":").slice(1), WHY, kept.at]);
-    else continue;
-    const k = back ? "gone_refunded" : "gone_kept";
-    done[k] = (done[k] ?? 0) + 1;
+    // 收下之後才退的兩筆都要補，照發生的順序；已經有的不再記
+    if (kept && !o.kept) {
+      await q("select iv.pay_close_deleted($1, false, $2, timestamptz 'epoch' + $3::text::bigint * interval '1 microsecond', $4, $5::text::timestamptz)", [no, ...kept.id.split(":").slice(1), WHY, kept.at]);
+      done.gone_kept = (done.gone_kept ?? 0) + 1;
+    }
+    if (back) {
+      await q("select iv.pay_close_deleted($1, true, null, null, $2, $3::text::timestamptz)", [no, WHY, back.at]);
+      done.gone_refunded = (done.gone_refunded ?? 0) + 1;
+    }
   }
 }
 /** 公司停止使用補完之後還不對的：沒刪掉的、沒有比對值的；有一段不知道時，每一家還在等的都要先問。 */

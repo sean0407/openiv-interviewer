@@ -297,8 +297,8 @@ begin
   v_own := exists (select 1 from iv.quota_ledger x where x.order_id = o.id and x.kind = 'purchase');
   -- 還在退的用 close-refund；退完的不用再記
   if o.status in ('refunding', 'refunded') or p_how is null or p_how not in ('refunded', 'refunded-kept', 'not-refunded') or (p_how = 'refunded-kept' and not v_paid) then raise exception 'refund_state'; end if;
-  -- 公司刪了才收到、還沒處理的，用 close-deleted（iv.pay_close_deleted）
-  if v_paid and ((to_jsonb(o) ->> 'gone_open')::boolean is true or (p_how = 'refunded' and not v_own)) then raise exception 'refund_state'; end if;
+  -- 公司刪了才收到的，用 close-deleted（iv.pay_close_deleted）；之前收下過、後來才退的也是，這裡不會作廢發票
+  if v_paid and ((to_jsonb(o) ->> 'gone_open')::boolean is true or o.closings @> '[{"result": "deleted_kept"}]' or (p_how = 'refunded' and not v_own)) then raise exception 'refund_state'; end if;
   if p_how = 'refunded' and not v_paid then
     if (p_ecpay_no ~ '^[A-Za-z0-9]{1,20}$' and p_paid_at between o.created_at - interval '1 day' and now()) is not true or (o.ecpay_no is not null and o.ecpay_no <> p_ecpay_no)
       or exists (select 1 from iv.pay_orders x where x.ecpay_no = p_ecpay_no and x.id <> o.id) then raise exception 'pay_mismatch'; end if;

@@ -23,6 +23,7 @@ const HELP = `用法：node scripts/ops.ts <指令>
 stuck 的種類是 deleted 的：公司已經刪了才收到的錢。先到綠界查付款時間與發票：早就開過的用原本的號碼 kept；沒開過的，在後台退好，或決定收下並自己開好發票。兩種都不給場次
   close-deleted <訂單編號> refunded
   close-deleted <訂單編號> kept <發票號碼> <開立時間>
+收下之後才退款的不會列在 stuck：在後台退款並作廢那張發票，再用一次 close-deleted <訂單編號> refunded
 還原之後，或已經在綠界後台退過而這裡對不起來的退款；先在綠界後台看到結果。只改資料庫，不會送退款
   settle-refund <訂單編號> refunded［<綠界交易編號> <付款時間>，這裡還沒付款的才要］
   settle-refund <訂單編號> refunded-kept｜not-refunded
@@ -147,7 +148,7 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
     case "close-deleted": {
       const at = moment(v), kept = y === "kept";
       if (!ORDER.test(x) || !(kept ? n === 4 && /^[A-Z]{2}\d{8}$/.test(z) && at : n === 2 && y === "refunded")) return null;
-      return hand("close-deleted", `${kept ? `收下這筆錢，發票已開立，號碼 ${z}，${when(at!)}` : "退款完成（你已經在綠界後台確認錢退了）"}。公司已經刪了，不給場次；不會向綠界送退款`,
+      return hand("close-deleted", `${kept ? `收下這筆錢，發票已開立，號碼 ${z}，${when(at!)}` : "退款完成（你已經在綠界後台確認錢退了；之前收下過的，那張發票也已經作廢）"}。公司已經刪了，不給場次；不會向綠界送退款`,
         "pay_close_deleted($1, $2, $3, $4, $5, now())", kept ? [false, z, at] : [true, null, null]);
     }
     case "settle-refund": {
