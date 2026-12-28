@@ -8,7 +8,9 @@ import { TenantProvider, Theme } from "./form.tsx";
 
 /** open：頁面自己叫 context() 時給了什麼，這裡就給一樣的。 */
 export async function Shell({ children, open }: { children: ReactNode; open?: Open }) {
-  const { here, all, run, inApp } = await context(open);
+  const { here, all, run, inApp, stop } = await context(open);
+  // 還不能用（沒同意說明與條款）時，只放打得開的連結。進行中那一場的頁面打得開，其他頁還是打不開，所以不看 open
+  const usable = !(await stop());
   // 負責職缺的人看得到告知頁，和資料庫規則一樣；管理員要自己參與某個職缺，或被指派了應徵者，才有應徵者可看；有看得到的面試，才有評分可看
   const [on] = await run((q) => q("select iv.leads_any() as lead, exists (select 1 from iv.job_members where account_id = iv.me()) or exists (select 1 from iv.assignments where account_id = iv.me()) as meets, exists (select 1 from iv.interviews) as rates"));
   const leaving = here.is_admin ? await run(view) : null;
@@ -16,17 +18,17 @@ export async function Shell({ children, open }: { children: ReactNode; open?: Op
     <>
       <header>
         <div className="bar">
-          <Link href="/" className="brand">{here.tenant_name}</Link>
-          <nav aria-label="主選單">
-            <Link href="/">職缺</Link>
-            {(!here.is_admin || on!.meets) && <Link href="/candidates">應徵者</Link>}
-            {(!here.is_admin || on!.meets) && <Link href="/interviews">面試</Link>}
-            {(!here.is_admin || on!.rates) && <Link href="/scores">評分</Link>}
-            {here.is_admin && <Link href="/members">成員</Link>}
+          <Link href={usable ? "/" : "/agree"} className="brand">{here.tenant_name}</Link>
+          {(usable || here.is_admin) && <nav aria-label="主選單">
+            {usable && <Link href="/">職缺</Link>}
+            {usable && (!here.is_admin || on!.meets) && <Link href="/candidates">應徵者</Link>}
+            {usable && (!here.is_admin || on!.meets) && <Link href="/interviews">面試</Link>}
+            {usable && (!here.is_admin || on!.rates) && <Link href="/scores">評分</Link>}
+            {usable && here.is_admin && <Link href="/members">成員</Link>}
             {/* 不能用 <Link>：付款頁的安全規則要整頁載入才會換 */}
             {here.is_admin && <a href="/pay">購買場次</a>}
-            {(here.is_admin || on!.lead) && <Link href="/candidates/notice">告知頁</Link>}
-          </nav>
+            {usable && (here.is_admin || on!.lead) && <Link href="/candidates/notice">告知頁</Link>}
+          </nav>}
           <details key={here.tenant_id}>
             <summary><span className="long-name">{here.name}</span><span className="short">選單</span></summary>
             <div className="menu">

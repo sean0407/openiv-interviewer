@@ -9,7 +9,7 @@ import type { Page } from "../../../core/live.ts";
 import { finish, fixSpeaker, manual } from "../actions.ts";
 import css from "../interviews.module.css";
 import { together, type Lang, type Said, type Side, type Way } from "../state.ts";
-import { clock, PHASE, say, saySide, SPEAKER, STATUS, TONE, WAITING, WAY } from "../words.ts";
+import { clock, PHASE, queued, say, saySide, SPEAKER, STATUS, TONE, WAITING, WAY } from "../words.ts";
 import { invoke, keepWay, lastWay, UNKNOWN, useInApp, useLive, useMicrophones, useRoom, type Check } from "./bridge.ts";
 
 const NOW: [Speaker, string, string][] = [["candidate", "應徵者", "1"], ["interviewer", "我", "2"], ["unknown", "不確定", "0"]];
@@ -203,7 +203,8 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
   // App 裡有這一場就由它結束；沒有的話（例如別台電腦開始的）直接跟公司說
   const end = i.mine && !over && (own || status === "live") && <End id={id} live={own && i.mode !== "manual" ? () => send("live_end") : undefined} />;
   const quiet = (silent === "mic" && check?.access === "not_asked") || (silent === "sound" && deaf);
-  const waiting = live && (own || !running) && live.waiting > 0 && (
+  // 在等同意的由最上面那一條說（listening.tsx）
+  const waiting = live && (own || !running) && live.waiting > 0 && !queued(live) && (
     own && !active ? `已經結案，還沒存的 ${live.waiting} 句不會再存，${signedOut ? "重新登入、確認過之後" : "連上網路後"}就會從這台電腦刪掉。`
       : live.sending === "offline" ? `連不上公司網站，${live.waiting} 句還沒存。連上後會自動補送，先不要關掉 App。`
       : signedOut ? `${live.waiting} 句還沒存。` : busy ? `${live.waiting} 句等著存` : `${live.waiting} 句正在存，先不要關掉 App。`);

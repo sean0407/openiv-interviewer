@@ -108,6 +108,8 @@ export async function enter(d: Deps, token: string | null, code: unknown, agreed
 
 const SAY: Record<string, string> = {
   signup_off: "目前還沒開放註冊，請過一陣子再來看看。",
+  // 輸入驗證碼那一頁沒有勾選框，重新整理沒有用
+  signup_retick: "說明與條款剛換了新版，所以沒有送出。填過的都還在，請按「重新勾選」，看過新版之後再送出一次。",
   signup_ip: "這個網路在一小時內試了太多次，請一小時後再試。",
   signup_lost: "找不到你的申請，可能是超過一小時，或瀏覽器清掉了紀錄。請重新填寫一次。",
   signup_other: "你在另一個分頁用了別的 Email 申請，這次沒有送出。請重新整理這一頁，再繼續。",
@@ -118,8 +120,9 @@ const SAY: Record<string, string> = {
 };
 /** 給人看的一句話，包含下一步。errors.ts 有的用那一句；這裡另外有 signup_off、signup_ip、signup_lost、signup_other、signup_mail、signup_unsure。 */
 export const say = (code: string): string => (Object.hasOwn(SAY, code) ? SAY[code]! : messageOf(code || "unavailable")!);
-/** 按下確認之後的說明。開通可能已經成立、只是沒收到回覆時，data 是 login，畫面要給登入的連結。只看代碼，不會透露別人的統編或 Email 註冊過沒有。 */
-export function afterEnter(code: string): { error: string; data?: "login" } {
+/** 輸入驗證碼那一頁，按下確認或重寄之後的說明。換了新版時 data 是 tick，畫面要給回去勾選的連結。開通可能已經成立、只是沒收到回覆時，data 是 login，畫面要給登入的連結。只看代碼，不會透露別人的統編或 Email 註冊過沒有。 */
+export function afterEnter(code: string): { error: string; data?: "login" | "tick" } {
+  if (code === "agree_changed") return { error: say("signup_retick"), data: "tick" };
   return { error: say(code), ...(["signup_expired", "signup_unsure", "tax_id_taken"].includes(code) && { data: "login" as const }) };
 }
 

@@ -13,4 +13,8 @@ export const GET = desk(async ({ q, id, auth, listening }) => {
     await assigned(q, id);
   }
   return found;
-}, ({ from, ...rest }) => ({ ...rest, terms: terms(from) }));
+}, ({ from, ...rest }) => ({ ...rest, terms: terms(from) }), async ({ q, id }) => {
+  // 還沒同意的人：只說已經不能記錄了，不給術語（來自應徵者與公司的資料），也不佔著
+  const { status, transcript, call, last_ms } = await look(q, id);
+  return transcript ? null : { status, transcript, call, last_ms, terms: [] };
+});

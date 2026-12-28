@@ -29,9 +29,9 @@ const SAY: Record<string, Said> = {
   not_found: { what: "找不到這場面試，或你已經沒有被指派。", next: "請聯絡這個職缺的負責人，確認有指派給你。" },
   other_device: { what: "另一台電腦正在收這場面試的聲音，所以這台沒有在收音。", next: "要改用這台，請先在那台按「停止收音」，等 2 分鐘再按「開始收音」。這台已經有的字會照樣存到公司。" },
   taken_over: { what: "另一台電腦接手過這場面試，所以這台沒有在收音。", next: "要繼續請再按「開始收音」。這台已經有的字會照樣存到公司。" },
-  agree_first: { what: "要先同意 OpenSaid 的說明與條款，所以這台沒有在收音。", next: "請重新整理這一頁，看過並同意之後，再按「開始收音」。這台已經有的字會先留著。" },
-  agree_admin: { what: "公司的管理員還沒有代表公司同意資料處理約定，所以這台沒有在收音。", next: "請管理員用瀏覽器登入處理，好了之後再按「開始收音」。這台已經有的字會先留著。" },
-  legal_missing: { what: "OpenSaid 的說明與條款還沒準備好，所以這台沒有在收音。", next: "請晚一點再按「開始收音」。這台已經有的字會先留著。" }
+  agree_first: { what: "要先同意 OpenSaid 的說明與條款，所以這台沒有在收音。", next: "請重新整理這一頁，看過並同意。這台已經有的字會先留著，同意之後自己送出去；還要收音的話，請再按「開始收音」。" },
+  agree_admin: { what: "公司的管理員還沒有代表公司同意資料處理約定，所以這台沒有在收音。", next: "請管理員用瀏覽器登入處理。這台已經有的字會先留著，好了之後自己送出去；還要收音的話，請再按「開始收音」。" },
+  legal_missing: { what: "OpenSaid 的說明與條款還沒準備好，所以這台沒有在收音。", next: "請晚一點再試。這台已經有的字會先留著，準備好之後自己送出去；還要收音的話，請再按「開始收音」。" }
 };
 const OTHER: Said = { what: "發生沒有預期的狀況，收音可能已經停止。", next: "已經有的字都還在。請再試一次，還是不行就改用手動記錄。" };
 
@@ -47,6 +47,12 @@ export function say(code: string, dropped = 0): Said {
   const said = Object.hasOwn(SAY, code) ? SAY[code]! : OTHER;
   if (code === "not_found" && dropped > 0) return { what: `這一場的資料已經不在了，這台電腦上沒送出的 ${dropped} 句也刪了。`, next: "可能是應徵者的資料已經刪除，或這一場不再指派給你。有疑問請聯絡這個職缺的負責人。" };
   return ["no_consent", "no_call_consent", "candidate_closed"].includes(code) && dropped > 0 ? { ...said, what: `${said.what}還沒存的 ${dropped} 句已經刪掉。` } : said;
+}
+
+/** 還沒存的字在等同意（或說明與條款準備好）時說的一句；不是在等這個，或沒有字在等，就是 null。每一頁最上面都有（listening.tsx）。 */
+export function queued(l: Pick<Live, "problem" | "waiting">): string | null {
+  if (!l.waiting || !["agree_first", "agree_admin", "legal_missing"].includes(l.problem ?? "")) return null;
+  return `還有 ${l.waiting} 句等${l.problem === "legal_missing" ? "說明與條款準備好" : l.problem === "agree_admin" ? "管理員同意" : "同意"}之後才送。`;
 }
 
 const SIDE: Record<Side, Record<string, string>> = {

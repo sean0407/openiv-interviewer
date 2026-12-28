@@ -50,7 +50,7 @@ export async function resend(f: FormData): Promise<Result> {
   const now = await waiting(f);
   if (!now) return { error: say("signup_other") };
   const r = await start(await deps(), now.form);
-  if (!r.ok) return { error: say(r.code) };
+  if (!r.ok) return r.code === "agree_changed" ? afterEnter(r.code) : { error: say(r.code) };
   await keep({ ...now, token: r.token, email: r.email, sent: r.sent });
   return r.sent ? { ok: "已重寄驗證碼。請用最新的一封，之前的不能用了。" } : { error: say("signup_mail") };
 }

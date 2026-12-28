@@ -189,6 +189,8 @@ pub struct Desk {
     dead: HashSet<String>,
     /// 伺服器說沒有這一場（true）或已經結案（false），還有字在這裡：再問一次才決定，問到之前不送
     doubt: Vec<(String, bool)>,
+    /// 還沒同意說明與條款，伺服器先不收的那幾場與它說的代碼；收了才拿掉。結束在等的話，收音早就停好了，不算正在收尾
+    held: HashMap<String, String>,
     ids: u64,
     /// 到這個編號為止，用的是登入之前的憑證
     before: u64,
@@ -227,7 +229,7 @@ impl Desk {
             interview: None, ended: false, problem: None, dropped: 0, lang: Lang::ZhTw, way: Way::Room, partial: vec![], lanes: vec![], downloading: false, chosen: vec![],
             mic: Mic::Off, checking_since: now, late: false, want: None, opened: now, base: 0, last_ms: 0, terms: vec![], muted: false, sure: now, changing: None,
             me: None, next: None, items: vec![], ends: vec![], others, expired: 0, visits: vec![], visit_at: now,
-            dead: HashSet::new(), doubt: vec![], ids: 0, before: 0, asking: None, sending: None, checking: vec![], look_at: now, sends: Waits::default(), checks: Waits::default(), lost: false, signed_out: false, revoked: false,
+            dead: HashSet::new(), doubt: vec![], held: HashMap::new(), ids: 0, before: 0, asking: None, sending: None, checking: vec![], look_at: now, sends: Waits::default(), checks: Waits::default(), lost: false, signed_out: false, revoked: false,
             stale: old, keep_at: now, unwritten: false, seq: 0, gone: vec![], told: None,
         };
         d.told = Some(d.view());
@@ -244,6 +246,10 @@ impl Desk {
         let other = self.interview.as_deref() != Some(interview);
         // 上一場的結束還沒送出，也可以開始別場
         if self.mic != Mic::Off || self.next.is_some() || !other && self.view().phase == Phase::Stopping { return; }
+        // 這一場的結束在等同意：不開麥克風，不然剛同意就會收到一半被結束。馬上再送一次，說明照舊
+        let held = self.held.get(interview).filter(|_| self.ends.iter().any(|e| e.interview == interview)).cloned();
+        if held.is_some() { self.sends.clear(interview); }
+        if held.is_some() && !other { return; }
         if other {
             self.interview = Some(interview.into());
             self.ended = false;
@@ -251,6 +257,7 @@ impl Desk {
             for i in &mut self.items { i.told = None; }
             self.stale = true;
         }
+        if held.is_some() { return (self.problem, self.dropped, self.lost) = (held, 0, false); }
         (self.problem, self.dropped, self.muted, self.lang, self.want, self.last_ms) = (None, 0, false, lang, mic, 0);
         (self.lost, self.way, self.late) = (false, way, false);
         self.sends.clear(interview);
@@ -282,7 +289,8 @@ impl Desk {
     pub fn end(&mut self) {
         if self.me.is_none() || self.next.is_some() { return; }
         let Some(i) = self.interview.clone().filter(|_| !self.ended) else { return };
-        self.problem = None;
+        // 已經知道在等同意：那句話還是對的，不要閃掉
+        if !self.held.contains_key(&i) { self.problem = None; }
         self.close();
         self.dead.remove(&i);
         if !self.ends.iter().any(|e| e.interview == i) { self.ends.push(End { interview: i, at: secs(self.now) }); }
@@ -347,7 +355,7 @@ impl Desk {
         self.partial.clear();
         (self.asking, self.sending, self.lost, self.signed_out, self.revoked) = (None, None, false, false, false);
         (self.sends, self.checks) = Default::default();
-        (self.checking.clear(), self.dead.clear(), self.doubt.clear(), self.visits.clear(), self.terms.clear(), self.chosen.clear(), self.gone.clear());
+        (self.checking.clear(), self.dead.clear(), self.doubt.clear(), self.held.clear(), self.visits.clear(), self.terms.clear(), self.chosen.clear(), self.gone.clear());
         self.stale = true;
     }
     pub fn others(&self) -> Others {
@@ -668,6 +676,7 @@ impl Desk {
             Ok(Reply::Look(look)) => {
                 if was_lost { self.sends.clear(&interview); }
                 if !look.call { self.no_call(&interview, false); }
+                self.agreed(&interview);
                 self.sure = self.now;
                 (self.terms, self.last_ms) = (look.terms, look.last_ms);
                 if self.mic == Mic::Look {
@@ -684,8 +693,9 @@ impl Desk {
                 self.ears.open(self.way, self.want.take(), self.lang);
             }
             // 另一台電腦在收，或中途接手過：這一台停下來，已經說的照樣送；人再按才開始
+            Err(Refused::Code(c)) if elsewhere(&c) => { self.problem = Some(c); self.close(); }
             // 還沒同意說明與條款也一樣
-            Err(Refused::Code(c)) if elsewhere(&c) || unagreed(&c) => { self.problem = Some(c); self.close(); }
+            Err(Refused::Code(c)) if unagreed(&c) => { self.held.insert(interview, c.clone()); self.problem = Some(c); self.close(); }
             Err(Refused::Code(c)) if c == "candidate_closed" => self.closed(&interview),
             Err(Refused::Code(c)) if c == "no_call_consent" && self.calling() => { self.no_call(&interview, false); }
             Err(Refused::Code(c)) => {
@@ -712,13 +722,15 @@ impl Desk {
     /// 送字或再查一次時說還沒同意說明與條款：畫面上這一場馬上停，說原因。什麼都不刪。
     /// 別場的不管：換了新版時，正在收的這一場可以做完，結束很久的那一場不行
     fn unagreed(&mut self, interview: &str, code: String) {
+        self.held.insert(interview.into(), code.clone());
         if self.interview.as_deref() != Some(interview) { return; }
         // 被登出了、刪了幾句的說明不能蓋掉
         if !self.revoked && !matches!(self.problem.as_deref(), Some("no_consent" | "no_call_consent" | "not_found")) { self.problem = Some(code); }
         self.close();
     }
-    /// 公司對這一場說了別的，就是已經同意了：那句話不再對
+    /// 公司收了，或說了只有同意之後才會說的，就是已經同意了：那句話不再對。不能再記錄的（見 over）沒同意也會說，不算
     fn agreed(&mut self, interview: &str) {
+        self.held.remove(interview);
         if self.interview.as_deref() == Some(interview) && self.problem.as_deref().is_some_and(unagreed) { self.problem = None; }
     }
     /// 送字時說已經結案：馬上停。只憑這個不刪，馬上再查一次；問到之前這一場先不送
@@ -841,7 +853,7 @@ impl Desk {
         let here = self.interview.as_deref() == Some(interview);
         if r.is_ok() && here { self.lost = false; }
         if r.is_ok() || matches!(&r, Err(Refused::Code(c)) if !matches!(c.as_str(), "not_found" | "candidate_closed") && !elsewhere(c) && !unagreed(c)) { self.sends.clear(interview); }
-        match &r { Ok(_) => self.agreed(interview), Err(Refused::Code(c)) if !unagreed(c) => self.agreed(interview), _ => {} }
+        match &r { Ok(_) => self.agreed(interview), Err(Refused::Code(c)) if !unagreed(c) && !over(c) => self.agreed(interview), _ => {} }
         match (job, r) {
             // 字、更正、結束都一樣，要在「改不了」與「不收了」之前
             (_, Err(Refused::Code(c))) if unagreed(&c) => { self.sends.later(interview, self.now, false); self.unagreed(interview, c); }
@@ -930,7 +942,7 @@ impl Desk {
             return self.unagreed(interview, c.clone());
         }
         if !self.asked(interview, &r) { return; }
-        self.agreed(interview);
+        if !matches!(&r, Ok(Reply::Look(Look { transcript: false, .. }))) && !matches!(&r, Err(Refused::Code(c)) if over(c)) { self.agreed(interview); }
         self.stale = true;
         match &r {
             // 查詢不會這樣回；真的回了，就當作還沒問到
@@ -978,6 +990,7 @@ impl Desk {
 
     fn view(&self) -> State {
         let ending = self.ends.iter().any(|e| self.interview.as_ref() == Some(&e.interview));
+        let held = self.interview.as_ref().is_some_and(|i| self.held.contains_key(i));
         let waiting = self.mine().filter(|i| !i.done()).count();
         // 等著換人：原本那個人的都不給看了
         let hide = self.next.is_some();
@@ -992,6 +1005,7 @@ impl Desk {
                 Mic::On if self.waiting() => Phase::Starting,
                 Mic::On => Phase::Listening,
                 Mic::Closing => Phase::Stopping,
+                Mic::Off if ending && held => Phase::Idle,
                 Mic::Off if ending => Phase::Stopping,
                 Mic::Off if self.ended => Phase::Ended,
                 Mic::Off => Phase::Idle,
@@ -1059,6 +1073,8 @@ fn barred(mic: Access, sound: Access) -> Option<String> {
 fn elsewhere(code: &str) -> bool { matches!(code, "other_device" | "taken_over") }
 /// 登入的人或公司還沒同意說明與條款，或文字還沒準備好：說的是人，不是這一場。字與結束都留著，晚一點再試
 fn unagreed(code: &str) -> bool { matches!(code, "agree_first" | "agree_admin" | "legal_missing") }
+/// 這一場已經不能再記錄，或沒有這一場：還沒同意說明與條款時，伺服器也會先說這些
+fn over(code: &str) -> bool { matches!(code, "not_found" | "candidate_closed" | "no_consent" | "no_call_consent" | "not_live") }
 fn code(why: &Why) -> &'static str {
     match why { Why::NoPermission => "no_permission", Why::NoDevice => "no_device", Why::NoModel => "no_model", Why::Failed(_) => "hearing_failed" }
 }
