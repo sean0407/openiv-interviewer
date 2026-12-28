@@ -41,7 +41,7 @@ async function settle<R>(ok: string, open: () => Promise<(f: (q: Query) => Promi
   return done;
 }
 
-type Me = { me: string; tenant: string };
+type Me = { me: string; tenant: string; key?: string };
 /** 登入的人用。還沒同意說明與條款的一律擋下，open 是例外（core/session.ts）。f 在資料庫交易裡執行，不能在裡面等 AI（問 AI 用 core/ask.ts）。 */
 export const act = <R,>(ok: string, form: FormData, f: (q: Query, who: Me) => Promise<R>, open?: Open) => staff(ok, form, f, false, open);
 /** 和 act 一樣，但桌面 App 的登入不能做（代碼 browser_only）：成員管理、購買與退款、發布告知頁、允許別的 App 登入、登出電腦。 */

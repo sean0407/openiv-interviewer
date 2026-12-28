@@ -28,6 +28,6 @@ export const allow = async (f: FormData): Promise<Result<string>> =>
 export async function choose(f: FormData) {
   const s = await signedIn(), r = request(f.get("challenge"), f.get("state")), to = s.all.find((c) => c.tenant_id === f.get("tenant"));
   if (!r) redirect("/");
-  if (to) await begin({ me: s.me, tenant: to.tenant_id, device: s.device, at: s.at }, s.exp);
+  if (to) await begin({ me: s.me, tenant: to.tenant_id, device: s.device, at: s.at, key: s.key }, s.exp);
   redirect(`/interviews/device?challenge=${r.challenge}&state=${r.state}`);
 }

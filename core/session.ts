@@ -5,7 +5,7 @@ import { cache } from "react";
 import { as, type Query } from "./db.ts";
 import { UserError } from "./errors.ts";
 import { blocked } from "./legal.ts";
-import { devAllowed, isFresh, open, seal, type Session } from "./token.ts";
+import { devAllowed, isFresh, loginKey, open, seal, type Session } from "./token.ts";
 
 const HOURS = 12;
 const COOKIE = "iv_session";
@@ -36,6 +36,8 @@ const current = cache(async () => {
     if (s.device) await q("select iv.device_seen($1)", [s.device]);
     // App 的登入：憑證每次都查，作廢、過期、停用就等同沒登入；而且只有憑證的那一家公司
     if (s.device && !(await q("select 1 from iv.devices where token_hash = $1 and revoked_at is null and expires_at > now()", [s.device])).length) return null;
+    // 瀏覽器的登入：解除 Google 綁定之後就不算數。App 的不用比，解除時憑證已經作廢
+    if (!s.device && (await loginKey(q, s.me)) !== s.key) return null;
     const mine = (await q("select * from iv.my_tenants()")) as Company[];
     return s.device ? mine.filter((c) => c.tenant_id === s.tenant) : mine;
   });
@@ -68,7 +70,8 @@ export const forLeave = cache(async () => {
   const s = open((await cookies()).get(COOKIE)?.value, secret());
   if (!s) return null;
   if (s.device) return { me: s.me, inApp: true, fresh: false, companies: [] };
-  const companies = (await as({ me: s.me, tenant: null }, (q) => q("select tenant_id, tenant_name, status from iv.leave_companies()"))) as { tenant_id: string; tenant_name: string; status: string }[];
+  const companies = await as({ me: s.me, tenant: null }, async (q) => ((await loginKey(q, s.me)) !== s.key ? null : ((await q("select tenant_id, tenant_name, status from iv.leave_companies()")) as { tenant_id: string; tenant_name: string; status: string }[])));
+  if (!companies) return null;
   return { me: s.me, inApp: false, fresh: isFresh(s), companies };
 });
 /** 停止使用的表單與下載：App 不行；公司由表單帶，要是我管理的那幾家之一。needFresh：要剛登入。 */
@@ -81,7 +84,7 @@ export async function forLeaveForm(tenant: unknown, needFresh = false) {
   if (needFresh && !s.fresh) throw new UserError("login_again");
   return enter({ me: s.me, tenant: at.tenant_id });
 }
-/** 表單用：不轉走，讓畫面留著使用者打的字。表單是替哪家公司開的，就只能寫進那一家。browserOnly：App 的登入不能做的事。open：沒同意說明與條款也能做的。 */
+/** 表單用：不轉走，讓畫面留著使用者打的字。表單是替哪家公司開的，就只能寫進那一家。browserOnly：App 的登入不能做的事。open：沒同意說明與條款也能做的。who.key 只有登入帶著的才有，給 deskCode 用。 */
 export async function forForm(tenant: unknown, browserOnly = false, open?: Open) {
   const s = await current();
   if (!s) throw new UserError("signed_out");
@@ -89,5 +92,5 @@ export async function forForm(tenant: unknown, browserOnly = false, open?: Open)
   if (!s.here || s.here.tenant_id !== tenant) throw new UserError("other_company");
   const why = open === true ? null : await stopped(s.me, s.here.tenant_id, open?.interview);
   if (why) throw new UserError(why);
-  return enter({ me: s.me, tenant: s.here.tenant_id });
+  return enter<{ me: string; tenant: string; key?: string }>({ me: s.me, tenant: s.here.tenant_id, ...(s.key !== undefined && { key: s.key }) });
 }

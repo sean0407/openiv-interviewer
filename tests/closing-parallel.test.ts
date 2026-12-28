@@ -283,7 +283,7 @@ async function env<T>(set: Record<string, string | undefined>, run: () => Promis
 }
 
 test("jobDb：沒設 JOB_DATABASE_URL 時，有網站連線或正式環境都報錯，不會退回用別的連線；都沒設的本機才共用", SLOW, async () => {
-  const port = (await pg.owner.tx((q) => q("select current_setting('port') as p")))[0]!.p, site = `postgres://iv_login:test-only@127.0.0.1:${port}/iv`;
+  const site = pg.urlOf("iv_login");
   for (const [what, set] of [["有網站連線", { DATABASE_URL: site }], ["正式環境", { NODE_ENV: "production" }], ["正式環境又有網站連線", { NODE_ENV: "production", DATABASE_URL: site }], ["只有空白", { DATABASE_URL: site, JOB_DATABASE_URL: "  " }]] as const)
     await env(set, async () => assert.throws(() => jobDb(), { message: "JOB_DATABASE_URL is missing" }, what));
   await env({}, async () => {
@@ -293,9 +293,9 @@ test("jobDb：沒設 JOB_DATABASE_URL 時，有網站連線或正式環境都報
 });
 
 test("jobDb：登入帳號只能是單純屬於 iv_job 的一般帳號，其他一律拒絕；拒絕過不會記住", SLOW, async () => {
-  const port = (await pg.owner.tx((q) => q("select current_setting('port') as p")))[0]!.p, url = (name: string) => `postgres://${name}:test-only@127.0.0.1:${port}/iv`;
+  const url = pg.urlOf;
   const make = (name: string, how: string, ...grants: string[]) => pg.owner.tx(async (q) => {
-    await q(`create role ${name} login password 'test-only' ${how}`);
+    await q(`create role ${name} login password '${pg.secret(name)}' ${how}`);
     for (const g of grants) await q(g.replace("$", name));
   });
   await make("job_ok", "noinherit", "grant iv_job to $");
@@ -317,7 +317,7 @@ test("jobDb：登入帳號只能是單純屬於 iv_job 的一般帳號，其他�
   } finally {
     console.error = log;
   }
-  assert.ok(said.length >= 7 && !said.join().includes("test-only") && !said.join().includes("postgres://"), "紀錄不含連線字串與密碼");
+  assert.ok(said.length >= 7 && !said.join().includes(pg.secret("job_ok")) && !said.join().includes("postgres://"), "紀錄不含連線字串與密碼");
   await env({ JOB_DATABASE_URL: url("job_ok"), DATABASE_URL: url("iv_login"), NODE_ENV: "production" }, async () => {
     const job = await jobDb(), sum = await c.sweep(job).catch((e) => e as Error);
     if (sum instanceof Error) assert.equal(sum.message, "todo", "功能寫好後要跑得動");
@@ -364,7 +364,7 @@ for (const path of [DOWN, UP]) test(`${path === UP ? "套用" : "回復"} 0009 �
   await reached;
   const file = settle(pg.owner.tx((q) => script(q, path)));
   try {
-    for (let i = 0; !(await pg.owner.tx((q) => q("select 1 from pg_stat_activity where datname = 'iv' and wait_event_type = 'Lock'")))[0]; i++) { assert.ok(i < 300, "套用的人沒有排隊"); await new Promise((ok) => setTimeout(ok, 10)); }
+    for (let i = 0; !(await pg.owner.tx((q) => q("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")))[0]; i++) { assert.ok(i < 300, "套用的人沒有排隊"); await new Promise((ok) => setTimeout(ok, 10)); }
   } finally { go(); }
   won(await site, "結案"); won(await file, path);
   if (path === DOWN) await pg.owner.tx((q) => script(q, UP));

@@ -13,6 +13,7 @@ import { as, type Db, type Query, type Row, type Who } from "../core/db.ts";
 import { codeOf, MESSAGES } from "../core/errors.ts";
 import type { Staff } from "../core/quota.ts";
 import { fixtures, shop } from "./candidates-kit.ts";
+import { outside } from "./outside.ts";
 
 const POOL = 24;
 export type Step<T = unknown> = (q: Query) => Promise<T>;
@@ -43,7 +44,8 @@ export function sqlFile(name: string) {
   const plan = join(process.cwd(), "tests/ops", name);
   return existsSync(plan) ? plan : join(process.cwd(), "db", name);
 }
-export async function openPostgres() {
+/** 內建的 Postgres，和 tests/outside.ts 開在外面的回傳一樣的東西。 */
+async function inside() {
   const dir = mkdtempSync(join(tmpdir(), "iv-quota-"));
   const port = await new Promise<number>((resolve, reject) => {
     const x = createServer().once("error", reject);
@@ -51,37 +53,50 @@ export async function openPostgres() {
   });
   const server = new EmbeddedPostgres({
     databaseDir: join(dir, "data"), port, user: "postgres", password: "test-only", persistent: false, initdbFlags: ["--encoding=UTF8", "--locale=C"],
-    postgresFlags: ["-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories=", "-c", "fsync=off", "-c", "max_connections=60", "-c", "deadlock_timeout=200ms"], onLog: () => {}, onError: () => {}
+    postgresFlags: ["-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories=", "-c", "fsync=off", "-c", "max_connections=80", "-c", "deadlock_timeout=200ms"], onLog: () => {}, onError: () => {}
   });
-  const all: postgres.Sql<any>[] = [];
-  const connect = (username: string, database: string, max: number) => {
-    const sql = postgres({ host: "127.0.0.1", port, username, password: "test-only", database, max, prepare: false, onnotice: () => {}, types: { json }, connection: { lock_timeout: 4000, statement_timeout: 6000 } });
-    all.push(sql);
-    return sql;
-  };
-  const close = async () => {
-    await Promise.all(all.map((s) => s.end({ timeout: 1 })));
-    await server.stop();
-    rmSync(dir, { recursive: true, force: true });
-  };
+  const close = async () => { await server.stop(); rmSync(dir, { recursive: true, force: true }); };
   try {
     await server.initialise();
     await server.start();
-    const root = connect("postgres", "postgres", 2);
-    await root.unsafe("create role iv_boss login password 'test-only' nosuperuser createrole createdb nobypassrls noreplication");
-    await root.unsafe("create database iv owner iv_boss");
-    const ownerSql = connect("iv_boss", "iv", 4), folder = join(process.cwd(), "db");
+  } catch (e) { await close(); throw e; }
+  return { host: "127.0.0.1", port, ssl: false as const, database: "iv", user: "postgres", pass: "postgres", close, secret: (_name: string) => "test-only", urlOf: (name: string) => `postgres://${name}:test-only@127.0.0.1:${port}/iv`, another: null };
+}
+/** 有設 TEST_DATABASE_URL 就開在外面；不能用就失敗，不退回內建的。 */
+export async function openPostgres() {
+  const on = (await outside()) ?? (await inside());
+  const all: postgres.Sql<any>[] = [];
+  /** 主資料庫的名稱。測試檔都從這裡拿，不能寫死：開在外面時不會叫 iv。 */
+  const { database, secret, urlOf } = on;
+  /** 自己開連線；結束時一起關。max 之外的設定蓋過這裡的。 */
+  const link = (username: string, more: postgres.Options<any> = {}): postgres.Sql<any> => {
+    const sql = postgres({ host: on.host, port: on.port, ssl: on.ssl, username, password: secret(username), database, prepare: false, onnotice: () => {}, ...more });
+    all.push(sql);
+    return sql;
+  };
+  const connect = (username: string, on: string, max: number) => link(username, { database: on, max, types: { json }, connection: { lock_timeout: 4000, statement_timeout: 6000 } });
+  const close = async () => {
+    await Promise.all(all.map((s) => s.end({ timeout: 1 })));
+    await on.close();
+  };
+  try {
+    const root = connect(on.user, on.pass, 2);
+    if (!on.another) {
+      await root.unsafe(`create role iv_boss login password '${secret("iv_boss")}' nosuperuser createrole createdb nobypassrls noreplication`);
+      await root.unsafe("create database iv owner iv_boss");
+    }
+    const ownerSql = connect("iv_boss", database, 4), folder = join(process.cwd(), "db");
     for (const name of readdirSync(folder).filter((f) => /^\d+_.*\.sql$/.test(f)).sort()) await ownerSql.begin((t) => t.unsafe(readFileSync(sqlFile(name), "utf8")));
-    await ownerSql.unsafe("create role iv_login login noinherit password 'test-only'");
+    await ownerSql.unsafe(`create role iv_login login noinherit password '${secret("iv_login")}'`);
     await ownerSql.unsafe("grant iv_app to iv_login");
     // 只為了 candidates-kit 的 shop()：它用同一個連線開公司，也用負責人的身分開職缺
-    await root.unsafe("grant iv_app to iv_boss with inherit false, set true");
-    const app = asDb(connect("iv_login", "iv", POOL));
-    const waiting = async () => (await root`select 1 from pg_stat_activity where datname = 'iv' and wait_event_type = 'Lock'`).length > 0;
+    await (on.another ? ownerSql : root).unsafe("grant iv_app to iv_boss with inherit false, set true");
+    const app = asDb(connect("iv_login", database, POOL));
+    const waiting = async () => (await root`select 1 from pg_stat_activity where datname = ${database} and wait_event_type = 'Lock'`).length > 0;
 
     /** 另一個程式：自己的一條連線。kill 是從伺服器端切斷，沒提交的都不算。 */
     const program = async () => {
-      const db = asDb(connect("iv_login", "iv", 1));
+      const db = asDb(connect("iv_login", database, 1));
       const pid = (await db.tx((q) => q("select pg_backend_pid() as pid")))[0]!.pid as number;
       return {
         db,
@@ -139,11 +154,13 @@ export async function openPostgres() {
     }
     /** 另一個登入帳號，和正式環境一樣：NOINHERIT，只屬於 group。url 給要自己連線的程式用。 */
     const login = async (name: string, group: string) => {
-      await ownerSql.unsafe(`create role ${name} login noinherit password 'test-only'`);
+      await ownerSql.unsafe(`create role ${name} login noinherit password '${secret(name)}'`);
       await ownerSql.unsafe(`grant ${group} to ${name}`);
-      return { db: asDb(connect(name, "iv", 4)), url: `postgres://${name}:test-only@127.0.0.1:${port}/iv` };
+      return { db: asDb(connect(name, database, 4)), url: urlOf(name) };
     };
-    return { owner: asDb(ownerSql), app, close, program, inTurn, together, login };
+    /** 再開一個空的資料庫，擁有者是 iv_boss。回傳真正的名稱。 */
+    const another = async (name: string) => { if (on.another) return on.another(); await root.unsafe(`create database ${name} owner iv_boss`); return name; };
+    return { owner: asDb(ownerSql), app, close, program, inTurn, together, login, root, database, link, secret, urlOf, another };
   } catch (e) {
     await close();
     throw e;

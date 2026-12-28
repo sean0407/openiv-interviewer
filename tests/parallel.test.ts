@@ -4,69 +4,38 @@
 // 要證明鎖得住的案例：先讓第一個交易做完動作但不提交，確認第二個交易真的在等（pg_stat_activity），再放行。
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import EmbeddedPostgres from "embedded-postgres";
-import postgres from "postgres";
+import type postgres from "postgres";
 import { as, db as siteDb, localDb, type Db, type Query, type Row, type Who } from "../core/db.ts";
 import * as h from "../core/hiring.ts";
 import { openCompany } from "../core/tenants.ts";
 import { erase, shut } from "./close.ts";
+import { openPostgres } from "./quota-kit.ts";
 
 const POOL = 30;
-let dir: string, port: number, server: EmbeddedPostgres;
+let pg: Awaited<ReturnType<typeof openPostgres>>;
 let root: postgres.Sql, ownerSql: postgres.Sql, appSql: postgres.Sql;
 let owner: Db, app: Db;
 
-const freePort = () => new Promise<number>((resolve, reject) => {
-  const s = createServer();
-  s.once("error", reject);
-  s.listen(0, "127.0.0.1", () => {
-    const { port } = s.address() as AddressInfo;
-    s.close(() => resolve(port));
-  });
-});
-const connect = (username: string, database: string, max: number) =>
-  postgres({ host: "127.0.0.1", port, username, password: "test-only", database, max, onnotice: () => {}, connection: { lock_timeout: 6000, statement_timeout: 8000 } });
+const connect = (username: string, database: string, max: number) => pg.link(username, { database, max, prepare: true, connection: { lock_timeout: 6000, statement_timeout: 8000 } });
 const asDb = (sql: postgres.Sql): Db => ({
   tx: (run) => sql.begin((t) => run(async (text, params) => [...(await t.unsafe(text, (params ?? []) as any[]))] as Row[])) as Promise<any>,
   end: () => sql.end()
 });
 
 before(async () => {
-  dir = mkdtempSync(join(tmpdir(), "iv-parallel-"));
-  port = await freePort();
-  server = new EmbeddedPostgres({
-    databaseDir: join(dir, "data"), port, user: "postgres", password: "test-only", persistent: false,
-    initdbFlags: ["--encoding=UTF8", "--locale=C"],
-    postgresFlags: ["-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories=", "-c", "fsync=off", "-c", "max_connections=80", "-c", "deadlock_timeout=200ms"],
-    onLog: () => {}, onError: () => {}
-  });
-  await server.initialise();
-  await server.start();
-  root = connect("postgres", "postgres", 2);
-  await root.unsafe("create role iv_boss login password 'test-only' nosuperuser createrole createdb nobypassrls noreplication");
-  await root.unsafe("create database iv owner iv_boss");
-  ownerSql = connect("iv_boss", "iv", 4);
+  pg = await openPostgres();
+  root = pg.root;
+  ownerSql = connect("iv_boss", pg.database, 4);
   owner = asDb(ownerSql);
-  const folder = join(process.cwd(), "db");
-  for (const name of readdirSync(folder).filter((f) => /^\d+_.*\.sql$/.test(f)).sort())
-    await ownerSql.begin((t) => t.unsafe(readFileSync(join(folder, name), "utf8")));
-  await ownerSql.unsafe("create role iv_login login noinherit password 'test-only'");
-  await ownerSql.unsafe("grant iv_app to iv_login");
-  appSql = connect("iv_login", "iv", POOL);
+  appSql = connect("iv_login", pg.database, POOL);
   app = asDb(appSql);
 }, { timeout: 25000 });
 
-after(async () => {
-  await Promise.all([appSql?.end({ timeout: 2 }), ownerSql?.end({ timeout: 2 }), root?.end({ timeout: 2 })]);
-  await server?.stop();
-  if (dir) rmSync(dir, { recursive: true, force: true });
-});
+after(() => pg?.close());
 
 const sys = (sql: string, params?: unknown[]) => owner.tx((q) => q(sql, params));
 const n = async (sql: string, params?: unknown[]) => Number((await sys(sql, params))[0]!.n);
@@ -78,7 +47,7 @@ type Outcome = { ok: true; rows: any; code?: undefined; message?: undefined } | 
 const outcome = (p: Promise<unknown>): Promise<Outcome> =>
   p.then((rows): Outcome => ({ ok: true, rows }), (e): Outcome => ({ ok: false, code: e.code, message: e.message }));
 const run = (who: Who, step: Step) => outcome(as(who, step, app));
-const waiting = async () => Number((await root`select count(*)::int as n from pg_stat_activity where datname = 'iv' and wait_event_type = 'Lock'`)[0]!.n);
+const waiting = async () => Number((await root`select count(*)::int as n from pg_stat_activity where datname = ${pg.database} and wait_event_type = 'Lock'`)[0]!.n);
 
 /** first 做完但先不提交；second 一定要卡住等它。放行後回傳兩邊的結果。 */
 async function inTurn(first: [Who, Step], second: [Who, Step]) {
@@ -177,7 +146,7 @@ describe("環境", () => {
   test("非超級使用者套得上 db/*.sql；網站的登入帳號通過 core/db.ts 的檢查", async () => {
     const r = (await root`select rolsuper, rolbypassrls from pg_roles where rolname = 'iv_boss'`)[0]!;
     assert.deepEqual([r.rolsuper, r.rolbypassrls], [false, false]);
-    process.env.DATABASE_URL = `postgres://iv_login:test-only@127.0.0.1:${port}/iv`;
+    process.env.DATABASE_URL = pg.urlOf("iv_login");
     try {
       const site = await siteDb();
       assert.equal((await as(NOBODY, (q) => q("select current_user as u"), site))[0]!.u, "iv_app");
@@ -189,7 +158,7 @@ describe("環境", () => {
 });
 
 test("jsonb 參數：正式連線和本機資料庫一樣，JSON 字串與物件都不會被多轉一次", async () => {
-  process.env.DATABASE_URL = `postgres://iv_login:test-only@127.0.0.1:${port}/iv`;
+  process.env.DATABASE_URL = pg.urlOf("iv_login");
   delete (globalThis as { ivDb?: unknown }).ivDb; // 上一個測試的連線已經關了
   const local = await localDb();
   let site: Db | undefined;
@@ -380,7 +349,7 @@ async function midway(write: [Who, Step], meanwhile: [Who, Step][]) {
   let finished = false;
   const a = run(write[0], write[1]);
   void a.then(() => { finished = true; });
-  const sleeping = async () => (await root`select 1 from pg_stat_activity where datname = 'iv' and wait_event = 'PgSleep'`).length;
+  const sleeping = async () => (await root`select 1 from pg_stat_activity where datname = ${pg.database} and wait_event = 'PgSleep'`).length;
   for (let i = 0; !(await sleeping()); i++) {
     if (finished || i > 300) assert.fail(`寫入沒有停在 pg_sleep：${JSON.stringify(await a)}`);
     await sleep(5);
@@ -740,8 +709,7 @@ describe("0003 升級既有資料", () => {
   };
   /** 一個只套到 0002 的新資料庫，裡面有一家虛構公司、一個職缺、兩位應徵者 */
   async function oldDb(database: string) {
-    await root.unsafe(`create database ${database} owner iv_boss`);
-    const conn = connect("iv_boss", database, 2), db = asDb(conn);
+    const real = await pg.another(database), conn = connect("iv_boss", real, 2), db = asDb(conn);
     const run = (text: string, params?: unknown[]) => db.tx((q) => q(text, params));
     await apply(conn, files().filter((f) => f < "0003"));
     await run("insert into iv.tenants (id, name) values ($1, '虛構門市'), ($2, '沒有成員的公司')", [shop, empty]);
@@ -754,7 +722,7 @@ describe("0003 升級既有資料", () => {
     });
     for (const [id, email] of [[candidate, "a@example.com"], [bare, "b@example.com"]])
       await run("insert into iv.candidates (id, tenant_id, job_id, name, email) values ($1, $2, $3, '虛構人', $4)", [id, shop, job, email]);
-    return { conn, db, run };
+    return { conn, db, run, name: real };
   }
   /** 欄位型別是 text[]，用 JSON 傳進去比較不會被引號弄亂 */
   const resume = (run: typeof q, candidate_id: string, list: string[]) =>
@@ -769,7 +737,8 @@ describe("0003 升級既有資料", () => {
     q("insert into iv.notices (tenant_id, version, body, backup_days, contact_email, published_at) values ($1, $2, '告知', 7, $3, case when $4 then now() end)", [tenant, version, email, published]);
 
   before(async () => {
-    ({ conn: sql, db: old } = await oldDb("iv_up"));
+    const made = await oldDb("iv_up");
+    ({ conn: sql, db: old } = made);
     await resume(q, candidate, ["", asks[0]!, " \u3000 ", asks[1]!, asks[2]!]);
     await resume(q, bare, full);
     await q("insert into iv.notices (tenant_id, version, body, backup_days, published_at) values ($1, 1, '舊告知', 7, now()), ($1, 2, '舊草稿', 7, null), ($2, 1, '舊告知', 7, now())", [shop, empty]);
@@ -777,7 +746,7 @@ describe("0003 升級既有資料", () => {
     // 升級前就發出去的連結
     await q("insert into iv.invites (tenant_id, candidate_id, notice_id, token_hash) values ($1, $2, $3, $4)", [shop, candidate, await noticeId(1), createHash("sha256").update(TOKEN).digest("hex")]);
     await apply(sql, files().filter((f) => f >= "0003"));
-    siteConn = connect("iv_login", "iv_up", 2);
+    siteConn = connect("iv_login", made.name, 2);
     site = asDb(siteConn);
   }, { timeout: 25000 });
   after(async () => { await Promise.all([sql?.end({ timeout: 2 }), siteConn?.end({ timeout: 2 })]); });
@@ -872,7 +841,7 @@ describe("0003 升級既有資料", () => {
 
       await apply(d.conn, files().filter((f) => f >= "0004"));
       assert.deepEqual(await kept(), was, "同意紀錄與稽核都原封不動");
-      conn = connect("iv_login", "iv_up_consent", 2);
+      conn = connect("iv_login", d.name, 2);
       const site = asDb(conn);
       const ok = async (c: string) => (await as(lead, (q) => q("select iv.consented($1, 'transcript') as ok", [c]), site))[0]!.ok;
       const got = [];
@@ -907,7 +876,7 @@ describe("0003 升級既有資料", () => {
 describe("暫存物件不能拿來借用擁有者的權限", () => {
   /** 每次一條新連線：暫存物件與快取都是跟著連線的 */
   async function asSite<T>(f: (sql: postgres.Sql) => Promise<T>) {
-    const sql = connect("iv_login", "iv", 1);
+    const sql = connect("iv_login", pg.database, 1);
     try {
       return await f(sql);
     } finally {
@@ -929,7 +898,7 @@ describe("暫存物件不能拿來借用擁有者的權限", () => {
     await company(1);
     const ledger = () => n("select coalesce(sum(amount), 0)::int as n from iv.quota_ledger");
     const before = await ledger();
-    await root.unsafe("grant temporary on database iv to public");
+    await ownerSql.unsafe(`grant temporary on database ${pg.database} to public`);
     try {
       await asSite(async (sql) => {
         await sql.unsafe("set role iv_app");
@@ -951,7 +920,7 @@ describe("暫存物件不能拿來借用擁有者的權限", () => {
         assert.deepEqual([...(await sql.unsafe("select who from loot"))], [], "擁有者執行了網站身分寫的程式");
       });
     } finally {
-      await root.unsafe("revoke temporary on database iv from public");
+      await ownerSql.unsafe(`revoke temporary on database ${pg.database} from public`);
     }
     assert.equal(await ledger(), before);
   });

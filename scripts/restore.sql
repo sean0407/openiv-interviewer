@@ -44,6 +44,8 @@ create or replace function iv_restore.facts() returns table (kind text, id text,
     union all select 'company', t.id::text, null from iv.tenants t where t.status = 'suspended'
     union all select 'member_ops', m.tenant_id || ':' || m.account_id, m.updated_at from iv.memberships m where m.ops_was_active is not null
     union all select 'member', m.tenant_id || ':' || m.account_id, m.updated_at from iv.memberships m where not m.active and m.ops_was_active is not true
+    -- 帳號、那一次解除的時間：同一個人解除第二次是另一筆，才不會被當成已經記過
+    union all select 'unbound', a.id || ':' || iv_restore.tick(a.unbound_at), a.unbound_at from iv.accounts a where a.unbound_at is not null
     union all select x.kind, m.tenant_id || ':' || m.account_id, m.updated_at from iv.memberships m cross join (values ('not_admin', 'is_admin'), ('not_hire', 'can_hire')) x (kind, col)
       where not (case x.col when 'is_admin' then m.is_admin else m.can_hire end)
         and exists (select 1 from iv.audit a where a.tenant_id = m.tenant_id and a.action = 'memberships.update' and a.target = m.account_id::text and a.detail -> 'changed' ? x.col)

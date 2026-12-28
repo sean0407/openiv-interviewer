@@ -1,10 +1,9 @@
 // 還原之後：先關起來、補做備份之後的決定、確認過才開放。步驟與總表見 tests/ops/RESTORE.md。
 // 只在營運人員自己的電腦執行，網站不能引用。印出來的只有代碼、編號、時間與筆數。
-import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { remote, type Db, type Query } from "../core/db.ts";
 import { backup, restore } from "./restore-copy.ts";
-import { bookOf, GONE, journal, keyOf, LEAVE, lock as hold, money, MONEY, readJournal, split, writable, writeRestored, type Fact, type Gap, type How, type Journal, type Mark } from "./restore-journal.ts";
+import { bookOf, GONE, journal, keyOf, LEAVE, lock as hold, money, MONEY, readJournal, SETUP, SETUP_HASH, split, writable, writeRestored, type Fact, type Gap, type How, type Journal, type Mark } from "./restore-journal.ts";
 
 /** decide 與 open 的理由，和 restore.sql 的 log_reason_check 一樣。 */
 export const REASON: Record<string, string> = { verified: "核對過", our_error: "誤操作", customer_request: "本人或客戶要求", security: "資安問題", legal: "法律要求", later: "開放後再處理", other: "其他" };
@@ -57,13 +56,13 @@ export const SAY: Record<string, string> = {
   wrong_host: "打的主機名和實際連到的不一樣，什麼都沒做。先看上面印的是不是你要的那一個",
   no_redo: "還沒有補做，或決定之後還沒有再補做，不能開放", has_problems: "還有問題沒有確認，不能開放。確認過才加 --confirm --reason",
   bad_reason: "理由只能用固定的代碼，不能寫文字；有哪些看說明", bad_time: "時間要含日期、時間與時區，而且不能是未來",
-  not_installed: "還沒有 install", wrong_login: "連線帳號的權限不對"
+  old_install: "資料庫裡裝的紀錄工具和這一版程式不一樣，可能會漏記，所以什麼都沒記。用這一版再執行一次 node scripts/restore.ts install，再 journal，漏掉的會補上", not_installed: "還沒有 install", wrong_login: "連線帳號的權限不對"
 };
 const fail = (code: string): never => { throw new Error(code); };
 const LOGINS = "iv_app, iv_pay, iv_job";
 const CLOSED = "select not (has_schema_privilege('iv_app', 'iv', 'usage') or has_schema_privilege('iv_pay', 'iv', 'usage') or has_schema_privilege('iv_job', 'iv', 'usage')) as yes";
 
-export const install = async (q: Query): Promise<void> => { await q(readFileSync(new URL("./restore.sql", import.meta.url), "utf8")); };
+export const install = async (q: Query): Promise<void> => { await q(SETUP); await q(`comment on schema iv_restore is '${SETUP_HASH}'`); };
 const note = (q: Query, action: string, detail: object = {}, reason: string | null = null) => q("insert into iv_restore.log (action, detail, reason) values ($1, $2::jsonb, $3)", [action, JSON.stringify(detail), reason]);
 
 /** 關起來：網站、收款與排程的帳號什麼都讀不到，誰把網址換過來都一樣。兩個停止開關也一起停。營運指令照常可以用。 */
@@ -205,6 +204,8 @@ async function again(on: Db, file: string, j: Journal | null, { stopped, damaged
       // 登入的電腦一律登出，不看紀錄：重新登入一次就好，不必賭有沒有漏
       const devices = await q("update iv.devices set revoked_at = now() where revoked_at is null returning 1");
       if (devices.length) done.device = devices.length;
+      // 瀏覽器的登入也一樣：還原回來的 login_key 是舊的，登出過的又對得上。只換一次，再補做不能把人又登出
+      if (!was) await q("update iv.accounts set login_key = gen_random_uuid()");
       if (problems.length) { const links = await q("update iv.invites set revoked_at = now() where revoked_at is null returning 1"); if (links.length) done.invite = (done.invite ?? 0) + links.length; }
       const all = [...sure, ...ask];
       // 還原到還沒開發票的時候，那張可能早就開好了：當成送過一次，排程才會先問綠界；退款的也才不會記成沒開過
@@ -260,6 +261,9 @@ const STEPS: [kind: string, ...how: string[]][] = [
   ["company", `update iv.tenants t set status = 'suspended' from ${W} where t.id::text = w.a and t.status = 'active' returning w.id`],
   ["member_ops", `update iv.memberships m set ops_was_active = m.active, active = false from ${W} where ${member} and m.ops_was_active is null returning w.id`],
   ["member", `update iv.memberships m set active = false, ops_was_active = case when m.ops_was_active is not null then false end from ${W} where ${member} and (m.active or m.ops_was_active) returning w.id`],
+  // 照紀錄的時間記；已經是那一次或更新的不動，因為之後可能綁好新的了。同一個人有好幾次的只做最新的
+  ["unbound", `update iv.accounts a set google_sub = null, login_key = gen_random_uuid(), unbound_at = l.at from (select distinct on (w.a) w.* from ${W} order by w.a, w.at desc) l
+    where a.id::text = l.a and (a.unbound_at is null or a.unbound_at < l.at) returning l.id`],
   ["not_admin", `update iv.memberships m set is_admin = false from ${W} where ${member} and m.is_admin returning w.id`],
   ["not_hire", `update iv.memberships m set can_hire = false from ${W} where ${member} and m.can_hire returning w.id`],
   ["job", `delete from iv.job_members m using ${W} where m.job_id::text = w.a and m.account_id::text = w.b returning w.id`],
@@ -424,7 +428,7 @@ async function connect(name: string, group: "iv_owner" | "iv_journal"): Promise<
   };
 }
 
-const NAME: Record<string, string> = { deleted: "刪除應徵者", closed: "結案", disabled: "到期停用", ended: "面試結束", withdrawn: "撤回同意", invite: "連結作廢", request: "應徵者的要求", job_closed: "職缺結束", company: "停權公司", member: "停用成員", member_ops: "營運停用成員",
+const NAME: Record<string, string> = { deleted: "刪除應徵者", closed: "結案", disabled: "到期停用", ended: "面試結束", withdrawn: "撤回同意", invite: "連結作廢", request: "應徵者的要求", job_closed: "職缺結束", company: "停權公司", member: "停用成員", member_ops: "營運停用成員", unbound: "解除 Google 綁定",
   not_admin: "取消管理員", not_hire: "取消可招募", job: "移出職缺", not_lead: "取消負責人", assignment: "取消指派", leave_asked: "公司要求刪除，恢復等待", leave_canceled: "公司取消刪除", leave_deleted: "公司刪完了，整家再刪一次；不做就當作取消那次要求", gap: "紀錄檔換過，拿封存的舊檔核對過才 decide yes", unread: "換檔時舊檔讀不到的那一段，核對過才 decide yes" };
 const spoken = (r: Told) => [`紀錄記到：${r.covered ?? "沒有"}`, ...(r.window ? [`不知道的空窗：${r.window.from ?? "一開始"} 到 ${r.window.to}。這段時間的決定，包括公司要求刪除、取消、刪完，都沒有記到`] : []), `補做：${Object.entries(r.done).map(([k, n]) => `${k} ${n}`).join("、") || "沒有要補的"}`, ...r.problems.map((p) => `問題 ${p.code}${p.id ? ` ${p.id}` : ""}${p.state ? `（${p.state}）` : ""}：${SAY[p.code]}`)];
 const item = (x: Item) => `${keyOf(x)}　${NAME[x.id.endsWith(":unread") ? "unread" : x.kind] ?? x.kind}，${x.at}${x.undone ? "，後來又恢復過" : ""}`;
@@ -444,7 +448,7 @@ async function where(on: Db): Promise<{ host: string; line: string }> {
   return { host, line: `主機 ${host || "不明"}｜資料庫 ${r!.db}｜最近一次稽核 ${r!.at ?? "沒有"}` };
 }
 /** Neon 的連線池主機只在第一段多了 -pooler，連的是同一個分支。別家的主機不去掉，要一字不差。 */
-const branch = (host: string) => host.toLowerCase().replace(/^([^.]+)-pooler(\..+\.neon\.tech)$/, "$1$2");
+export const branch = (host: string) => host.toLowerCase().replace(/^([^.]+)-pooler(\..+\.neon\.tech)$/, "$1$2");
 /** 結束碼：0 做完了（或只看了會怎樣，而且沒有要處理的），1 沒做成、還有要決定的或還有問題，2 指令打錯（不連資料庫）。 */
 export async function main(args: string[], say: (line: string) => void, link = connect): Promise<number> {
   const [what, ...rest] = args, flags = new Map<string, string | true>(), plain: string[] = [];

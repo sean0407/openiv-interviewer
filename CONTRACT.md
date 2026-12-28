@@ -375,6 +375,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 - 停權公司時，全公司的憑證也全部作廢，恢復後每個人重新登入一次。停權期間沒有人進得去登出遺失的電腦，如果恢復後舊憑證又能用，那段時間不見的電腦就跟著活過來；而且和停用帳號是同一種規則，不用分兩種說法。還沒送的字留在電腦上，重新登入後接著送（超過 7 天照規則刪掉）。
 - 作廢**只寫在資料庫一處**（`iv.revoke_devices()`，看 `memberships.active` 與 `tenants.status`）。公司管理員、營運工具（0011 的 `iv.ops_set_member`、`iv.ops_set_company`）、以後新增的路都一樣，程式不另外寫。應徵者結案不會停用成員，不影響電腦。
 - 換憑證和停用同時發生：停用先，換憑證就是 400 `state`；換憑證先，那一張跟著作廢。不會留下恢復後還能用的。
+- 解除 Google 綁定也會作廢這個人全部公司的憑證，見「解除 Google 綁定」。
 - 瀏覽器的登入不是一張憑證，不在這裡：停用時馬上不能用，最晚 12 小時到期；到期前重新啟用的話，同一個瀏覽器登入又能用。
 
 **資料庫**（權限只開這些）
@@ -837,6 +838,7 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 | `refund` | `customer_request`、`duplicate` 重複付款、`our_error` 我們弄錯了、`legal`、`other` |
 | `company-stop`、`member-stop` | `customer_request`、`abuse` 濫用、`security`、`legal`、`other` |
 | `company-start`、`member-start` | `customer_request`、`our_error`、`resolved` 問題已經處理好、`legal`、`other` |
+| `member-unbind` | `customer_request`、`our_error`、`security`、`restored`、`legal`、`other` |
 | `ai stop` | `maintenance` 維護、`cost` AI 費用異常、`abuse`、`security`、`legal`、`other` |
 | `signup stop` | `maintenance`、`abuse`、`security`、`legal`、`other` |
 | `ai start`、`signup start` | `resolved`、`maintenance`、`our_error`、`restored` 還原後照紀錄補記、`other` |
@@ -858,6 +860,7 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 | `iv.ops_refund(run, trade_no)` → 狀態 | 規則和客戶自己退同一份程式（`iv.pay_refund_why`），時間用資料庫的，不能填。停權的公司也能退。公司刪除中、刪完的，和沒加過這一包場次的（公司刪了才收到的錢）都是 `refund_state`，不會收回別包的。只收回場次、變成 `refunding`，**由排程送綠界**，不是當場退完 | `not_found`、`refund_state`、`refund_late`、`refund_used`、`ops_run` |
 | `iv.ops_set_company(run, key, 啟用)` | 停用後，每個成員與桌面 App 的下一次查詢就被擋；資料不刪；恢復後照舊。應徵者連結照「公司停權」的規則 | `not_found`、`ops_same`、`ops_run` |
 | `iv.ops_set_member(run, '公司/帳號代號', 啟用)` | 只停這家公司的這個人，公司的管理員不能自己打開（`member_stopped`）；恢復是回到停用前的樣子 | `not_found`、`ops_same`、`last_admin`（唯一的管理員，要停就停公司）、`ops_run` |
+| `iv.ops_unbind(run, '公司/帳號代號', 全部公司)` | 解除 Google 綁定，見下面「解除 Google 綁定」 | `not_found`、`ops_same`、`unbind_shared`、`ops_run` |
 | `iv.ops_switch(run, 'ai' 或 'signup', 停止)` → 有沒有變 | 已經是那樣也算成功 | `ops_run` |
 
 ### 指令（`scripts/ops.ts`）
@@ -869,6 +872,7 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 | `ai-cost <從> <到>`、`status`、`stuck`、`log [筆數]` | 查詢，日期是 `YYYY-MM-DD` |
 | `refund <訂單編號>` | 代為退款 |
 | `company-stop｜company-start <key>`、`member-stop｜member-start <key> <帳號代號>` | 停用、恢復 |
+| `member-unbind <key> <帳號代號> [all]` | 解除 Google 綁定；`all` 是知道別家公司也會受影響 |
 | `ai stop｜start`、`signup stop｜start` | 停止開關 |
 | `close-refund <訂單編號> refunded｜not-refunded`、`set-auth <訂單編號> <授權單號>`、`invoice-ecpay <訂單編號>`、`invoice-hand <訂單編號> issued <號碼> <開立時間>｜void｜allowance` | 處理 `stuck` 列出的，就是「付款」的人工處理。`now` 用資料庫的 `now()` |
 | `close-deleted <訂單編號> refunded｜kept <發票號碼> <開立時間>` | 處理 `stuck` 裡種類是 `deleted` 的：公司刪了才收到的錢，叫 `iv.pay_close_deleted`。已經在綠界退好，或收下並自己開好發票；都不給場次。收下之後才退的，作廢發票後同一張再執行一次 `refunded`：訂單變退款、發票變作廢，不會列在 `stuck` |
@@ -878,6 +882,23 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 - 不認得的參數、多或少的參數都算打錯：不能因為 `--yse` 打錯就當作別的意思。
 - 被拒絕時印 `core/errors.ts` 的句子。印出來的字不能有遮住的內容，也不能有資料庫錯誤的原文。
 - 不知道有沒有做完（例如提交時斷線）：用 `iv.ops_end` 問；回 `false` 代表資料庫已經記了 `done`，要說做完了。連問都問不到、或動作還在資料庫裡等而 5 秒內沒有結束，就說不確定、請先用 `log` 與 `orders` 查，不能說失敗，也不能自動重做。
+
+### 解除 Google 綁定（`db/0017_unbind.sql`，回復檔 `db/rollback/0017_unbind.sql`）
+換了 Google 帳號或綁錯人時用。檢查在 `tests/ops-unbind.test.ts`、`tests/unbind-parallel.test.ts`、`tests/unbind-login.test.ts`。
+
+- **綁定跟著帳號，不是跟著公司**：同一個 Email 在好幾家公司是同一個帳號，解除後每一家都要重新登入。還有別家公司的成員資格（停用的也算）時，沒寫 `all` 就丟 `unbind_shared`，什麼都不動，句子要說別家公司也會受影響、確定的話加 `all`；不說是哪幾家。
+- 帳號一定要是指定的那家公司的成員（停用的也可以），公司要是使用中或停權；不是就 `not_found`。沒有綁定是 `ops_same`。
+- `iv.ops_unbind` 在一個交易裡：照編號鎖住這個人的每一家公司 → 鎖帳號 → 清掉 `google_sub`、換一個新的 `login_key`、記 `unbound_at` → 作廢這個帳號全部的電腦憑證 → 每家受影響的公司各記一筆稽核 `memberships.unbind`（對象是帳號代號，`actor` 與 `detail` 都是空的）→ 記 `done`。理由、預覽、紀錄照其他營運指令，動作名稱是 `member.unbind`。任何紀錄都不寫 Email、姓名或 Google 編號。
+- 不改成員資格與權限。下一次用受邀的 Email 登入，就綁上那時的 Google 帳號；解除下來的 Google 帳號也可以綁到別的 Email。
+- **登入馬上失效**：`iv.accounts` 加 `login_key uuid`（一開始是空的，每次解除換成新的隨機值，不用流水號：還原後流水號會倒退，舊的登入又對得上）與 `unbound_at`。網站只能用 `iv.login_key(帳號)` 讀，不能改。
+  - 瀏覽器的登入多帶 `key`（`core/token.ts` 的 `Session`），沒有就當成空的，所以上線時不會把大家登出。`core/session.ts` 每次都和資料庫比，不同就等於沒登入；頁面、表單、「停止使用」那一頁都一樣。
+  - `key` 要在 `sign_in` 的**同一個交易**讀，不然剛好在中間解除的，舊的 Google 帳號會拿到新的 `key`。切換公司照抄，不重新讀。測試登入也一樣。
+  - 登入 App 的代碼（60 秒）也帶 `key`，從 cookie 來：`deskCode({ me, tenant, key }, …)`。`deskToken` **先寫入憑證、再比 `key`**，不同就整個取消並丟 `state`：寫入會等公司的鎖，先比的話，等鎖時解除的看不到。沒有 `key` 時，`act()` 給的 `who` 不能多出這一欄（`tests/act.test.ts` 比對整個物件）。
+- **還原**：`unbound`（帳號代號、`unbound_at`）加進 `iv_restore.facts()`、紀錄檔的種類、補做與 `RESTORE.md` 的總表；補做是再解除一次，已經是那一次或更新的不動。還原後第一次真的補做時，把所有帳號的 `login_key` 換新，和電腦憑證一樣全部登出；再補做不能又換（重複執行不能有影響）。
+- 回復檔要比 0011 的先執行；有 `member.unbind` 的操作紀錄就不能回復（丟 `ops_log_exist`）。
+- **紀錄檔要重新 `install`**：已經裝過還原紀錄的資料庫，套用 0017 之後要用新版程式再執行一次 `scripts/restore.ts install`；回復 0017 之後，要換回 0017 之前的程式再 `install`（新版的會用到已經不在的欄位，裝不上去）。沒做的話，解除不會記進紀錄檔。兩個檔的開頭都要寫。
+  - `install` 把 `scripts/restore.sql` 的 SHA-256（十六進位）寫成 schema `iv_restore` 的註解。`journal` 每次先比，沒有或不同就丟 `old_install`、什麼都不寫、結束碼 1：寧可停下來讓人看到，也不能說記好了卻漏一種。重新 `install` 之後會把漏掉的補上。這一版上線時，每一個裝過的資料庫都要再 `install` 一次。
+- 上線順序：先套 0017，再重新 `install`，再上新版網站，之後才能用這個指令；舊版網站不看 `login_key`，解除了也不會登出。
 
 ### 停止開關
 - `iv.switch_on('ai' 或 'signup')`：`true` 才是開著。少了那一列、名稱不對都是 `false`。網站每次都重新問，不能快取，所以停止不必重新部署，下一個要求就生效。
@@ -937,7 +958,7 @@ idle(): Promise<void>;                                           // 所有還沒
 - 平常接著記時，最後一筆稽核可能跟著刪掉的公司一起沒了：編號空著、之後又真的有 `tenants.purge`，也算接得上。
 - 補做只收緊、不放寬、可以重複執行，全部在一個交易裡；不呼叫綠界，也不寄信。唯一的例外是公司取消刪除：那是一定要補的。
 - 新增一種「收緊」的決定時（新的撤回、停用、作廢），要同時加進 `scripts/restore.sql` 的 `iv_restore.facts()`、`scripts/restore.ts` 的補做、`RESTORE.md` 的總表與那個檢查。
-- `scripts/restore.sql` 在自己的 schema `iv_restore`，不占 `db/` 的編號，也不改 `iv` 的表；`iv_journal` 只執行得了三個只回編號與時間的函式。改了 `iv` 裡它用到的欄位，要重新 `install`。
+- `scripts/restore.sql` 在自己的 schema `iv_restore`，不占 `db/` 的編號，也不改 `iv` 的表；`iv_journal` 只執行得了三個只回編號與時間的函式。改了 `iv` 裡它用到的欄位，或改了這個檔，要重新 `install`；沒有的話 `journal` 會說 `old_install`。
 
 **上線要做**
 1. 套用 0011，再上新版。替每位營運人員開一個 `NOINHERIT`、只屬於 `iv_ops` 的登入帳號；密碼不經過聊天，也不進網站環境。
@@ -949,6 +970,58 @@ idle(): Promise<void>;                                           // 所有還沒
 
 **要 Sean 決定**：紀錄檔放哪一台電腦或服務、多久記一次、留多久；用哪個寄送服務、通知寄到哪個信箱；Neon 方案的保留天數；要不要另存一份邏輯備份、放哪裡、留幾天（不能比各公司告知裡最短的備份天數長，有公司填 0 時怎麼辦）；只剩舊備份、不知道誰刪過資料時怎麼通知各公司；除了 Sean 還有誰能有營運帳號。
 驗收：`node tests/ops-verify.ts`，全過才印 `VERIFY cases=N`。
+
+## 部署前的資料庫工具
+都只在 Sean 自己的電腦執行，網站不能引用。網址只從環境變數來，沒有預設值，不寫進 `.env.local`。印出來的字不能有網址、帳號、密碼、資料內容或資料庫錯誤的原文；資料庫的 `notice` 也不印。遠端一律用 TLS 並核對憑證（`core/db.ts` 的 `remote()`），網址寫 `sslmode=disable`、`allow`、`prefer` 的直接拒絕，不默默改掉。
+
+### 套用資料庫檔案（`scripts/migrate.ts`）
+檢查在 `tests/migrate.test.ts`。匯出 `migrate(args: string[], d: { url: string | undefined; folder?: string; say: (line: string) => void }): Promise<number>`；直接執行時 `url` 是 `MIGRATE_DATABASE_URL`，`folder` 是 `db/`。結束碼：0 做完了或可以做，1 被拒絕或沒做成，2 指令打錯（不連線）。
+
+- `node scripts/migrate.ts`：印主機、資料庫名、已經套用幾個、會套用哪些。**什麼都不寫**，連紀錄的表也不建。
+- `node scripts/migrate.ts --yes <主機名>`：真的套用。主機名自己打一次，和 `restore.ts` 用同一種比法，不同就是 `wrong_host`。
+- 照檔名順序，**一個檔一個交易**，套用與紀錄同一個交易提交。紀錄在 `public.migrations`：`name`、`hash`（檔案內容的 SHA-256，十六進位）、`applied_at`；回復檔要人拿掉的就是這裡的那一列。網站與排程的帳號讀不到也寫不了。
+- 只收 `NNNN_名稱.sql`（小寫英數與底線），從 0001 起連號、不重複；`db/rollback/` 不看，其他不是 `.sql` 的檔不管。上鎖與等待時間寫在各個檔裡（例如 0009、0015、0016 等不到 5 秒就取消），工具不改也不自動重試。
+- 全部檢查過才開始，有一項不對就一個都不套用。印 `沒有做（代碼）：說明`：
+
+| 代碼 | 什麼時候 |
+|---|---|
+| `no_url`、`bad_url` | 沒設；不是 Postgres 網址，或關掉 TLS |
+| `pooler` | Neon 的連線池主機（`-pooler`）：鎖會失效，要用直接連線的 |
+| `connect` | 連不上，包括遠端沒有 TLS |
+| `owner` | 登入的不是這個資料庫的擁有者，例如拿成網站或營運的帳號；超級使用者也一樣 |
+| `wrong_host` | `--yes` 後面的主機不對 |
+| `throwaway` | 這個資料庫標成測試用的（見下面），不能拿來當正式的 |
+| `not_ours` | 沒有紀錄，卻已經有別人的表 |
+| `mismatch` | 有 `iv` 卻沒有紀錄（以前手動套用的）、有紀錄卻沒有 `iv`，或紀錄沒有 `hash` |
+| `changed` | 套用過的檔，內容和當時不同 |
+| `unknown` | 紀錄裡有、資料夾裡沒有 |
+| `gap` | 中間少一個：資料夾不連號，或後面的套用了、前面的沒有 |
+| `bad_file` | 檔名不對，或檔裡自己有 `begin;`、`commit;`、`rollback;`，會切斷交易 |
+| `busy` | 另一個人正在套用。馬上說，不排隊 |
+
+- 只有 `mismatch` 是以前手動套用的：看不出內容是不是和檔案一樣，不猜，也沒有「直接補紀錄」的選項；開一個新的空資料庫重新套用。
+- 同時執行：從檢查到做完都占著同一條連線上的鎖（`pg_try_advisory_lock`），拿到鎖之後才讀紀錄。
+- 失敗：那一個檔整個取消，前面的留著，後面的不做；印 `沒有做（failed）：`、檔名與五碼的 SQLSTATE。改好再執行一次，從那一個接著做。還沒套用成功的檔可以改內容。提交時斷線印 `unsure`，再執行一次（沒有 `--yes`）就看得到有沒有做完。
+- **斷線**：套件會自己換一條新連線，鎖和交易都不在了，新連線上的 `commit` 也會「成功」。所以每一個檔的內容與提交，都要由資料庫在同一句裡確認還是原來那條連線才做；不能先問、下一句才做。確定是原來那條連線提交的才能說 `檔名 套用好了`、結束碼 0；不確定就是 `unsure`。檔案絕對不在自己的交易外面執行。只有資料庫回的才是 SQLSTATE：`EPIPE` 也是五個字，但那是斷線。
+
+### 在真的 Postgres 上跑隔離與並行測試（`tests/outside.ts`、`tests/remote-verify.ts`）
+檢查在 `tests/outside.test.ts`。`TEST_DATABASE_URL=<網址> node tests/remote-verify.ts`：一次一個檔，跑 `isolation` 與全部 `*parallel` 測試，全過而且沒有略過才印 `VERIFY cases=N`。後面加名稱只跑那幾個，不印 `VERIFY`。沒設網址是結束碼 2，不會改用內建的 Postgres。
+
+- **給的資料庫只當作通行證**：確認過之後只在它上面加註解 `iv-throwaway`。測試另外在同一台伺服器開名稱是 `iv_test_` 開頭、有同樣註解的資料庫，做完刪掉，身分（`iv_*`）也刪掉。別的資料庫不連、不改、不刪；`iv_test_` 開頭但沒有註解的也不刪。
+- `outside(env = process.env)`：沒設 `TEST_DATABASE_URL` 是 `null`；設了但不能用就丟錯，訊息只有代碼。`tests/quota-kit.ts` 的 `openPostgres()` 用它：有設就開在外面，回傳的東西一樣；不能用就失敗，**不能退回內建的**。隔離與並行測試已經全部用 `openPostgres()`，主機、密碼與資料庫名從它回傳的 `link`、`urlOf`、`secret`、`database`、`another` 拿，不能寫死；要接上外部時只改 `openPostgres()` 裡面。開在外面時密碼每次隨機產生，`root` 是網址裡的那個帳號，要看得到與切得斷別人的連線（`pg_read_all_stats`、`pg_signal_backend`）。
+
+| 代碼 | 什麼時候 |
+|---|---|
+| `test_url` | 不是 Postgres 網址、關掉 TLS，或是連線池主機 |
+| `same_server` | 和 `DATABASE_URL`、`JOB_`、`PAY_`、`OPS_`、`JOURNAL_`、`RESTORE_`、`MIGRATE_DATABASE_URL` 任何一個同一台主機（含埠；連線池主機算同一台） |
+| `connect` | 連不上，包括遠端沒有 TLS |
+| `test_owner` | 登入的不是這個資料庫的擁有者，或不能開資料庫與身分 |
+| `not_empty` | 沒有註解而且不是空的（表、檢視、函式、型別或 schema 有一個就算），或已經有別的註解 |
+| `shared_server` | 同一台伺服器上，沒有註解的資料庫用到 `iv_*` 身分：那可能就是正式的，身分是整台共用的 |
+| `busy` | 另一次測試正在用 |
+
+- 上一次中途斷掉留下的（有註解的 `iv_test_*` 與 `iv_*` 身分）下次開始時清掉。剛好停在「開好資料庫」和「加註解」之間的，會留下一個沒有註解的 `iv_test_*`：工具不刪沒有註解的，要自己確認是空的再手動刪；它的擁有者是 `iv_boss`，刪掉之前會一直說 `shared_server`。
+- **還不能說在 Neon 通過**：現在只用另一台本機 Postgres 當外部的試過。Neon 對密碼強度、看別人連線與切斷連線的權限可能不同，拿到帳號後要真的跑一次。
 
 ## 範圍
 `db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`core/legal.ts`、`core/legal-text.ts`、`app/agree/`、`app/legal/`、`scripts/`、`components/`、`next.config.mjs`、`proxy.ts`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
