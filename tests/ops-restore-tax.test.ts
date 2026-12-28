@@ -1,7 +1,7 @@
 // 還原到統編指令之前或中間（scripts/restore*、db/0019_tax.sql）：列出來、照工單原樣重做，每一種順序都要走得完。約定見 CONTRACT.md「統編被別人先註冊」的「還原」與 tests/ops/RESTORE.md。
 // 真的 Postgres；紀錄檔用只屬於 iv_journal 的身分寫。寫功能的人不能改 tests/ops*。
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,12 +55,36 @@ const listed = (r: Awaited<ReturnType<typeof redo>>) => r.problems.filter((p) =>
 const RESTORED = ["--reason", "restored", "--yes"], START = ["signup", "start", "--reason", "restored", "--yes"];
 
 /** 一張工單：在原本的資料庫真的做過的指令，還原後要原樣再打一次。at 是第幾輪做的。 */
-type Ticket = { at: number; args: string[] };
+type Ticket = { at: number; args: string[]; /** 原本那一次的編號，stuck 列的就是它 */ run: string };
+/** 剛做完的那一次是哪一次。 */
+const lastRun = async () => (await w.sys("select run from iv.ops_log where code = 'done' order by id desc limit 1"))[0]!.run as string;
+/** stuck 列出來還沒重做的，照順序：哪一種、公司、編號。 */
+async function left(r: There) {
+  const lines = (await r.run(["stuck"])).text.split("\n").filter((l) => /tax-(release|set)/.test(l));
+  return lines.map((l) => [/tax-(release|set)/.exec(l)![1], ...(l.match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g) ?? []), /--redo [0-9a-f]{8}-/.test(l)]);
+}
+const items = (list: Ticket[]) => list.map(({ args, run }) => [args[0]!.slice(4), args[1], run, true]);
+/** 不能做：預覽和真的做說同一個原因、不提示加 --yes，什麼都沒變。 */
+async function refused(r: There, args: string[], code: string, name = "") {
+  const state = () => Promise.all(["select id, tax_id from iv.tenants order by id", "select * from iv.tax_claims order by id", "select * from iv.tax_redo order by at, run", "select tenant_id, mark from iv.leavings order by id"].map((q) => r.sys(q))), was = await state();
+  for (const yes of [[], ["--yes"]]) {
+    const no = await r.run([...args, "--reason", "restored", ...yes]);
+    assert.deepEqual([no.exit, no.log.at(-1)?.[3]], [1, code], `${name} ${args[0]} ${yes}：${no.text}`);
+    assert.ok(MESSAGES[code] && no.text.includes(MESSAGES[code]!), `${code} 沒有句子`);
+    assert.doesNotMatch(no.text.replace(MESSAGES[code]!, ""), /--yes|公司不在/, "做不到就不要提示加 --yes，也不要說得像做得到");
+  }
+  assert.deepEqual(await state(), was, `${name} ${args[0]}：說不行卻改了東西`);
+}
+async function ok(r: There, args: string[], run: string) {
+  const did = await r.run([...args, "--redo", run, ...RESTORED]);
+  assert.equal(did.exit, 0, `重做 ${args.slice(0, 2).join(" ")}：${did.text}`);
+  return did;
+}
 type Who = { company?: string; email?: string; /** 誰都能註冊 */ free?: true };
 test("每一種順序、還原到其中每一步之間：照時間列出來，照工單原樣重做就回到該有的樣子；做完之前不能恢復註冊；再還原一次不會重複", { timeout: 580_000 }, async () => {
   const tickets: Ticket[] = [], secrets: string[] = [], dirs: string[] = [], file = path("journal");
   let at = 0;
-  const go = async (...args: string[]) => { await t.go(args); tickets.push({ at, args }); };
+  const go = async (...args: string[]) => { await t.go(args); tickets.push({ at, args, run: await lastRun() }); };
   const rel = (x: string, tax: string, email: string) => go("tax-release", x, tax, email), put = (x: string, tax: string) => go("tax-set", x, tax);
   // 到期日寫在紀錄檔的編號裡，所以要在記之前就改
   const purge = async (x: Firm) => { await k.asks(x); await k.due(x); while ((await k.once()).more); assert.equal(await k.status(x), "deleted"); };
@@ -117,21 +141,27 @@ test("每一種順序、還原到其中每一步之間：照時間列出來，�
     await there(dir, file, async (r) => {
       const was = await r.sys("select id, tax_id from iv.tenants order by id"), first = await r.redo();
       assert.deepEqual(listed(first), lines(from), `還原到第 ${from} 步`);
-const still = new Set((await r.sys("select id from iv.tenants where status = 'active'")).map((x) => x.id));
+      const still = new Set((await r.sys("select id from iv.tenants where status = 'active'")).map((x) => x.id));
       assert.deepEqual(await r.sys("select id, tax_id from iv.tenants where status = 'active' order by id"), was.filter((x) => still.has(x.id)), "補做自己不猜統編");
       assert.deepEqual(listed(await r.redo()), lines(from), "再補做一次，單子要一樣");
-      const stuck = await r.run(["stuck"]), rows = stuck.text.split("\n").filter((l) => /tax-(release|set)/.test(l));
-      assert.deepEqual(rows.map((l) => /tax-(release|set)\D*?([0-9a-f-]{36})/.exec(l)!.slice(1).join(" ")), lines(from), "開放之後看 stuck");
-      for (const { args } of tickets.filter((x) => x.at >= from)) {
+      const list = tickets.filter((x) => x.at >= from);
+      assert.deepEqual(await left(r), items(list), "stuck 要照順序列出每一次的編號");
+      for (const [i, { args, run }] of list.entries()) {
         const no = await r.run(START);
         assert.deepEqual([no.exit, no.log.at(-1)![3]], [1, "tax_by_hand"], "還沒做完就恢復了註冊");
-        const see = await r.run([...args, "--reason", "restored"]);
+        if (i < 3) await refused(r, args, "tax_by_hand", "沒有說是哪一項");
+        if (i < 3 && list[i + 1]) await refused(r, [...list[i + 1]!.args, "--redo", list[i + 1]!.run], "tax_redo_other", "跳過一項");
+        const see = await r.run([...args, "--redo", run, "--reason", "restored"]);
         assert.equal(see.exit, 0, `還原到第 ${from} 步，預覽 ${args[0]}：${see.text}`);
-        if (!(await r.sys("select 1 from iv.tenants where id = $1", [args[1]])).length) assert.match(see.text, /不在/, "公司不在了，預覽要說");
-        const did = await r.run([...args, ...RESTORED]);
-        assert.equal(did.exit, 0, `還原到第 ${from} 步，照工單重做 ${args[0]}：${did.text}`);
-        clean("重做時印的", [see.text, did.text], secrets);
+        if (!(await r.sys("select 1 from iv.tenants where id = $1", [args[1]])).length) {
+          assert.match(see.text, /公司不在/, "公司不在了，預覽要說");
+          const [c] = await r.sys("select tenant_id from iv.tax_claims where tax_id = $1 and closed_at is null", [args[2]]);
+          assert.ok(c, "這個案例沒有測到別家保留著的");
+          assert.ok(see.text.includes(c.tenant_id), "預覽要說會改到哪一家的保留");
+        }
+        clean("重做時印的", [see.text, (await ok(r, args, run)).text], secrets);
       }
+      assert.deepEqual(await left(r), []);
       const last = await r.redo();
       assert.deepEqual(last.problems.filter((p) => /^(tax|leave)_/.test(p.code)), [], "做完了還有問題");
       for (const x of [f.gone, f.used, f.late]) assert.equal(await r.kit.status(x), "deleted");
@@ -149,7 +179,7 @@ const still = new Set((await r.sys("select id from iv.tenants where status = 'ac
     });
   }
   // 救回來之後又壞了：還原到更早的，列的一樣；還原到救回來之後的，不用再做
-  await there(dirs[0]!, recovered, async (r) => assert.deepEqual(listed(await r.redo()), lines(0)));
+  await there(dirs[0]!, recovered, async (r) => { await r.redo(); assert.deepEqual(await left(r), items(tickets)); });
   await there(after, recovered, async (r) => { assert.deepEqual(listed(await r.redo()), []); await right(r, "救回來之後"); });
 });
 
@@ -157,7 +187,7 @@ test("還沒重做完就先開放：註冊整個停著、那家的發票只查�
   const f = await firm(w), real = mailTo(), wrong = mailTo(), a = await paid(w, f), dir = path("copy"), file = path("journal");
   await k.asks(f); await k.due(f);
   await journal(reader, file, "new"); await backup(w.owner, dir);
-  await t.release(f.tenant, f.tax, wrong); await t.release(f.tenant, f.tax, real);
+  await t.release(f.tenant, f.tax, wrong); const first = await lastRun(); await t.release(f.tenant, f.tax, real); const second = await lastRun();
   await journal(reader, file);
   await there(dir, file, async (r) => {
     // 誤操作的還原：不能選不做，也不用決定
@@ -179,14 +209,11 @@ test("還沒重做完就先開放：註冊整個停著、那家的發票只查�
     await r.sys("grant iv_job to current_user with inherit false, set true");
     for (let i = 0; i < 3; i++) await r.kit.once();
     assert.equal(await r.kit.status(f), "active", "還沒重做就刪了，之後做不了");
-    assert.equal((await r.run(["tax-release", f.tenant, f.tax, wrong, ...RESTORED])).exit, 0);
+    await ok(r, ["tax-release", f.tenant, f.tax, wrong], first);
     assert.equal((await r.run(START)).exit, 1);
     assert.equal(await signUp(wrong), "signup_stopped", "做到一半，錯的 Email 開通了");
-    // 多做的不算、也不擋：動作不對的不能抵掉下一個
-    assert.equal((await r.run(["tax-set", f.tenant, f.tax, ...RESTORED])).exit, 0);
-    assert.equal((await r.run(START)).exit, 1);
-    assert.equal((await r.run(["tax-release", f.tenant, f.tax, real, ...RESTORED])).exit, 0);
-    assert.ok(!(await r.run(["stuck"])).text.includes("tax-release"));
+    await ok(r, ["tax-release", f.tenant, f.tax, real], second);
+    assert.deepEqual(await left(r), []);
     assert.equal((await r.run(START)).exit, 0);
     assert.deepEqual([await signUp(wrong), await signUp(real)], ["tax_id_taken", true]);
     await r.sys("update iv.leavings set failed_at = null, failed_code = null where tenant_id = $1", [f.tenant]);
@@ -194,7 +221,128 @@ test("還沒重做完就先開放：註冊整個停著、那家的發票只查�
     assert.equal(await r.kit.status(f), "deleted", "做完就要刪得掉");
   });
   assert.match(SAY.tax_by_hand!, /tax-release.*tax-set.*順序/);
-  assert.ok(MESSAGES.tax_by_hand?.includes("stuck"), "signup start 被擋時要說去哪裡看");
+  assert.match(MESSAGES.tax_by_hand ?? "", /stuck.*--redo/, "被擋時要說去哪裡看、怎麼做");
+  assert.match(MESSAGES.tax_redo_other ?? "", /stuck.*第一/);
+});
+
+test("重做時打錯：同一項再打一次就改對，不會吃掉下一項；沒說是哪一項的、不是這一項的都不做；再還原同一份，順序和原本一樣", { timeout: 170_000 }, async () => {
+  const f = await firm(w), g = await firm(w), other = await firm(w), dir = path("copy"), file = path("journal"), [typo, real, slip] = [mailTo(), mailTo(), mailTo()], right = taxId(), list: Ticket[] = [];
+  await journal(reader, file, "new"); await backup(w.owner, dir);
+  for (const args of [["tax-release", f.tenant, f.tax, typo], ["tax-release", f.tenant, f.tax, real], ["tax-set", g.tenant, right], ["tax-release", g.tenant, right, real]]) { await t.go(args); list.push({ at: 0, args, run: await lastRun() }); }
+  await journal(reader, file);
+  const [one, two, three, four] = list as [Ticket, Ticket, Ticket, Ticket], redone = path("redone");
+  await there(dir, file, async (r) => {
+    await r.redo();
+    // 沒說是哪一項：清單上的公司、別家都不行
+    for (const args of [one.args, three.args, ["tax-release", other.tenant, other.tax, slip], ["tax-set", other.tenant, taxId()]]) await refused(r, args, "tax_by_hand");
+    // 編號不對：還沒輪到、不存在、公司不對、指令不對
+    await refused(r, [...two.args, "--redo", two.run], "tax_redo_other");
+    await refused(r, [...one.args, "--redo", randomUUID()], "tax_redo_other");
+    await refused(r, ["tax-release", g.tenant, g.tax, slip, "--redo", one.run], "tax_redo_other");
+    await refused(r, ["tax-set", f.tenant, taxId(), "--redo", one.run], "tax_redo_other");
+    for (const bad of [[...one.args, "--redo"], [...one.args, "--redo", "x"], [...one.args, "--redo", one.run, "--redo", one.run], ["signup", "start", "--redo", one.run]]) {
+      const no = await r.run([...bad, ...RESTORED]);
+      assert.deepEqual([no.exit, no.log], [2, []], bad.slice(3).join(" "));
+    }
+    // 打錯的 Email，再照工單打：兩次都是第一項
+    assert.match((await ok(r, ["tax-release", f.tenant, f.tax, slip], one.run)).text, /--redo/, "做完要說打錯怎麼改");
+    assert.deepEqual(await left(r), items([two, three, four]));
+    await ok(r, one.args, one.run);
+    assert.deepEqual(await left(r), items([two, three, four]), "改錯吃掉了下一項");
+    assert.equal((await r.run(START)).exit, 1);
+    // 先打成下一項的 Email：下一項會說已經是這樣，回頭改對就好
+    await ok(r, two.args, one.run); await refused(r, [...two.args, "--redo", two.run], "ops_same"); await ok(r, one.args, one.run);
+    await ok(r, two.args, two.run);
+    await refused(r, [...one.args, "--redo", one.run], "tax_redo_other", "只能改最後做的那一項");
+    assert.deepEqual([await r.probe(f.tax, slip), await r.probe(f.tax, typo), await r.probe(f.tax, real)], ["tax_id_taken", "tax_id_taken", true]);
+    const wrong = taxId();
+    await ok(r, ["tax-set", g.tenant, wrong], three.run); await ok(r, three.args, three.run);
+    assert.deepEqual((await r.sys("select tax_id from iv.tax_claims where tenant_id = $1", [g.tenant])).map((x) => x.tax_id), [g.tax], "打錯的號碼算成這家用過的，之後就拿得走");
+    assert.equal(await r.taxOf(g.tenant), right);
+    // 最後一項做完、還沒恢復註冊之前也改得了
+    await ok(r, ["tax-release", g.tenant, right, slip], four.run);
+    assert.deepEqual(await left(r), []);
+    await ok(r, four.args, four.run);
+    assert.deepEqual([await r.probe(right, slip), await r.probe(right, real)], ["tax_id_taken", true]);
+    assert.deepEqual((await r.redo()).problems.filter((p) => p.code.startsWith("tax_")), []);
+    await open(r.owner, "verified", r.file);
+    const fresh = path("fresh"), ops = (x: string) => readJournal(x)!.facts.filter((y) => y.kind === "tax_op" && [f.tenant, g.tenant].some((c) => y.id.startsWith(c))).map((y) => [y.id, y.at]).sort();
+    await journal(await reads(r.owner), fresh, "new");
+    assert.deepEqual(ops(fresh), ops(file), "換新的紀錄檔，要留原本那一次和原本的時間");
+    assert.equal((await r.run(START)).exit, 0);
+    // 恢復註冊之後，清單就結束了：之後的都是新的一次。之後為別的事停止註冊也一樣
+    await refused(r, ["tax-release", g.tenant, right, slip, "--redo", four.run], "tax_redo_other");
+    assert.equal((await r.run(["signup", "stop", "--reason", "maintenance", "--yes"])).exit, 0);
+    await refused(r, ["tax-release", g.tenant, right, slip, "--redo", four.run], "tax_redo_other");
+    await r.go(["tax-release", other.tenant, other.tax, slip]);
+    await journal(await reads(r.owner), r.file); copyFileSync(r.file, redone);
+  });
+  await there(dir, redone, async (r) => {
+    await r.redo();
+    const again = await left(r);
+    assert.deepEqual([again.slice(0, 4), again.slice(4).map((x) => x.slice(0, 2))], [items(list), [["release", other.tenant]]], "打錯與改對的那幾次混進了順序");
+  });
+});
+
+test("重做時打錯，而且動到這家公司別的保留：改不回來就要說，不能悄悄丟掉那個保留", { timeout: 170_000 }, async () => {
+  // 備份之前都已經把舊號碼保留給別人；h 之後改號碼，i 之後再取消新號碼；j 失去過兩個，都還保留著，之後換第二個的 Email
+  const h = await firm(w), i = await firm(w), j = await firm(w), second = taxId(), kept = mailTo(), dir = path("copy"), file = path("journal"), next = taxId(), now = taxId(), mail = mailTo();
+  for (const x of [h, i, j]) await t.release(x.tenant, x.tax, kept);
+  await t.set(j.tenant, second); await t.release(j.tenant, second, kept);
+  await t.set(i.tenant, now);
+  await journal(reader, file, "new"); await backup(w.owner, dir);
+  const list: Ticket[] = [];
+  for (const args of [["tax-set", h.tenant, next], ["tax-release", i.tenant, now, mail], ["tax-release", j.tenant, second, mail]]) { await t.go(args); list.push({ at: 0, args, run: await lastRun() }); }
+  await journal(reader, file);
+  await there(dir, file, async (r) => {
+    const [set, release, again] = list as [Ticket, Ticket, Ticket];
+    await r.redo();
+    await ok(r, ["tax-set", h.tenant, h.tax], set.run);
+    await refused(r, [...set.args, "--redo", set.run], "tax_redo_start", "把保留給別人的拿回來了");
+    await ok(r, ["tax-release", i.tenant, i.tax, mail], release.run);
+    await refused(r, [...release.args, "--redo", release.run], "tax_redo_start", "換到別的號碼的 Email 了");
+    await ok(r, ["tax-release", j.tenant, j.tax, mail], again.run);
+    await refused(r, [...again.args, "--redo", again.run], "tax_redo_start", "換到同一家另一個保留的 Email 了");
+  });
+  await there(dir, file, async (r) => {
+    await r.redo();
+    for (const x of list) await ok(r, x.args, x.run);
+    assert.deepEqual([await r.probe(h.tax, kept), await r.probe(i.tax, kept), await r.probe(now, mail), await r.probe(j.tax, kept), await r.probe(second, mail), await r.taxOf(h.tenant)], [true, true, true, true, true, next]);
+  });
+  assert.match(MESSAGES.tax_redo_start ?? "", /還原.*重新/);
+});
+
+test("備份之後才註冊的公司：預覽說會改到哪一家的保留；號碼打錯改得回來，或說清楚；平常打錯公司代號只說找不到", { timeout: 170_000 }, async () => {
+  const f = await firm(w), g = await firm(w), held = await firm(w), dir = path("copy"), file = path("journal"), [a, b, mine] = [mailTo(), mailTo(), mailTo()];
+  // 平常：不能說得像還原、不能提示加 --yes
+  const normal = { ...t } as There;
+  for (const args of [["tax-release", randomUUID(), f.tax, a], ["tax-set", randomUUID(), taxId()]]) { await refused(normal, args, "not_found"); await refused(normal, [...args, "--redo", randomUUID()], "tax_redo_other"); }
+  await t.release(f.tenant, f.tax, a); await t.release(g.tenant, g.tax, mine);
+  await journal(reader, file, "new"); await backup(w.owner, dir);
+  assert.equal(await t.signUp(f.tax, a), true);
+  const gone = (await t.holder(f.tax))!, args = ["tax-release", gone, f.tax, b];
+  await t.go(args); const run = await lastRun();
+  await journal(reader, file);
+  await there(dir, file, async (r) => {
+    await r.redo();
+    const see = async (tax: string) => { const x = await r.run(["tax-release", gone, tax, b, "--redo", run, "--reason", "restored"]); assert.equal(x.exit, 0, x.text); clean("預覽", x.text, [f.tax, g.tax, a, b, mine]); return x.text; };
+    const [good, bad, none] = [await see(f.tax), await see(g.tax), await see(taxId())];
+    assert.ok(good.includes(f.tenant) && !good.includes(g.tenant), "看不出會改到哪一家");
+    assert.ok(bad.includes(g.tenant) && !bad.includes(f.tenant), "號碼打錯，看不出會改到哪一家");
+    assert.match(none, /沒有.*保留/, "沒有人保留的，預覽要說什麼都不會改");
+    await refused(r, ["tax-release", gone, held.tax, b, "--redo", run], "tax_id_held");
+    // 沒有保留的那種只記了做過，照樣改得回來
+    await ok(r, ["tax-release", gone, taxId(), b], run); await ok(r, args, run);
+    assert.deepEqual([await r.probe(f.tax, a), await r.probe(f.tax, b), await r.probe(g.tax, mine)], ["tax_id_taken", true, true]);
+  });
+  await there(dir, file, async (r) => {
+    await r.redo();
+    await ok(r, ["tax-release", gone, g.tax, b], run);
+    await refused(r, [...args, "--redo", run], "tax_redo_start", "改到別家的保留");
+    // 清單做完之後做過新的，就不能回頭改
+    await r.release(held.tenant, held.tax, a);
+    await refused(r, [...args, "--redo", run], "tax_redo_other", "回頭改會蓋掉後來做的");
+  });
 });
 
 test("紀錄：預覽、失敗的不記；舊的 install 還裝著時說 old_install；紀錄檔只有公司代號、哪一次、哪一種", { timeout: 60_000 }, async () => {
