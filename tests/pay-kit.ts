@@ -31,7 +31,7 @@ export type Config = { mode: "test" | "live"; base: string; seller: { name: stri
  * 所有時間（存進資料庫的 created_at、期限、間隔、送給綠界的時間）一律用 now()，不用資料庫的時鐘。
  */
 export type Deps = { on: Db; sys: Db; config: Config | null; fetch: typeof fetch; now: () => number; sales: boolean; wrong: string | null };
-export type Swept = { done: boolean; stuck: { kind: "refund" | "auth" | "invoice"; trade_no: string; since: Date }[] };
+export type Swept = { done: boolean; stuck: { kind: "refund" | "auth" | "invoice" | "held"; trade_no: string; since: Date }[] };
 export type PayModule = {
   PLANS: Record<Plan, { credits: number; amount: number }>;
   /** 沒有任何 ECPAY_ 設定回 null；設定不完整或混用就丟錯，訊息只能有變數名稱，不能有值。 */

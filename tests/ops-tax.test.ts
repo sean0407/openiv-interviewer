@@ -1,19 +1,15 @@
 // 統編被別人先註冊（db/0019_tax.sql、scripts/ops.ts 的 tax-release 與 tax-set）。約定見 CONTRACT.md「統編被別人先註冊」。寫功能的人不能改 tests/ops*。
-// 同時發生的在 tests/tax-parallel.test.ts；註冊頁說的話在 tests/signup-claim.test.ts；畫面在 tests/pages/tax.ts。
+// 同時發生的在 tests/tax-parallel.test.ts；還沒開的發票在 tests/tax-invoice.test.ts；還原在 tests/ops-restore-tax.test.ts；註冊頁說的話在 tests/signup-claim.test.ts；畫面在 tests/pages/tax.ts。
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { as, type Db, type Query } from "../core/db.ts";
+import { as } from "../core/db.ts";
 import { MESSAGES } from "../core/errors.ts";
 import { view } from "../core/leave.ts";
-import { backup, restore } from "../scripts/restore-copy.ts";
-import { journal, readJournal } from "../scripts/restore-journal.ts";
-import { install, open, redo, SAY, shut } from "../scripts/restore.ts";
-import { KEY, leaveKit } from "./leave-kit.ts";
-import { act, begin, clean, failing, firm, log, openOps, order, paid, type Firm, type World } from "./ops-kit.ts";
+import { leaveKit } from "./leave-kit.ts";
+import { begin, clean, failing, firm, log, openOps, order, paid, type Firm, type World } from "./ops-kit.ts";
 import { openPostgres } from "./quota-kit.ts";
 import { mailTo, taxId } from "./signup-kit.ts";
 import { LOST, taxKit } from "./tax-kit.ts";
@@ -118,7 +114,7 @@ check("原本那家：資料、成員、場次、面試、匯出、停止使用�
   assert.doesNotMatch(MESSAGES.tax_id_lost!, /別家|別人|真正|檢舉|申訴/, "不能透露有人來說這個統編是他的");
 });
 
-check("付款與發票：能退的照退，開好的發票和訂單一個字都不變；還沒開的不會自動開，也不擋別人的；退款後的作廢照常；拿回統編就接著開", async () => {
+check("付款與發票：能退的照退，開好的發票和訂單一個字都不變；還沒開的不會自動開，也不擋別人的；退款後的作廢照常；拿回統編就接著開，也不再列", async () => {
   const f = await firm(w), g = await firm(w), next = async () => (await as2("select order_id, work, tax_id from iv.pay_invoice_next(now())"))[0];
   const as2 = async (sql: string) => { await w.sys("update iv.pay_invoices set tried_at = null"); return w.sys(sql); };
   await w.sys("update iv.pay_invoices set status = 'issued', number = 'AB' || lpad((row_number)::text, 8, '0'), issued_at = now() from (select order_id as o, row_number() over () from iv.pay_invoices where status = 'todo') x where o = order_id");
@@ -132,7 +128,7 @@ check("付款與發票：能退的照退，開好的發票和訂單一個字都�
   assert.equal(await next(), undefined);
   const theirs = await paid(w, g);
   assert.deepEqual(await next(), { order_id: theirs.id, work: "issue", tax_id: g.tax });
-  assert.ok((await w.sys("select trade_no from iv.pay_stuck(now() + interval '25 hours') where kind = 'invoice'")).some((r) => r.trade_no === waiting.trade_no), "停著的要有人看得到");
+  for (const later of ["0", "25 hours"]) assert.deepEqual(await w.sys("select kind from iv.pay_stuck(now() + $2::interval) where trade_no = $1", [waiting.trade_no, later]), [{ kind: "held" }], "停著的馬上就要有人看得到，而且只列一次");
   await w.sys("update iv.pay_invoices set status = 'issued', number = $2, issued_at = now() where order_id = $1", [theirs.id, `EF${number.slice(2)}`]);
   // 退款：作廢用的是原本的發票與統編
   assert.equal((await t.run(["refund", issued.no, ...WHY, "--yes"])).exit, 0);
@@ -142,6 +138,22 @@ check("付款與發票：能退的照退，開好的發票和訂單一個字都�
   // 弄錯了，還給它：停著的就接著開
   await t.set(f.tenant, f.tax);
   assert.deepEqual(await next(), { order_id: waiting.id, work: "issue", tax_id: f.tax });
+  assert.deepEqual(await w.sys("select kind from iv.pay_stuck(now()) where trade_no = $1", [waiting.trade_no]), []);
+});
+
+check("停著的發票會擋住刪除公司：stuck 馬上說得出來；自己開好、用 invoice-hand 記了才刪得掉", async () => {
+  const f = await firm(w), a = await paid(w, f), other = await paid(w, await firm(w)), line = async (no: string) => (await t.run(["stuck"])).text.split("\n").find((l) => l.includes(no));
+  await k.asks(f); await t.release(f.tenant, f.tax, mailTo()); await k.due(f);
+  const said = await line(a.no);
+  assert.match(said ?? "", /held.*統編.*訂單編號.*invoice-hand.*刪/, "看不出是哪一種、怎麼做、會擋住刪除");
+  clean("stuck", said, f.secrets);
+  assert.equal(await line(other.no), undefined);
+  assert.ok((await k.once()).waiting >= 1);
+  assert.equal(await k.status(f), "active");
+  assert.equal((await t.run(["invoice-hand", a.no, "issued", "GH00000001", "2026-01-02T10:00", "--reason", "ecpay_checked", "--yes"])).exit, 0);
+  assert.equal(await line(a.no), undefined);
+  while ((await k.once()).more);
+  assert.equal(await k.status(f), "deleted");
 });
 
 check("填錯的改正：換成對的就能買；舊號碼誰都能註冊；別家的、保留的不給；停權的也可以；用舊統編還沒開的發票停著", async () => {
@@ -203,6 +215,24 @@ check("刪除公司：正在等刪除的被取消統編，真正的公司照樣�
   await k.wiped(y);
 });
 
+check("還回去的統編記得試用過：等待刪除中拿掉又還回去，刪完用同一個統編回來不再送；真正的公司照樣有自己的", async () => {
+  const gone = async (x: Firm) => { await k.due(x); while ((await k.once()).more); assert.equal(await k.status(x), "deleted"); };
+  const mark = async (x: Firm) => (await w.sys("select mark is not null as yes from iv.leavings where tenant_id = $1 and canceled_at is null", [x.tenant]))[0]!.yes;
+  // 要求刪除在取消之前、之後，或還回去之前真正的公司來過；改錯又改回來
+  const a = await firm(w), b = await firm(w), c = await firm(w), d = await firm(w), real = mailTo();
+  await k.asks(a); await t.release(a.tenant, a.tax, mailTo()); await t.set(a.tenant, a.tax);
+  await t.release(b.tenant, b.tax, mailTo()); await k.asks(b); assert.equal(await mark(b), false); await t.set(b.tenant, b.tax);
+  await k.asks(c); await t.release(c.tenant, c.tax, real); assert.equal(await t.signUp(c.tax, real), true);
+  await t.release((await t.holder(c.tax))!, c.tax, mailTo()); await t.set(c.tenant, c.tax);
+  await k.asks(d); await t.set(d.tenant, taxId()); assert.equal(await mark(d), false); await t.set(d.tenant, d.tax);
+  for (const [i, x] of [a, b, c, d].entries()) { await gone(x); assert.equal(await t.signUp(x.tax), false, `第 ${i + 1} 種：試用又送了一次`); }
+  // 沒有還回去的：標記不能留給真正的公司，也不能跟著保留的那一列過去
+  const e = await firm(w);
+  await k.asks(e); await t.release(e.tenant, e.tax, mailTo()); await t.set(e.tenant, e.tax); await t.release(e.tenant, e.tax, real);
+  await gone(e);
+  assert.equal(await t.signUp(e.tax, real), true);
+});
+
 check("提交時斷線：說得出做完了，再做一次不會重做；中途失敗就整個沒做", async () => {
   const f = await firm(w), real = mailTo(), args = ["tax-release", f.tenant, f.tax, real, ...WHY, "--yes"];
   const cut = await t.run(args, failing(w.sean, /ops_tax_release/));
@@ -231,88 +261,6 @@ check("資料庫自己擋：要有自己的紀錄、動作與對象一致、只�
   assert.deepEqual(site.map((r) => r.proname), ["tax_lost"]);
 });
 
-/** 還原到取消之前的測試：f 拿到新的資料庫、它的查詢、補做。 */
-async function restored(change: (note: () => Promise<unknown>) => Promise<void>, secrets: () => string[], look: (sys: Query, again: (yes?: boolean) => ReturnType<typeof redo>, to: Awaited<ReturnType<typeof openPostgres>>, file: string) => Promise<void>) {
-  const home = mkdtempSync(join(tmpdir(), "iv-tax-")), dir = join(home, "copy"), file = join(home, "journal");
-  try {
-    await w.owner.tx(install);
-    await w.owner.tx((q) => q("grant iv_journal to current_user with inherit false, set true"));
-    const mine: Db = { end: async () => {}, tx: (run) => w.owner.tx(async (q) => { await q("set local role iv_journal"); return run(q); }) };
-    await journal(mine, file, "new");
-    await backup(w.owner, dir);
-    await change(() => journal(mine, file));
-    await journal(mine, file);
-    clean("紀錄檔", readFileSync(file, "utf8"), secrets());
-    const to = await openPostgres();
-    try {
-      await restore(to.owner, dir, shut);
-      const stopped = new Date(Date.now() - 120_000);
-      await look((sql, params) => to.owner.tx((q) => q(sql, params)), (yes = true) => redo(to.owner, file, { stopped, damaged: null, yes, key: KEY }), to, file);
-    } finally { await to.close(); }
-  } finally { rmSync(home, { recursive: true, force: true }); }
-}
-
-check("還原到取消之前：補做又拿掉，誰都搶不走，列出來要人重新指定；還回去的不會又被拿掉；重跑不會再動", async () => {
-  const f = await firm(w), back = await firm(w), typo = await firm(w), twice = await firm(w), gone = await k.full(), real = mailTo(), better = taxId(), last2 = taxId();
-  await restored(async (note) => {
-    await t.release(f.tenant, f.tax, real);
-    await t.release(back.tenant, back.tax, real); await note(); await t.set(back.tenant, back.tax);
-    await t.set(typo.tenant, better);
-    // 拿掉一次、又改過兩次：紀錄檔有兩筆，補做只能動一次
-    await t.release(twice.tenant, twice.tax, real); await t.set(twice.tenant, taxId()); await t.set(twice.tenant, last2);
-    await t.release(gone.tenant, gone.tax, real); await note();
-    await k.asks(gone); await k.due(gone); while ((await k.once()).more);
-    assert.equal(await t.signUp(f.tax, real), true);
-  }, () => [f.tax, back.tax, typo.tax, better, twice.tax, last2, gone.tax, real], async (sys, again, to, file) => {
-    const tax = async (id: string) => (await sys("select tax_id from iv.tenants where id = $1", [id]))[0]!.tax_id;
-    assert.equal(await tax(f.tenant), f.tax, "這個案例沒有還原到取消之前");
-    const r = await again();
-    assert.equal(r.done.tax_lost, 4);
-    assert.deepEqual([await tax(f.tenant), await tax(back.tenant), await tax(typo.tenant)], [null, back.tax, null]);
-    assert.deepEqual(r.problems.filter((p) => p.code === "tax_by_hand").map((p) => p.id).sort(), [f.tenant, typo.tenant, twice.tenant, gone.tenant].sort());
-    assert.match(SAY.tax_by_hand!, /tax-release.*tax-set/);
-    const token = randomUUID(), signUp = async (n: string, email: string) => {
-      await sys("delete from iv.signups");
-      await sys("insert into iv.signups (token_hash, code_hash, company, tax_id, email, name, created_at, passed) values (iv.hash($1), 'x', '虛構', $2, $3, '人', now(), true)", [token, n, email]);
-      return sys("select iv.signup_open($1, $2) as trial", [token, KEY]).then((x) => x[0]!.trial, (e: Error) => e.message);
-    };
-    assert.deepEqual([await signUp(f.tax, real), await signUp(f.tax, mailTo()), await signUp(gone.tax, mailTo())], ["tax_id_taken", "tax_id_taken", "tax_id_taken"], "還沒重新指定之前誰都不行");
-    // 關著的時候照工單重新做
-    const ops = await to.login("ops_sean", "iv_ops"), on: Db = { end: async () => {}, tx: (run) => ops.db.tx(async (q) => { await q("set local role iv_ops"); return run(q); }) };
-    await act(on, "tax.release", f.tenant, "ops_tax_release($1, $2, $3, $4)", [f.tenant, f.tax, real], "restored");
-    await act(on, "tax.release", gone.tenant, "ops_tax_release($1, $2, $3, $4)", [gone.tenant, gone.tax, real], "restored");
-    await act(on, "tax.set", typo.tenant, "ops_tax_set($1, $2, $3)", [typo.tenant, better], "restored");
-    await act(on, "tax.release", twice.tenant, "ops_tax_release($1, $2, $3, $4)", [twice.tenant, twice.tax, real], "restored");
-    await act(on, "tax.set", twice.tenant, "ops_tax_set($1, $2, $3)", [twice.tenant, last2], "restored");
-    const last = await again();
-    assert.deepEqual([last.done.tax_lost, last.problems, await tax(typo.tenant), await tax(f.tenant), await tax(twice.tenant)], [undefined, [], better, null, last2], "營運處理過的又被拿掉");
-    assert.equal(await signUp(f.tax, real), true);
-    await open(to.owner, null, file);
-  });
-}, 170_000);
-
-check("還原的紀錄：指令印得出名稱；舊的 install 還裝著時說 old_install；紀錄檔只有公司代號、編號與有沒有保留", async () => {
-  const f = await firm(w), home = mkdtempSync(join(tmpdir(), "iv-tax-old-")), file = join(home, "journal"), now = text("scripts/restore.sql");
-  try {
-    const old = now.split("\n").filter((l) => !l.includes("'tax_lost'")).join("\n");
-    assert.notEqual(old, now, "scripts/restore.sql 還沒有 tax_lost");
-    await w.owner.tx(install);
-    await w.owner.tx((q) => q(`comment on schema iv_restore is '${createHash("sha256").update(old).digest("hex")}'`));
-    await w.owner.tx((q) => q("grant iv_journal to current_user with inherit false, set true"));
-    const mine: Db = { end: async () => {}, tx: (run) => w.owner.tx(async (q) => { await q("set local role iv_journal"); return run(q); }) };
-    await assert.rejects(journal(mine, file, "new"), /old_install/);
-    assert.ok(!existsSync(file));
-    await w.owner.tx(install);
-    await journal(mine, file, "new");
-    await t.release(f.tenant, f.tax, mailTo());
-    await journal(mine, file);
-    const [c] = await w.sys("select id from iv.tax_claims where tenant_id = $1", [f.tenant]);
-    assert.deepEqual(readJournal(file)!.facts.filter((x) => x.kind === "tax_lost" && x.id.startsWith(f.tenant)).map((x) => x.id), [`${f.tenant}:${c!.id}:kept`]);
-  } finally { rmSync(home, { recursive: true, force: true }); }
-  for (const path of ["db/0019_tax.sql", "db/rollback/0019_tax.sql"]) assert.match(text(path).split("\n").filter((l) => l.startsWith("--")).join(), /restore\.ts install/, `${path} 開頭沒有說要重新 install`);
-  assert.ok(text("tests/ops/RESTORE.md").includes("`tax_lost`"));
-});
-
 check("回復檔：做過任何一次就拒絕、什麼都不動；沒有就回到 0018 的樣子，還能再套用。套用不改任何一家公司", async () => {
   const to = await openPostgres(), run = (path: string) => to.owner.tx((q) => q(`do $file$ begin execute $body$${text(path)}$body$; end $file$`));
   const rules = async () => (await to.owner.tx((q) => q(`select oid::regprocedure::text || pg_get_functiondef(oid) || coalesce(proacl::text, '') as x from pg_proc where pronamespace = 'iv'::regnamespace
@@ -322,7 +270,7 @@ check("回復檔：做過任何一次就拒絕、什麼都不動；沒有就回�
     const full = await rules();
     await run("db/rollback/0019_tax.sql");
     const plain = await rules();
-    assert.ok(!plain.some((x) => /tax_claims|tax_lost|tax_held|tax\.release/.test(x)), "還有留下來的");
+    assert.ok(!plain.some((x) => /tax_claims|tax_redo|tax_lost|tax_held|tax\.release/.test(x)), "還有留下來的");
     const id = (await to.owner.tx((q) => q("insert into iv.tenants (name, tax_id) values ('虛構舊公司', $1) returning id", [taxId()])))[0]!.id, row = () => to.owner.tx((q) => q("select to_jsonb(t) as x from iv.tenants t where id = $1", [id])), was = await row();
     await run("db/0019_tax.sql");
     assert.deepEqual([await rules(), await row()], [full, was]);
@@ -332,3 +280,23 @@ check("回復檔：做過任何一次就拒絕、什麼都不動；沒有就回�
     assert.deepEqual(await rules(), full);
   } finally { await to.close(); }
 });
+
+check("已經有資料的資料庫：套用、回復、再套用，每一張表的每一列都不變，該有的都還能做", async () => {
+  const x = await openOps(), run = (path: string) => x.owner.tx((q) => q(`do $file$ begin execute $body$${text(path)}$body$; end $file$`));
+  try {
+    await x.sys("grant iv_job to current_user with inherit false, set true");
+    const there = leaveKit(() => x.owner, () => x.app), kit = taxKit(() => x), c = await there.full(), f = await firm(x, 3), waiting = await paid(x, f);
+    await there.asks(c);
+    await x.sys("delete from iv.tax_claims"); // full() 放的那一列，只有套用之後才會有
+    const rows = async () => Object.fromEntries(await Promise.all((await x.sys("select relname as t from pg_class where relnamespace = 'iv'::regnamespace and relkind = 'r' and relname not like 'tax%' order by 1")).map(async ({ t: name }) => [name, (await x.sys(`select to_jsonb(r)::text as v from iv.${name} r order by 1`)).map((r) => r.v)])));
+    const was = await rows();
+    assert.ok(Object.values(was).filter((r) => (r as string[]).length).length >= 25, "沒有測到有資料的");
+    for (const path of ["db/rollback/0019_tax.sql", "db/0019_tax.sql"]) { await run(path); assert.deepEqual(await rows(), was, path); }
+    // 套用之後，舊的公司、舊的訂單照新的規則
+    await kit.release(f.tenant, f.tax, mailTo());
+    assert.deepEqual(await x.sys("select kind from iv.pay_stuck(now()) where trade_no = $1", [waiting.no]), [{ kind: "held" }]);
+    await kit.set(f.tenant, f.tax); await kit.release(c.tenant, c.tax, mailTo()); await kit.set(c.tenant, c.tax);
+    await there.due(c); while ((await there.once()).more);
+    assert.deepEqual([await there.status(c), await kit.signUp(c.tax)], ["deleted", false]);
+  } finally { await x.close(); }
+}, 90_000);

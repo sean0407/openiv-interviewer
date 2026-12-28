@@ -502,12 +502,14 @@ describe("誰看得到什麼：逐表、逐動作、逐身分", () => {
     }
     const logged = new Set((await sys("select distinct action from iv.audit")).map((r) => r.action));
     // 註冊申請還沒有公司，沒有 tenant_id，也不寫稽核（會留下個資）；pay_state 全站一列，只有排程的時間；
-    // 營運的三張（db/0011_ops.sql）不屬於任何公司：操作紀錄、停止開關、等著通知的錯誤，內容只收固定格式。只有這六張可以例外
+    // 營運的三張（db/0011_ops.sql）不屬於任何公司：操作紀錄、停止開關、等著通知的錯誤，內容只收固定格式；
+    // 還原後要重做的統編指令（db/0019_tax.sql）只有公司代號、哪一次、哪一種，那家公司可能不在還原回來的資料庫，所以連不了公司。只有這七張可以例外
     assert.deepEqual((await sys("select column_name as c from information_schema.columns where table_schema = 'iv' and table_name = 'pay_state' order by 1")).map((r) => r.c), ["checks_paused_until", "id", "paused_until", "swept_at"]);
-    const columns = await sys("select table_name || '.' || column_name as c from information_schema.columns where table_schema = 'iv' and table_name in ('ops_log', 'ops_switches', 'alerts') order by 1");
+    const columns = await sys("select table_name || '.' || column_name as c from information_schema.columns where table_schema = 'iv' and table_name in ('ops_log', 'ops_switches', 'alerts', 'tax_redo') order by 1");
     assert.deepEqual(columns.map((r) => r.c), ["alerts.batches", "alerts.code", "alerts.count", "alerts.first_at", "alerts.last_at", "alerts.orders", "alerts.sent_at", "alerts.trying_at",
-      "ops_log.action", "ops_log.at", "ops_log.code", "ops_log.id", "ops_log.in_tx", "ops_log.reason", "ops_log.run", "ops_log.target", "ops_log.ticket", "ops_log.who", "ops_switches.changed_at", "ops_switches.changed_by", "ops_switches.name", "ops_switches.stopped"]);
-    for (const t of [...NEW, ...internal].filter((t) => !["signups", "signup_sends", "pay_state", "ops_log", "ops_switches", "alerts"].includes(t))) {
+      "ops_log.action", "ops_log.at", "ops_log.code", "ops_log.id", "ops_log.in_tx", "ops_log.reason", "ops_log.run", "ops_log.target", "ops_log.ticket", "ops_log.who", "ops_switches.changed_at", "ops_switches.changed_by", "ops_switches.name", "ops_switches.stopped",
+      "tax_redo.at", "tax_redo.company", "tax_redo.done_at", "tax_redo.done_run", "tax_redo.kind", "tax_redo.run"]);
+    for (const t of [...NEW, ...internal].filter((t) => !["signups", "signup_sends", "pay_state", "ops_log", "ops_switches", "alerts", "tax_redo"].includes(t))) {
       assert.ok((await sys("select 1 from information_schema.columns where table_schema = 'iv' and table_name = $1 and column_name = 'tenant_id' and is_nullable = 'NO'", [t]))[0], `${t}.tenant_id not null`);
       assert.ok(logged.has(`${t}.insert`), `${t} 有稽核觸發器`);
     }
