@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use opensaid_live::{Access, Ask, Clock, Desk, Ears, Event, Keep, Lang, Line, Look, Net, Phase, Refused, Reply, Sending, Sound, Speaker, State, Who, Why};
+use opensaid_live::{Access, Ask, Clock, Desk, Ears, Event, Keep, Lang, Line, Look, Net, Phase, Refused, Reply, Sending, Sound, Speaker, State, Way, Who, Why};
 
 pub const ROOM: &str = "11111111-1111-4111-8111-111111111111";
 pub const OTHER: &str = "22222222-2222-4222-8222-222222222222";
@@ -30,6 +30,12 @@ impl Dice {
 #[derive(Default)]
 pub struct Mic {
     pub access: Option<Access>,
+    /// 能不能收電腦播放的聲音（線上會議才要）
+    pub sound: Option<Access>,
+    /// 每一次開麥克風用哪一種方式
+    pub ways: Vec<Way>,
+    /// 這幾路一開始就不能用
+    pub dead: Vec<(interview_audio::Speaker, Why)>,
     /// 每一次開麥克風：選了哪一支、語言、幾點開
     pub opens: Vec<(Option<String>, Lang, f64)>,
     pub on: bool,
@@ -52,6 +58,8 @@ pub struct Room {
     pub lines: Vec<Line>,
     pub ended: usize,
     pub started: Option<SystemTime>,
+    /// 最後一次開始用的方式
+    pub way: Option<Way>,
     /// 改過說話者的次數
     pub fixes: usize,
 }
@@ -68,6 +76,8 @@ pub struct Server {
     /// 回覆要等幾秒
     pub slow: f64,
     pub no_interviews_left: bool,
+    /// 舊的資料庫規則：開始之後不能換方式
+    pub one_way: bool,
     /// 另一台電腦正在收：查詢與開始都不行，句子照收
     pub taken: bool,
     /// 另一台接手過、現在停了：收音中的查詢不給延長，重新開始可以
@@ -109,17 +119,22 @@ impl Clock for Part { fn now(&self) -> SystemTime { epoch() + Duration::from_sec
 
 impl Ears for Part {
     fn access(&self) -> Access { self.0.mic.lock().unwrap().access.unwrap_or(Access::Granted) }
-    fn open(&mut self, mic: Option<String>, lang: Lang) {
+    fn sound(&self) -> Access { self.0.mic.lock().unwrap().sound.unwrap_or(Access::Granted) }
+    fn open(&mut self, way: Way, mic: Option<String>, lang: Lang) {
         let now = *self.0.now.lock().unwrap();
         let mut m = self.0.mic.lock().unwrap();
         assert!(!m.on, "上一次還沒關就又開了一次");
         m.opens.push((mic, lang, now));
+        m.ways.push(way);
         m.out.clear();
         if let Some(why) = m.broken.clone() { m.out.push_back(Sound::NotOpened(why)); return; }
         m.on = true;
         m.lost = false;
         m.closed_at = None;
-        m.out.extend([Sound::Opened, Sound::Event(Event::Ready(interview_audio::Speaker::Room))]);
+        let all: &[_] = match way { Way::Room => &[interview_audio::Speaker::Room], Way::Call => &[interview_audio::Speaker::Theirs, interview_audio::Speaker::Mine] };
+        let dead = m.dead.clone();
+        m.out.push_back(Sound::Opened);
+        m.out.extend(all.iter().map(|s| Sound::Event(match dead.iter().find(|d| d.0 == *s) { Some(d) => Event::Lost { speaker: *s, why: d.1.clone() }, None => Event::Ready(*s) })));
     }
     fn poll(&mut self) -> Vec<Sound> { self.0.mic.lock().unwrap().out.drain(..).collect() }
     fn set_lang(&mut self, lang: Lang) { self.0.mic.lock().unwrap().langs.push(lang); }
@@ -167,6 +182,8 @@ impl Net for Part {
     }
 }
 impl Server {
+    /// 連線恢復正常
+    pub fn well(&mut self) { (self.offline, self.lose_replies) = (false, false); }
     pub fn room(&mut self, id: &str) -> &mut Room { self.rooms.get_mut(id).expect("這一場不存在") }
     fn answer(&mut self, ask: &Ask, now: SystemTime) -> Result<Reply, Refused> {
         let no = |c: &str| Err(Refused::Code(c.into()));
@@ -175,13 +192,14 @@ impl Server {
         if self.signed_out { return Err(Refused::SignedOut); }
         if self.shut && matches!(ask, Ask::Save { .. } | Ask::End { .. }) { return Err(Refused::Offline); }
         if let Some(c) = &self.refuse { return no(c); }
-        let (bad, terms, none_left) = (self.bad_text.clone(), self.terms.clone(), self.no_interviews_left);
+        let (bad, terms, none_left, one_way) = (self.bad_text.clone(), self.terms.clone(), self.no_interviews_left, self.one_way);
         let Some(r) = self.rooms.get_mut(about(ask).1) else { return no("not_found") };
         if self.taken && matches!(ask, Ask::Look { .. } | Ask::Start { .. }) { return no("other_device"); }
         if self.took_over && matches!(ask, Ask::Look { listening: true, .. }) { return no("taken_over"); }
         match ask {
             Ask::Look { .. } => Ok(Reply::Look(Look { status: r.status.clone(), transcript: !r.no_consent && !r.closed, terms, last_ms: r.lines.iter().map(|l| l.end_ms).max().unwrap_or(0) })),
-            Ask::Start { .. } => {
+            Ask::Start { way, .. } => {
+                if one_way && r.way.is_some_and(|w| w != *way) { return no("already_started"); }
                 if r.status == "ended" { return no("interview_ended"); }
                 if r.status == "planned" {
                     if r.no_consent { return no("no_consent"); }
@@ -189,6 +207,7 @@ impl Server {
                     r.status = "live".into();
                     r.started = Some(now);
                 }
+                r.way = Some(*way);
                 Ok(Reply::Started(r.started.unwrap()))
             }
             Ask::Save { lines, .. } => {
@@ -247,12 +266,30 @@ impl World {
         desk.signed_in(me());
         World { page: desk.state(), desk, all, before: HashMap::new() }
     }
+    /// 換成別的耳朵（tests/iv5.rs 用真的辨識）；其餘照舊是假的
+    pub fn hearing(ears: Box<dyn Ears>) -> World {
+        let mut w = World::new();
+        let part = || Part(w.all.clone());
+        w.desk = Desk::new(ears, Box::new(part()), Box::new(part()), Arc::new(part()));
+        w.desk.signed_in(me());
+        w.page = w.desk.state();
+        w
+    }
     /// 已經在收音的一場
     pub fn live() -> World {
         let mut w = World::new();
         w.desk.start(ROOM, None, Lang::ZhTw);
         w.run(1.0);
         assert_eq!((w.page.phase, w.page.problem.as_deref(), w.mic().on), (Phase::Listening, None, true), "開不了場");
+        w
+    }
+    /// 已經在收音的一場線上會議
+    pub fn call() -> World {
+        let mut w = World::new();
+        w.desk.start_call(ROOM, None, Lang::ZhTw);
+        w.run(1.0);
+        assert_eq!((w.page.phase, w.problem()), (Phase::Listening, None), "開不了線上會議");
+        assert!(w.mic().on);
         w
     }
     pub fn mic(&self) -> MutexGuard<'_, Mic> { self.all.mic.lock().unwrap() }
@@ -294,6 +331,17 @@ impl World {
     }
     pub fn partial(&self, text: &str, start: f64, end: f64) { self.hear(Event::Partial { speaker: interview_audio::Speaker::Room, text: text.into(), span: span(start, end) }); }
     pub fn settled(&self, text: &str, start: f64, end: f64) { self.hear(Event::Final { speaker: interview_audio::Speaker::Room, text: text.into(), span: span(start, end) }); }
+    /// 線上會議其中一路：Theirs 是電腦的聲音，Mine 是麥克風
+    pub fn side_partial(&self, speaker: interview_audio::Speaker, text: &str, start: f64, end: f64) { self.hear(Event::Partial { speaker, text: text.into(), span: span(start, end) }); }
+    pub fn side_settled(&self, speaker: interview_audio::Speaker, text: &str, start: f64, end: f64) { self.hear(Event::Final { speaker, text: text.into(), span: span(start, end) }); }
+    pub fn side_says(&mut self, speaker: interview_audio::Speaker, text: &str, secs: f64) {
+        self.run(secs);
+        let t = self.t();
+        self.side_settled(speaker, text, t - secs, t);
+        self.settle();
+    }
+    /// 兩路現在的狀況：應徵者、面試官
+    pub fn sides(&self) -> Option<(&str, &str)> { self.page.sides.as_ref().map(|s| (s.candidate.as_str(), s.interviewer.as_str())) }
     /// 剛剛說完的一句，長 secs 秒；結束時間就是現在
     pub fn say(&mut self, text: &str, secs: f64) {
         self.run(secs);
@@ -315,6 +363,7 @@ impl World {
     }
     pub fn sleep(&mut self, secs: f64) { *self.all.now.lock().unwrap() += secs; }
     pub fn stored(&self) -> Vec<Line> { let mut l = self.server().rooms[ROOM].lines.clone(); l.sort_by_key(|l| l.start_ms); l }
+    pub fn stored_by(&self) -> Vec<(String, Speaker)> { self.stored().into_iter().map(|l| (l.text, l.speaker)).collect() }
     pub fn stored_texts(&self) -> Vec<String> { self.stored().into_iter().map(|l| l.text).collect() }
     pub fn shown(&self) -> Vec<String> { let mut l = self.page.lines.clone(); l.sort_by_key(|l| l.line.start_ms); l.into_iter().map(|l| l.line.text).collect() }
     pub fn id(&self, text: &str) -> String { self.page.lines.iter().find(|l| l.line.text == text).unwrap_or_else(|| panic!("畫面上沒有「{text}」")).line.client_id.clone() }

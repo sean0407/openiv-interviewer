@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use opensaid_app::{COMMANDS, Go, Parts, Vault, guard, make, remembered, site};
 use opensaid_live::http::Http;
-use opensaid_live::{Access, Ask, Desk, Ears, Keep, Lang, Net, Refused, Reply, Sound, SystemClock};
+use opensaid_live::{Access, Ask, Desk, Ears, Keep, Lang, Net, Refused, Reply, Sound, SystemClock, Way};
 use serde_json::{Value, json};
 use tauri::test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder};
 use tauri::webview::InvokeRequest;
@@ -18,7 +18,8 @@ const HOME: &str = "https://opensaid.example.com";
 struct Nothing;
 impl Ears for Nothing {
     fn access(&self) -> Access { Access::Denied }
-    fn open(&mut self, _: Option<String>, _: Lang) { panic!("測試不能開麥克風") }
+    fn sound(&self) -> Access { Access::Denied }
+    fn open(&mut self, _: Way, _: Option<String>, _: Lang) { panic!("測試不能開麥克風") }
     fn poll(&mut self) -> Vec<Sound> { vec![] }
     fn set_lang(&mut self, _: Lang) {}
     fn close(&mut self) {}
@@ -89,7 +90,7 @@ fn the_page_gets_the_state_and_hears_what_changes() {
     let app = app();
     let home = format!("{HOME}/interviews/x");
     let state = call(&app, "live_state", &home, json!({})).unwrap();
-    assert_eq!(state, json!({ "seq": 0, "interview": null, "phase": "idle", "problem": null, "dropped": 0, "sending": "ok", "waiting": 0, "downloading": false, "speaking": "unknown", "lang": "zh-TW", "partial": "", "lines": [], "gone": [], "others": 0, "others_ending": 0, "expiring": 0, "expired": 0, "unkept": false, "revoked": false }));
+    assert_eq!(state, json!({ "seq": 0, "interview": null, "phase": "idle", "problem": null, "dropped": 0, "sending": "ok", "waiting": 0, "downloading": false, "speaking": "unknown", "lang": "zh-TW", "partial": "", "lines": [], "gone": [], "others": 0, "others_ending": 0, "expiring": 0, "expired": 0, "unkept": false, "revoked": false, "way": "room", "partials": [], "sides": null }));
     let heard = Arc::new(Mutex::new(vec![]));
     let log = heard.clone();
     app.get_webview_window("main").unwrap().listen("live", move |e| log.lock().unwrap().push(serde_json::from_str::<Value>(e.payload()).unwrap()));
@@ -100,8 +101,18 @@ fn the_page_gets_the_state_and_hears_what_changes() {
     let first = heard.lock().unwrap()[0].clone();
     assert_eq!((&first["seq"], &first["interview"], &first["phase"], &first["problem"]), (&json!(1), &json!(id), &json!("idle"), &json!("no_permission")));
     for (cmd, args) in [("live_speaking", json!({ "speaker": "candidate" })), ("live_lang", json!({ "lang": "en-US" })), ("live_fix", json!({ "clientId": id, "speaker": "unknown" })), ("live_stop", json!({}))] { call(&app, cmd, &home, args).unwrap_or_else(|e| panic!("{cmd}：{e}")); }
+    // 沒說方式（舊的網頁）就是面對面；說了就照說的
+    for (more, way) in [(json!({ "way": "call" }), "call"), (json!({ "way": "room" }), "room"), (json!({ "way": "call" }), "call"), (json!({}), "room")] {
+        let mut args = json!({ "interview": id, "mic": null, "lang": "zh-TW" });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        call(&app, "live_start", &home, args).unwrap();
+        assert_eq!(call(&app, "live_state", &home, json!({})).unwrap()["way"], way);
+    }
+    // 看權限不會跳出系統視窗；電腦聲音的權限分開說
+    let check = call(&app, "live_check", &home, json!({})).unwrap();
+    for k in ["access", "sound"] { assert!(["granted", "denied", "not_asked"].contains(&check[k].as_str().unwrap_or("")), "{k}：{check}"); }
     // 亂填的參數要拒絕，不能當掉
-    for (cmd, args) in [("live_start", json!({ "interview": "../x", "mic": null, "lang": "zh-TW" })), ("live_start", json!({ "interview": id, "mic": null, "lang": "fr" })), ("live_speaking", json!({ "speaker": "boss" }))] { assert!(call(&app, cmd, &home, args.clone()).is_err(), "{cmd} {args}"); }
+    for (cmd, args) in [("live_start", json!({ "interview": "../x", "mic": null, "lang": "zh-TW" })), ("live_start", json!({ "interview": id, "mic": null, "lang": "fr" })), ("live_speaking", json!({ "speaker": "boss" })), ("live_start", json!({ "interview": id, "mic": null, "lang": "zh-TW", "way": "phone" }))] { assert!(call(&app, cmd, &home, args.clone()).is_err(), "{cmd} {args}"); }
 }
 
 // ───── 登出這台電腦

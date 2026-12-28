@@ -6,7 +6,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
 use opensaid_live::http::Http;
-use opensaid_live::{Access, Ask, Desk, Ears, Event, Keep, Lang, Look, Net, Refused, Reply, Sound, SystemClock, Who};
+use opensaid_live::{Access, Ask, Desk, Ears, Event, Keep, Lang, Look, Net, Refused, Reply, Sound, SystemClock, Way, Who};
 use tauri::test::{MockRuntime, mock_builder};
 
 // 外殼的東西由用的那一邊帶進來：從外面測是 opensaid_app，從裡面測是 crate
@@ -36,7 +36,8 @@ impl Busy {
 }
 impl Ears for Busy {
     fn access(&self) -> Access { Access::Granted }
-    fn open(&mut self, _: Option<String>, _: Lang) {
+    fn sound(&self) -> Access { Access::Granted }
+    fn open(&mut self, _: Way, _: Option<String>, _: Lang) {
         let said = Event::Final { speaker: interview_audio::Speaker::Room, text: "還沒送的一句".into(), span: interview_audio::Span { start: 0.0, end: 1.0 } };
         self.sounds.lock().unwrap().extend([Sound::Opened, Sound::Event(said)]);
     }

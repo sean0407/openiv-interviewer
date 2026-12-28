@@ -76,3 +76,28 @@ test("每一種狀況都說發生什麼、接下來怎麼做；不露出代碼",
   assert.doesNotMatch(say("not_found", 0).what, /0 句|刪了/);
   assert.notEqual(say("signed_out").what, MESSAGES.signed_out, "句子都還在 App 裡，不能叫人先複製");
 });
+test("線上會議：其中一路的狀況分得出是誰的、都說怎麼辦；沒看過的代碼也說得出話", async () => {
+  const { saySide, say } = (await words()) as unknown as { saySide: (side: string, code: string) => string | null; say: (code: string) => { what: string; next: string } };
+  for (const side of ["candidate", "interviewer"]) {
+    assert.equal(saySide(side, "ok"), null);
+    const all = ["quiet", "no_permission", "no_device"].map((c) => saySide(side, c)!);
+    assert.equal(new Set(all).size, 3);
+    for (const s of [...all, ...["no_model", "hearing_failed", "constructor", "沒看過"].map((c) => saySide(side, c)!)]) {
+      assert.match(s, side === "candidate" ? /應徵者/ : /你/);
+      assert.match(s, /請/);
+      assert.doesNotMatch(s, /[a-z]+_[a-z]+/);
+    }
+  }
+  const sound = say("no_sound_permission"), mic = say("no_permission");
+  assert.match(sound.what, /電腦/);
+  assert.match(sound.next, /只收聲音/, "系統會說成螢幕錄製，要先說清楚");
+  assert.match(sound.next, /面對面/);
+  assert.notEqual(sound.what, mic.what);
+  assert.notEqual(say("no_sound_device").what, say("no_device").what);
+});
+test("線上會議的狀態照樣套用：正在說的整份換掉；舊版 App 沒有這些欄位也不會壞", async () => {
+  const { apply } = await state(), was = { ...live(), way: "call", partials: [{ speaker: "candidate", text: "說到" }], sides: { candidate: "ok", interviewer: "ok" } } as Live;
+  const now = apply(was, { ...was, seq: 4, partials: [], sides: null } as Live) as unknown as { partials: unknown[]; sides: unknown };
+  assert.deepEqual([now.partials, now.sides], [[], null]);
+  assert.equal((apply(live(), live({ seq: 4 })) as unknown as { way?: string }).way, undefined);
+});
