@@ -275,7 +275,7 @@ describe("停用與停權：全部作廢，恢復後要重新登入", () => {
   test("營運工具（0011）停用成員、停用公司", async (t) => {
     if (!(await c.sys("select to_regproc('iv.ops_set_member') is not null as yes"))[0]!.yes) return t.skip("這個分支還沒有 0011_ops.sql");
     const ops = (action: string, sql: string, target: (w: Who) => string, yes: boolean) => async (w: Who) => {
-      const [r] = await c.sys("select run, code from iv.ops_begin($1, $2, '使用者來電要求')", [action, target(w)]);
+      const [r] = await c.sys("select run, code from iv.ops_begin($1, $2, 'customer_request')", [action, target(w)]);
       assert.equal(r!.code, null);
       await c.sys(`select iv.${sql}($1, $2, $3)`, [r!.run, target(w), yes]);
     };
