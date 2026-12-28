@@ -88,5 +88,28 @@ async function consent(t: Pages) {
   await t.set("OPENSAID_CALL", undefined);
   await page.reload();
   assert.equal(await page.locator("input[type=checkbox]").count(), 3);
+
+  // ---- 開放時同意過，關掉之後：還看得到，只能撤回；撤回後就沒有了，也不能再同意 ----
+  await t.set("OPENSAID_CALL", "on");
+  await page.reload();
+  await box(page, "call").check();
+  await send(page);
+  await t.set("OPENSAID_CALL", undefined);
+  await page.reload();
+  assert.ok(await box(page, "call").isChecked(), "關掉之後，同意過的人要看得到這一項");
+  assert.match(await page.locator("main").innerText(), /只能撤回/);
+  await t.look(page, "call-consent-closed");
+  const asked = (await rows()).length;
+  // 只改別的，這一項不動：照樣存得進，也不會多一筆
+  await box(page, "keep").check();
+  await send(page);
+  assert.match(await page.getByRole("status").filter({ hasText: /\S/ }).first().innerText(), /已記下/);
+  assert.equal((await rows()).length, asked);
+  await box(page, "call").uncheck();
+  await page.getByRole("button", { name: /^送出/ }).click();
+  await box(page, "call").waitFor({ state: "detached" });
+  assert.deepEqual((await rows()).slice(asked), [[false, null]]);
+  await page.reload();
+  assert.equal(await page.locator("input[type=checkbox]").count(), 3);
 }
 export default strict(consent);

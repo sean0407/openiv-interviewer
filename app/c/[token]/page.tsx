@@ -19,7 +19,7 @@ export default async function Visit({ params }: { params: Promise<{ token: strin
   const { token } = await params;
   const v = await as({ me: null, tenant: null }, (q) => visit(q, token));
   if (!v) notFound();
-  const { notice } = v, call = v.choices.call ? CALL_NOTICE : null, many = call ? "四件事" : "三件事";
+  const { notice } = v, call = v.choices.call || v.choices.revocable ? CALL_NOTICE : null, many = call ? "四件事" : "三件事";
   const contact = noContact(notice.contact_email) ? <>請聯絡當初傳連結給你的人</> : <a href={mailto(notice.contact_email)}>{notice.contact_email}</a>;
   const later = noContact(notice.contact_email) ? "連結到期或失效後，請聯絡當初傳連結給你的人。" : `連結到期或失效後，請寄信到 ${notice.contact_email}。`;
   return (

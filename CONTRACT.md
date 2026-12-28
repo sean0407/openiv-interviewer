@@ -245,7 +245,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 **同意**（檢查在 `tests/call-consent.test.ts`、`tests/pages/call-consent.ts`；資料庫的規則在 `db/0016_call_consent.sql`，回復檔 `db/rollback/0016_call_consent.sql`）
 - 線上會議要 `transcript` 與 `call` 兩項都同意；`call` 是另外的一項，以前的逐字稿同意不沿用。沒有 `call`：不能開始、不能從面對面換過去、`way` 是 `call` 的句子不收也不能改說話者，都是 `no_call_consent`。面對面完全不看這一項。兩項都沒有時先說 `no_consent`。
 - 說明文字與版本在 `core/call.ts` 的 `CALL_NOTICE`，現在是草稿第 1 版：「線上面試時，會把電腦播放的聲音和面試官的麥克風轉成文字；不錄影，也不存聲音檔。」文字改了就把 `version` 與資料庫的 `iv.call_wording()` 一起加 1，之前的同意不算數。換新版告知的連結也一樣要重選。
-- **開關**：網站的環境變數 `OPENSAID_CALL`，剛好是 `on` 才開放，每個要求重新看。**負責人核定文字之前不能打開**，也不發布打開線上會議的 App（編譯時的同名變數）。沒打開時告知頁不出現這一項、不能預收同意（`changed`）、查詢的 `call` 是 `false`、開始是 `no_call_consent`；撤回照樣寫得進。關掉開關對正在進行的線上會議等於撤回。
+- **開關**：網站的環境變數 `OPENSAID_CALL`，剛好是 `on` 才開放，每個要求重新看。**負責人核定文字之前不能打開**，也不發布打開線上會議的 App（編譯時的同名變數）。沒打開時告知頁不出現這一項、不能預收同意（`changed`）；開放時同意過的人仍看得到（`choices.revocable`），只能撤回，撤回後就不再出現、查詢的 `call` 是 `false`、開始是 `no_call_consent`；撤回照樣寫得進。關掉開關對正在進行的線上會議等於撤回。
 - 告知頁：第四個 checkbox，`name` 是 `call`，不預先勾；寫出說明全文、第幾版、要和逐字稿一起同意、不同意不影響應徵而會改用面對面或筆記。表單另外送 `seen_call` 與 `wording`；沒有 `seen_call` 的舊分頁不動這一項。
 - 資料庫：`iv.invite_consents` 維持三項給舊網頁用；這一項走 `iv.invite_call(token)`（`granted, id, current`）與 `iv.invite_call_consent(token, granted, seen, wording)`。同意要帶看到的那一筆與現在的版本，不同就是 `changed`；撤回都不比對。`iv.withdraw_for` 收 `call`。
 - `GET /api/desk/interviews/<id>` 與 `core/live.ts` 的 `page()` 多回 `call`：開關打開，而且兩項都同意。**缺這個欄位（舊網站）一律當作 `false`**。
@@ -254,7 +254,9 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 - 面試官看到的說法要中性：「目前不能用線上會議收音，可以改用面對面或手動記錄，不影響應徵」，不能說是不同意或撤回。那時沒有「開始收音」，也不問電腦聲音的權限，隨時改得回面對面。負責人看得到真正的狀態，可以代為登記撤回。
 - 公司與本人的匯出都列出這一項（「線上面試轉成文字」，附告知與說明的版本）。稽核另記一筆 `consents.call`：同意或撤回、第幾版，不含個資。
 
-**部署順序**：資料庫 → 網頁 → App 最後，都好了、文字也核定了才打開 `OPENSAID_CALL`。回復時反過來：先關 `OPENSAID_CALL`、退網頁，最後才執行回復檔；紀錄與欄位都留著，再套用就接得上。
+**部署順序**：資料庫 → 網頁 → App 最後，都好了、文字也核定了才打開 `OPENSAID_CALL`。回復時反過來：先關 `OPENSAID_CALL`、退網頁，最後才執行回復檔；紀錄與欄位都留著，再套用就接得上。回復後句子與改說話者仍照 `call` 同意檢查，舊網頁也收不進晚到的線上句子。
+
+**已知限制**：`way` 是 App 自己說的，伺服器沒有辦法查證。改過的用戶端把線上會議的句子標成 `room` 就會被當成面對面；舊版 App 沒標的，照那一場**現在**的方式判斷，中途換過方式就可能判錯。這裡擋的是正常的 App 與晚到的重送，不是一定擋得住。
 
 **平台**：`desktop/live` 只知道「電腦的聲音、麥克風、權限有沒有」。系統設定的網址只在 `desktop/app` 的 `system.rs`，其餘差別都在共用元件裡。
 

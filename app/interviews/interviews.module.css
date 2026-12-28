@@ -14,6 +14,8 @@
 /* 逐字稿往下長，整頁一起捲；控制鈕貼在視窗底部。不用格線：格線裡的 sticky 只能在自己那一格移動 */
 .room, .talk { display: flex; flex-direction: column; gap: var(--s4); min-width: 0; }
 .room .talk { flex: 1; }
+/* 跟著最新的字時，上面的句子被刪掉，瀏覽器不要自己調整捲動的位置 */
+.follow { overflow-anchor: none; }
 .room { margin-bottom: calc(-1 * (var(--s6) + env(safe-area-inset-bottom))); }
 .log { display: flex; flex-direction: column; gap: var(--s3); }
 .line { min-width: 0; padding-left: var(--s3); border-left: 3px solid var(--line); }
@@ -28,6 +30,8 @@
 
 .panel { position: sticky; bottom: 0; z-index: 1; display: flex; flex-direction: column; gap: var(--s2); margin-inline: calc(-1 * var(--s4)); padding: var(--s3) var(--s4) calc(var(--s3) + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--edge); }
 .panel:empty { display: none; }
+/* 視窗很矮、又有紅字時，貼在底部會蓋住應徵者的名字，改成跟著內容捲；收音中還是貼著，停止鈕要一直在 */
+@media (max-height: 520px) { .panel:has(.alert):not(:has(.now)) { position: relative; } }
 .alert { max-height: 30svh; overflow-y: auto; }
 .alert strong { display: block; font-weight: 600; }
 .latest { position: absolute; right: var(--s4); bottom: calc(100% + var(--s2)); background: var(--card); }

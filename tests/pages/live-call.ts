@@ -321,6 +321,50 @@ async function call(t: Pages) {
     await button(page, "開始收音").waitFor();
     await t.look(page, "call-consent-unknown");
     await small(page, "call-consent-unknown", ["開始收音"]);
+    // 很矮的視窗：捲到頂看得到應徵者的名字，捲到底按得到按鈕
+    for (const width of [320, 360, 375]) {
+      await page.setViewportSize({ width, height: 480 });
+      const clear = (e: Element) => { const r = e.getBoundingClientRect(), mid = (r.left + r.right) / 2; return [[mid, r.top + 4], [mid, r.bottom - 4]].every(([x, y]) => { const top = y! >= 0 && y! <= innerHeight ? document.elementFromPoint(x!, y!) : null; return !!top && e.contains(top); }); };
+      await page.mouse.move(100, 60);
+      await page.mouse.wheel(0, -5000);
+      await until(`${width}x480 捲到頂`, () => page.evaluate(() => scrollY === 0));
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `shots/call-consent-unknown-top-${width}x480.png` });
+      assert.ok(await page.locator("h1").evaluate(clear), `${width}x480：捲到頂，名字被蓋住`);
+      await page.mouse.wheel(0, 5000);
+      await until(`${width}x480 捲到底`, () => page.evaluate(() => scrollY + innerHeight >= document.documentElement.scrollHeight - 1));
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `shots/call-consent-unknown-end-${width}x480.png` });
+      for (const name of ["開始收音", "結束面試"]) assert.ok(await button(page, name).evaluate(clear), `${width}x480：捲到底，按不到「${name}」`);
+    }
+  });
+
+  await step("13 跟著最新的字：上面的句子被刪、操作區同時變高也不能跟丟；人往上捲就不拉回去", async () => {
+    const id = await meet("跟著捲測試"), page = await open(id), later = page.getByRole("button", { name: "跳到最新的字" });
+    const all = Array.from({ length: 40 }, (_, i) => ({ client_id: randomUUID(), speaker: i % 2 ? "candidate" : "interviewer", text: `第 ${i} 句`, start_ms: i * 1000, end_ms: i * 1000 + 900, saved: false }));
+    await page.setViewportSize({ width: 360, height: 640 });
+    const ok = { candidate: "ok", interviewer: "ok" }, end = () => page.evaluate(() => scrollY + innerHeight >= document.documentElement.scrollHeight - 2);
+    const settle = () => page.evaluate(() => new Promise((r) => setTimeout(r, 300)));
+    // 刪得比長高的多、差不多、比長高的少
+    for (const [n, sides] of [[12, { candidate: "quiet", interviewer: "ok" }], [2, { candidate: "no_permission", interviewer: "no_permission" }], [1, { candidate: "no_permission", interviewer: "no_permission" }]] as const) {
+      await push(page, { interview: id, phase: "listening", way: "call", lines: all, gone: [], sides: ok, partials: [] });
+      await log(page).getByText("第 39 句").waitFor();
+      await settle();
+      assert.ok(await end(), "一開始就在最下面");
+      await push(page, { lines: all.slice(n), gone: all.slice(0, n).map((l) => l.client_id), sides });
+      await settle();
+      assert.equal(await log(page).getByText("第 0 句").count(), 0);
+      assert.deepEqual([await end(), await later.count()], [true, 0], `刪了 ${n} 句又長高，要還在最新的字`);
+    }
+    // 剛往上捲，瀏覽器還沒說捲動了，版面就又變了一次
+    const at = await page.evaluate(() => { scrollTo(0, scrollY - 300); const y = scrollY; dispatchEvent(new Event("resize")); return y; });
+    await settle();
+    assert.equal(await page.evaluate(() => scrollY), at, "人往上捲就不能拉回去");
+    await push(page, { partials: [{ speaker: "candidate", text: "新的字" }] });
+    await later.waitFor();
+    assert.equal(await page.evaluate(() => scrollY), at);
+    await later.click();
+    await until("回到最新的字", end);
   });
 
   await step("12 換語言：先顯示選的；換不成回到原本的，之後再選同一個或選回來都會送", async () => {

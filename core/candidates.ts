@@ -37,7 +37,8 @@ export type AnyItem = (typeof WITH_CALL)[number];
  * granted 和 current 都是 true 才算同意：不算數的不能預先打勾，也不能說成同意。
  */
 export type Choice = { granted: boolean; id: string | null; current: boolean };
-export type Choices = Record<Item, Choice> & { call?: Choice };
+/** call：網站開放線上會議時才有。revocable：沒開放，但開放時同意過，只能撤回。 */
+export type Choices = Record<Item, Choice> & { call?: Choice; revocable?: Choice };
 
 // ---- 應徵者與履歷（招募負責人；被指派的面試官只能看） ----
 export type Status = "active" | "closed" | "disabled";
@@ -419,7 +420,9 @@ const looksRight = (token: unknown): token is string => typeof token === "string
 const onCall = async (q: Query, token: string) => (await q("select granted, id, current from iv.invite_call($1)", [token]))[0] as Choice;
 async function choices(q: Query, token: string) {
   const rows: Row[] = await q("select item, granted, id, current from iv.invite_consents($1)", [token]);
-  if (callOpen()) rows.push({ item: "call", ...(await onCall(q, token)) });
+  const call = await onCall(q, token);
+  if (callOpen()) rows.push({ item: "call", ...call });
+  else if (call.granted) rows.push({ item: "revocable", ...call, current: true });
   return Object.fromEntries(rows.map((r) => [r.item, { granted: r.granted, id: r.id, current: r.current }])) as Choices;
 }
 /** seen：打開頁面時看到的那一筆（Choice.id）。wording：線上會議才有，看到的是第幾版說明。 */
@@ -427,7 +430,7 @@ export type Answer = { item: AnyItem; granted: boolean; seen: string | null; wor
 /**
  * 已經是那個狀態的不再寫（重送、連點），但看舊版告知的同意不算數，再同意要寫新的一筆。撤回一律照做。
  * 要同意但最後一筆不是 seen，就丟 changed，舊分頁或晚到的重送才不會把撤回的又變回同意。
- * 線上會議還沒開放、或看到的不是現在這一版說明，也是 changed；撤回一樣照做。
+ * 線上會議還沒開放、或看到的不是現在這一版說明，也是 changed；撤回一樣照做。關掉之前同意過、這次沒動的，不用再寫。
  * 不能新增同意的其他原因：old_notice（連結不是最新版告知的）、candidate_closed、company_suspended。連結無效一律 bad_invite。
  */
 export async function answer(q: Query, token: unknown, answers: Answer[]): Promise<void> {
@@ -441,6 +444,7 @@ export async function answer(q: Query, token: unknown, answers: Answer[]): Promi
   const now = await choices(q, token);
   for (const { item, granted, seen, wording } of answers) {
     const call = item === "call", last = call ? await onCall(q, token) : now[item];
+    if (call && granted && !callOpen() && last.granted) continue;
     if (call && granted && (!callOpen() || wording !== CALL_NOTICE.version)) throw new UserError("changed");
     if (last.id !== null && last.granted === granted && (!granted || last.current)) continue;
     if (call) await q("select iv.invite_call_consent($1, $2, $3, $4)", [token, granted, seen, granted ? wording : null]);

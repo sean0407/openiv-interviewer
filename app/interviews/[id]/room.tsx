@@ -37,13 +37,14 @@ const One = memo(function One({ line: l, speaker, fix }: { line: Said; speaker: 
 
 /** 有新的字就停在最下面；使用者往上捲就不動，直到他自己回到最下面。 */
 function useFollow(on: boolean) {
-  const box = useRef<HTMLDivElement>(null), state = useRef({ on, following: true, y: 0 }), [away, setAway] = useState(false);
+  const box = useRef<HTMLDivElement>(null), state = useRef({ on, following: true, y: 0, high: 0 }), [away, setAway] = useState(false);
   const bottom = useCallback(() => {
-    const s = state.current;
-    // 剛往上捲、捲動的通知還沒到，版面又變了：不要把人拉回最下面
-    if (window.scrollY < s.y - 1 && window.scrollY + innerHeight < document.documentElement.scrollHeight - 24) s.following = false;
-    if (s.on && s.following) window.scrollTo(0, document.documentElement.scrollHeight);
+    const s = state.current, high = document.documentElement.scrollHeight;
+    // 剛往上捲、捲動的通知還沒到，版面又變了：不要把人拉回最下面。內容變短也會讓位置往上，那不是人捲的
+    if (window.scrollY < s.y - 1 && high >= s.high && window.scrollY + innerHeight < high - 24) s.following = false;
+    if (s.on && s.following) window.scrollTo(0, high);
     s.y = window.scrollY;
+    s.high = high;
   }, []);
   useLayoutEffect(() => { state.current.on = on; bottom(); }, [on, bottom]);
   useEffect(() => {
@@ -186,7 +187,7 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
       : signedOut ? `${live.waiting} 句還沒存。` : busy ? `${live.waiting} 句等著存` : `${live.waiting} 句正在存，先不要關掉 App。`);
 
   return (
-    <div ref={box} className={css.talk}>
+    <div ref={box} className={`${css.talk} ${away ? "" : css.follow}`}>
       <div>
         <div className="head"><h1>{name}</h1><span className={`chip ${TONE[status]}`}>{STATUS[status]}</span></div>
         {children}
