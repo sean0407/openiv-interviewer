@@ -57,6 +57,13 @@ test("做不完就在 150 秒左右停，留給下一次；最後一批用滿上
   assert.deepEqual(await sweep(z.on, null, z.clock), { deleted: 1, waiting: 0, failed: 0, done: true }, "時間夠就做完");
 });
 
+test("每一批都很快、批數很多：只看時間，不會做到第 50 批就停", async (t) => {
+  listen(t);
+  const x = acted(...Array.from({ length: 200 }, () => ({ more: true, takes: 0.5 })), { deleted: 1 });
+  assert.deepEqual(await sweep(x.on, null, x.clock), { deleted: 1, waiting: 0, failed: 0, done: true });
+  assert.equal(x.runs(), 201);
+});
+
 test("一家太慢：那一批停下來之後，別家照做", async (t) => {
   listen(t);
   const x = acted({ failed: 1, codes: ["57014"], more: true, takes: 25 }, { failed: 1, codes: ["57014"], deleted: 1, more: true, takes: 1 }, { failed: 1, codes: ["57014"] });

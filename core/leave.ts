@@ -69,7 +69,8 @@ function companyRows(x: Row): string[][] {
     row("公司", x.at, "公司名稱", "", x.name), row("公司", "", "統一編號", "", x.tax_id ?? ""),
     ...x.members.map((m: Row) => row("成員", m.at, m.email, m.name, `公司管理員：${yes(m.admin)}\n可開職缺：${yes(m.hire)}\n啟用中：${yes(m.active)}`)),
     ...x.jobs.flatMap((j: Row) => [
-      row("職缺", j.at, JOB[j.status] ?? "", "", j.body, j.title),
+      // 能力太多時同一個職缺會切成好幾段，職缺那一列只在第一段
+      ...(j.more ? [] : [row("職缺", j.at, JOB[j.status] ?? "", "", j.body, j.title)]),
       ...j.team.map((t: Row) => row("職缺成員", "", t.lead ? "負責人" : "面試官", t.name, "", j.title)),
       ...j.skills.map((s: Row) => row("評分標準", "", `第 ${s.version} 版${s.final ? "" : "（草稿）"}：${s.name}`, "", [s.body, ...s.questions.map((v: string) => `題目：${v}`), ...s.levels.map((v: string, i: number) => `${i + 1} 分：${v}`)].join("\n"), j.title))
     ]),
@@ -83,6 +84,8 @@ function personRows({ n, x }: { n: number; x: Row }): string[][] {
   if (x.stopped) return [[x.job, String(n), "", "說明", "", "", "", "", "", "這位應徵者已停用，資料沒有放進來。"]];
   return [...(x.locked ? [["說明", "", "", "", "", "", "匯出的人還沒交出自己的評分，所以評分、AI 評分與決定沒有放進來。"]] : []), ...rowsOf(x)].map((r) => [x.job, String(n), x.name, ...r]);
 }
+/** 平台一次最多回 4.5 MB。 */
+const TOP = 4_200_000;
 /** 要在一個交易裡叫：丟錯時下載紀錄也不會留下。 */
 export async function exportPart(q: Query, id: unknown, part: unknown): Promise<File> {
   const at = Number(part), one = uuid(id);
@@ -91,7 +94,10 @@ export async function exportPart(q: Query, id: unknown, part: unknown): Promise<
   const [e] = await q("select to_char(export_at at time zone 'Asia/Taipei', 'YYYY-MM-DD') as day, export_parts as parts from iv.leave_view() where export_id = $1", [one]);
   // 重新產生過，舊的那一次就不給：查不到它共幾份，而且新舊兩次分法不同，混在一起會漏人
   if (!e) throw new UserError("not_found");
-  return { name: `公司資料-${e.day}-第${at}份-共${e.parts}份.csv`, type: "text/csv; charset=utf-8", body: sheet(COLUMNS, at === 1 ? companyRows(rows[0]!.x) : rows.flatMap((r) => (r.n === 0 ? companyRows(r.x) : personRows(r)))) };
+  const body = sheet(COLUMNS, at === 1 ? companyRows(rows[0]!.x) : rows.flatMap((r) => (r.n === 0 ? companyRows(r.x) : personRows(r))));
+  // 產生之後多了很多，平台會送不出去：說清楚，不要默默失敗。看真的寫出來多大，不看原始資料：已停用、欠分的人原始資料大，檔案很小
+  if (Buffer.byteLength(body) > TOP) throw new UserError("export_changed");
+  return { name: `公司資料-${e.day}-第${at}份-共${e.parts}份.csv`, type: "text/csv; charset=utf-8", body };
 }
 
 // ---- 到期真的刪 ----
@@ -101,7 +107,8 @@ const BATCH = "25s", ALL = 150_000;
 export async function sweep(on: Db, years: number | null = keepYears(), clock: () => number = Date.now): Promise<Swept> {
   const sum: Swept = { deleted: 0, waiting: 0, failed: 0, done: false }, start = clock();
   let codes: string[] = [];
-  for (let i = 0; i < 50 && !sum.done && clock() - start < ALL; i++) {
+  // 不限批數：50 萬筆稽核的公司一家就要將近 80 批。每一批都有進度或記下刪不動，不會空轉；時間到就停
+  while (!sum.done && clock() - start < ALL) {
     const [r] = await on.tx(async (q) => {
       // 函式自己設不了：太慢的那一家會被資料庫停下來、記下代碼，下一批做別家
       await q("select set_config('statement_timeout', $1, true)", [BATCH]);

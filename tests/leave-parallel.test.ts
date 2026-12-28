@@ -157,6 +157,24 @@ test("一家鎖不到、一家太慢：都不擋後面的公司；留下代碼�
   assert.deepEqual(await l.sweep(k.job(), null), { deleted: 2, waiting: 0, failed: 0, done: true });
 });
 
+test("付款卡住的公司：這一批還在刪別家時，不會被鎖著；取消、入帳照常", SLOW, async () => {
+  const stuck = await k.small(); await k.buy(stuck, { status: "pending", bill: null }); await k.asks(stuck); await k.due(stuck);
+  await k.sys("update iv.leavings set failed_at = now(), failed_code = '55P03' where tenant_id = $1", [stuck.tenant]);
+  // 卡住的要先輪到：另一家的上次失敗時間排在後面
+  const other = await due(); await k.sys("update iv.leavings set failed_at = now() + interval '1 second', failed_code = '55P03' where tenant_id = $1", [other.tenant]);
+  let release!: () => void, did!: (v: { deleted: number; waiting: number }) => void;
+  const gate = new Promise<void>((r) => { release = r; }), ready = new Promise<{ deleted: number; waiting: number }>((r) => { did = r; });
+  const work = pg.app.tx(async (q) => { await q("set local role iv_job"); did((await q("select * from iv.leave_run()"))[0] as never); await gate; });
+  try {
+    const got = await Promise.race([ready, work.then(() => assert.fail("沒有跑到"))]);
+    assert.deepEqual([got.deleted, got.waiting], [1, 1]);
+    // 不等：有人鎖著就馬上丟 55P03
+    await pg.owner.tx((q) => q("select 1 from iv.tenants where id = $1 for no key update nowait", [stuck.tenant]));
+  } finally { release(); await work; }
+  await k.run(stuck.admin, l.cancel);
+  assert.equal(await k.status(other), "deleted");
+});
+
 test("兩個排程同時跑：每家只刪一次、只留一筆紀錄，不會卡死", SLOW, async () => {
   const all = [await due(), await due(), await due()], other = await k.small(), was = await k.all(other.tenant);
   let total = 0;
