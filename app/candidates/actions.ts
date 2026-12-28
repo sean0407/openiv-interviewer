@@ -33,7 +33,7 @@ export async function storeFollowUps(f: FormData): Promise<Result<string>> {
 export const rename = async (f: FormData): Promise<Result<{ name: string; email: string }>> =>
   act("已儲存。", f, async (q) => ({ ok: true, data: await c.renameCandidate(q, f.get("candidate"), { name: f.get("seen_name"), email: f.get("seen_email") }, f.get("name"), f.get("email")) }));
 /** 只給負責人自己看，還沒送出去。 */
-export const preview = async (f: FormData): Promise<Result<{ text: string; mark: string; seen: string }>> =>
+export const preview = async (f: FormData): Promise<Result<{ text: string; mark: string; seen: string; removed: number }>> =>
   act("", f, async (q) => ({ ok: true, data: await c.previewResume(q, f.get("candidate")) }));
 
 export const assign = async (f: FormData): Promise<Result> => act("已指派。", f, (q, who) => c.assignInterviewer(q, who, f.get("candidate"), f.get("account")));

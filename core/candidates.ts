@@ -6,6 +6,7 @@ import { as, type Db, type Query, type Row } from "./db.ts";
 import { UserError } from "./errors.ts";
 import { unfair } from "./fair.ts";
 import { id as uuid } from "./hiring.ts";
+import { publicOnly } from "./private.ts";
 import { redact } from "./redact.ts";
 
 /** 換行統一、去掉資料庫存不了的字，再去頭尾空白。不是文字就是空的。 */
@@ -210,12 +211,16 @@ export async function unassignInterviewer(q: Query, id: unknown, account: unknow
 export type ResumeReply = { follow_ups: { ask: string; quote: string }[] };
 /**
  * 送出前給人看的：遮蔽後的履歷，和送出時要帶回來的記號（就是 Resume.mark）。只有負責人可以。
+ * 應徵者的私事先整處拿掉（core/private.ts），再遮蔽。removed 是拿掉幾處，只有數字；拿掉後沒剩下內容就丟 resume_only_private。
  * seen 是這份遮蔽結果的記號：遮蔽還要看姓名與 Email，看過之後改了那兩欄，送出的就不是看過的那一份。
  */
-export async function previewResume(q: Query, id: unknown): Promise<{ text: string; mark: string; seen: string }> {
-  const { person, body, mark } = await toSend(q, uuid(id)), shown = redact(body, person);
-  return { text: shown, mark, seen: sha(shown) };
+export async function previewResume(q: Query, id: unknown): Promise<{ text: string; mark: string; seen: string; removed: number }> {
+  const { shown, mark, removed } = await toSend(q, uuid(id));
+  return { text: shown, mark, seen: sha(shown), removed };
 }
+/** 遮蔽後剩下的只有標記、空的欄名與標點，就是沒有內容。 */
+const empty = (shown: string) => !/[\p{L}\p{N}]/u.test(shown.replace(/\[[^\][\n]{1,6}\]/g, "").replace(/(?:^|(?<=[\s|｜,，、]))[^\s:：|｜,，、]{1,12}[ \t]{0,4}[:：](?=[\s|｜,，、]|$)/g, ""));
+/** body 是存著的原文；sent 拿掉了私事，交給 ai.ask 遮蔽後送出；shown 是遮蔽後的樣子，和 AI 收到的逐字相同。 */
 async function toSend(q: Query, id: string) {
   await leading(q, id);
   const [c] = await q("select name, email, status from iv.candidates where id = $1", [id]);
@@ -223,7 +228,9 @@ async function toSend(q: Query, id: string) {
   if (c.status !== "active") throw new UserError("candidate_closed");
   const now = await stored(q, id);
   if (!now?.body.trim()) throw new UserError("no_resume");
-  return { person: { name: c.name as string, email: c.email as string }, body: now.body, mark: markOf(now) };
+  const person = { name: c.name as string, email: c.email as string }, { text: sent, removed } = publicOnly(now.body), shown = redact(sent, person);
+  if (removed && empty(shown)) throw new UserError("resume_only_private");
+  return { person, body: now.body, sent, shown, removed, mark: markOf(now) };
 }
 
 const SYSTEM = `你協助台灣企業的面試官準備面試。材料是一位應徵者的履歷，個人資料已經換成 [姓名]、[電話]、[Email] 這類標記。
@@ -270,13 +277,14 @@ const REPLY: Schema<ResumeReply> = {
 /** AI 的草稿。dropped：因為是應徵者的個人事項而拿掉幾條；原句對不上、太長、重複的不算在內。 */
 export type Draft = { follow_ups: FollowUp[]; dropped: number };
 /** 能直接存的草稿：原句換回履歷真的有的文字，對不上、太長、不該問的都拿掉。 */
-function usable(body: string, list: ResumeReply["follow_ups"]) {
+function usable(body: string, sent: string, list: ResumeReply["follow_ups"]) {
   const out: FollowUp[] = [], personal = new Set<string>();
   for (const x of list) {
     const ask = clean(x.ask);
-    if (ask && (unfair(ask, "question") || unfair(x.quote, "text"))) { personal.add(ask); continue; }
     // 頭尾的 [姓名] 是遮蔽後才有的，履歷裡找不到
-    const quote = locate(body, x.quote.replace(/^(?:\s*\[[^[\]]{1,6}\])+|(?:\[[^[\]]{1,6}\]\s*)+$/g, ""));
+    const said = x.quote.replace(/^(?:\s*\[[^[\]]{1,6}\])+|(?:\[[^[\]]{1,6}\]\s*)+$/g, ""), quote = locate(body, said);
+    // 履歷有、送出去的那一份沒有：引用的是拿掉的私事
+    if (ask && (unfair(ask, "question") || unfair(x.quote, "text") || (quote && !locate(sent, said)))) { personal.add(ask); continue; }
     if (!ask || size(ask) > 500 || !quote || out.some((o) => o.ask === ask)) continue;
     out.push({ ask, quote });
   }
@@ -292,11 +300,11 @@ function usable(body: string, list: ResumeReply["follow_ups"]) {
  */
 export async function suggestFollowUps({ who, ai, on, signal }: { who: Staff; ai: Ai; on?: Db; signal?: AbortSignal }, id: unknown, confirmed: unknown, seen?: unknown): Promise<Draft> {
   const at = uuid(id);
-  const { person, body, mark } = await as(who, (q) => toSend(q, at), on);
-  if (confirmed !== mark || (seen !== undefined && seen !== sha(redact(body, person)))) throw new UserError("changed");
+  const { person, body, sent, shown, mark } = await as(who, (q) => toSend(q, at), on);
+  if (confirmed !== mark || (seen !== undefined && seen !== sha(shown))) throw new UserError("changed");
   let closed = false;
   const reply = await ai.ask({
-    who, purpose: "resume", system: SYSTEM, material: [{ label: "履歷", text: body }], schema: REPLY, person, signal,
+    who, purpose: "resume", system: SYSTEM, material: [{ label: "履歷", text: sent }], schema: REPLY, person, signal,
     // 等的時候不再是負責人了，或應徵者已經結案，也不能再送
     consent: () => as(who, async (q) => { await leading(q, at); closed = !(await open(q, at)); return !closed && agreed(q, at); }, on)
   }).catch((e) => { throw closed ? new UserError("candidate_closed") : e; }); // 不是同意的問題，要說對原因
@@ -306,7 +314,7 @@ export async function suggestFollowUps({ who, ai, on, signal }: { who: Staff; ai
     if (!(await agreed(q, at))) throw new AiOff("no_consent");
     if ((await stored(q, at))?.body !== body) throw new UserError("changed");
   }, on);
-  const draft = usable(body, reply.follow_ups);
+  const draft = usable(body, sent, reply.follow_ups);
   // 一條都不能用時不能當成功：畫面會拿空的換掉使用者的字
   if (!draft.follow_ups[0]) throw draft.dropped ? new UserError("follow_ups_unfair") : new AiOff("failed");
   return draft;

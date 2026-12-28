@@ -35,7 +35,7 @@ export function Work({ id, body: firstBody, follow_ups, mark: firstMark, person,
   const [body, setBody] = useState(firstBody), [savedBody, setSavedBody] = useState(firstBody);
   const [rows, setRows] = useState(() => listed(follow_ups, false));
   /** 遮蔽後的履歷，等人看過確認。 */
-  const [looked, setShown] = useState<{ text: string; mark: string; seen: string; person: string } | null>(null);
+  const [looked, setShown] = useState<{ text: string; mark: string; seen: string; removed: number; person: string } | null>(null);
   const shown = looked?.person === person ? looked : null;
   /** 被 AI 草稿換掉的內容，可以換回來。 */
   const [before, setBefore] = useState<Row[] | null>(null);
@@ -120,6 +120,7 @@ export function Work({ id, body: firstBody, follow_ups, mark: firstMark, person,
             <div className="stack">
               <h3>這些內容會送給 AI</h3>
               <p>姓名、電話、Email、地址這類資料已換成 [姓名] 這樣的標記。程式可能會漏，例如羅馬拼音的姓名，請看過一遍。如果還有不該送出的內容，請按「先不要送」，回到上面的履歷刪掉再儲存。</p>
+              {shown.removed > 0 && <p>另外拿掉 {shown.removed} 處應徵者的個人事項，不會送給 AI。存著的履歷沒有改。</p>}
               <div className={`long ${css.peek}`} role="region" aria-label="遮蔽後的內容" tabIndex={0}>{shown.text}</div>
               <p>AI 的草稿會填進下面的格子，換掉目前寫的內容。要按「儲存追問」才會存起來。</p>
               <div className="row">
