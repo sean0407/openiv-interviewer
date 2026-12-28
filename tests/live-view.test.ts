@@ -76,3 +76,41 @@ test("每一種狀況都說發生什麼、接下來怎麼做；不露出代碼",
   assert.doesNotMatch(say("not_found", 0).what, /0 句|刪了/);
   assert.notEqual(say("signed_out").what, MESSAGES.signed_out, "句子都還在 App 裡，不能叫人先複製");
 });
+test("線上會議：其中一路的狀況分得出是誰的、都說怎麼辦；沒看過的代碼也說得出話", async () => {
+  const { saySide, say } = (await words()) as unknown as { saySide: (side: string, code: string) => string | null; say: (code: string) => { what: string; next: string } };
+  for (const side of ["candidate", "interviewer"]) {
+    assert.equal(saySide(side, "ok"), null);
+    const all = ["quiet", "no_permission", "no_device"].map((c) => saySide(side, c)!);
+    assert.equal(new Set(all).size, 3);
+    for (const s of [...all, ...["no_model", "hearing_failed", "constructor", "沒看過"].map((c) => saySide(side, c)!)]) {
+      assert.match(s, side === "candidate" ? /應徵者|電腦的聲音/ : /你/);
+      // 電腦的聲音斷了，喇叭放出來的會從麥克風進來
+      if (side === "candidate" && s !== all[0]) assert.match(s, /電腦的聲音斷了，之後的話分不出是誰說的/);
+      assert.match(s, /請/);
+      assert.doesNotMatch(s, /[a-z]+_[a-z]+/);
+    }
+  }
+  const sound = say("no_sound_permission"), mic = say("no_permission");
+  assert.match(sound.what, /電腦/);
+  assert.match(sound.next, /只收聲音/, "系統會說成螢幕錄製，要先說清楚");
+  assert.match(sound.next, /面對面/);
+  assert.notEqual(sound.what, mic.what);
+  assert.notEqual(say("no_sound_device").what, say("no_device").what);
+  // 線上會議另外的同意：說法要中性，不能讓人看出是本人不同意或撤回；也要說還能怎麼做
+  const none = say("no_call_consent");
+  assert.match(none.next, /面對面/);
+  assert.match(none.next, /筆記|手動/);
+  assert.match(none.what + none.next, /不影響應徵/);
+  assert.doesNotMatch(none.what + none.next, /拒絕|不同意|沒有同意|撤回/);
+  assert.match((say as (code: string, n: number) => { what: string })("no_call_consent", 3).what, /3 句/);
+  const lost = say("consent_unknown");
+  assert.match(lost.what, /2 分鐘/);
+  assert.match(lost.next, /留在這台電腦/);
+  assert.match(lost.next, /面對面/);
+});
+test("線上會議的狀態照樣套用：正在說的整份換掉；舊版 App 沒有這些欄位也不會壞", async () => {
+  const { apply } = await state(), was = { ...live(), way: "call", partials: [{ speaker: "candidate", text: "說到" }], sides: { candidate: "ok", interviewer: "ok" } } as Live;
+  const now = apply(was, { ...was, seq: 4, partials: [], sides: null } as Live) as unknown as { partials: unknown[]; sides: unknown };
+  assert.deepEqual([now.partials, now.sides], [[], null]);
+  assert.equal((apply(live(), live({ seq: 4 })) as unknown as { way?: string }).way, undefined);
+});

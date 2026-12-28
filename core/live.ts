@@ -1,6 +1,7 @@
 // 面對面面試的伺服器規則：安排一場、名單、查一場、術語、改說話者，以及桌面 App 的登入代碼與裝置憑證。約定見 CONTRACT.md「桌面 App：面對面面試」。
 // 能不能做由資料庫決定；桌面 App 只認「被指派的人」，負責人看得到但不能收音，所以這裡多查一次指派。
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { callOpen } from "./call.ts";
 import type { DeskInterview, Line, LookReply, Mode, Speaker } from "./contract.ts";
 import { as, type Query } from "./db.ts";
 import { UserError } from "./errors.ts";
@@ -41,24 +42,30 @@ export async function assigned(q: Query, interview: unknown): Promise<string> {
   return at;
 }
 
+/** 能不能用線上會議收音：網站開放了，而且逐字稿與線上會議都同意。查詢裡接在 iv.candidates c 後面用。 */
+const CALL = "iv.consented(c.id, 'transcript') and iv.consented(c.id, 'call') as call";
+
 export type Looked = Omit<LookReply, "terms"> & { from: Source };
 /** 桌面 App 查一場。術語要另外用 terms(from) 算，不要在交易裡算。 */
 export async function look(q: Query, interview: unknown): Promise<Looked> {
   const at = await assigned(q, interview);
-  const [r] = await q(`select i.status, iv.consented(c.id, 'transcript') as transcript, c.name, c.email, j.title, j.description, s.body,
+  const [r] = await q(`select i.status, iv.consented(c.id, 'transcript') as transcript, ${CALL}, c.name, c.email, j.title, j.description, s.body,
       (select coalesce(max(l.end_ms), 0) from iv.lines l where l.interview_id = i.id) as last_ms,
       (select string_agg(concat_ws(E'\\n', k.name, k.description, array_to_string(k.questions, E'\\n'), array_to_string(k.levels, E'\\n')), E'\\n' order by k.position) from iv.skills k where k.standard_id = i.standard_id) as skills
     from iv.interviews i join iv.candidates c on c.id = i.candidate_id left join iv.jobs j on j.id = c.job_id left join iv.resumes s on s.candidate_id = c.id
     where i.id = $1`, [at]);
   if (!r) throw new UserError("not_found");
-  return { status: r.status, transcript: r.transcript, last_ms: Number(r.last_ms), from: { who: { name: r.name, email: r.email }, company: [r.title, r.description, r.skills].filter(Boolean).join("\n"), resume: r.body ?? "" } };
+  return { status: r.status, transcript: r.transcript, call: callOpen() && r.call, last_ms: Number(r.last_ms), from: { who: { name: r.name, email: r.email }, company: [r.title, r.description, r.skills].filter(Boolean).join("\n"), resume: r.body ?? "" } };
 }
 
 const SPEAKERS: unknown[] = ["candidate", "interviewer", "unknown"] satisfies Speaker[];
-/** 改說話者，記下是誰改的。會丟：not_found、bad_speaker、no_consent、candidate_closed。 */
+/** 改說話者，記下是誰改的。會丟：not_found、bad_speaker、no_consent、no_call_consent（線上會議收的句子）、candidate_closed。 */
 export async function setSpeaker(q: Query, interview: unknown, line: unknown, speaker: unknown) {
   if (!SPEAKERS.includes(speaker)) throw new UserError("bad_speaker");
-  await q("select iv.set_speaker($1, $2, $3)", [await assigned(q, interview), uuid(line), speaker]);
+  const at = [await assigned(q, interview), uuid(line)];
+  await q("select iv.set_speaker($1, $2, $3)", [...at, speaker]);
+  // 網站沒開放線上會議就和撤回一樣；丟了就連改的一起取消
+  if (!callOpen() && (await q("select 1 from iv.lines where interview_id = $1 and client_id = $2 and way = 'call'", at))[0]) throw new UserError("no_call_consent");
 }
 
 /** 網頁的名單。mine：指派給我。ended 只列最近的 ENDED 場。 */
@@ -75,14 +82,14 @@ export type Ready = { id: string; name: string; email: string; job: string };
 export const ready = async (q: Query): Promise<Ready[]> =>
   (await q("select c.id, c.name, c.email, j.title as job from iv.candidates c join iv.jobs j on j.id = c.job_id where c.status = 'active' and iv.leads(c.job_id) order by c.created_at desc, c.id")) as Ready[];
 
-/** 面試頁要的全部；負責人與被指派的人看得到，其他人丟 not_found。transcript：現在能不能記錄逐字稿。 */
-export type Page = { id: string; candidate: string; name: string; job: string | null; status: LookReply["status"]; mode: Mode; mine: boolean; lead: boolean; active: boolean; transcript: boolean; lines: Line[] };
+/** 面試頁要的全部；負責人與被指派的人看得到，其他人丟 not_found。transcript：現在能不能記錄逐字稿。call：能不能用線上會議收音。 */
+export type Page = { id: string; candidate: string; name: string; job: string | null; status: LookReply["status"]; mode: Mode; mine: boolean; lead: boolean; active: boolean; transcript: boolean; call: boolean; lines: Line[] };
 export async function page(q: Query, interview: unknown): Promise<Page> {
   const at = [uuid(interview)];
-  const [r] = await q(`select i.id, c.id as candidate, c.name, j.title as job, i.status, i.mode, iv.assigned(c.id) as mine, iv.leads_candidate(c.id) as lead, c.status = 'active' as active, iv.consented(c.id, 'transcript') as transcript
+  const [r] = await q(`select i.id, c.id as candidate, c.name, j.title as job, i.status, i.mode, iv.assigned(c.id) as mine, iv.leads_candidate(c.id) as lead, c.status = 'active' as active, iv.consented(c.id, 'transcript') as transcript, ${CALL}
     from iv.interviews i join iv.candidates c on c.id = i.candidate_id left join iv.jobs j on j.id = c.job_id where i.id = $1`, at);
   if (!r) throw new UserError("not_found");
-  return { ...(r as Omit<Page, "lines">), lines: (await q("select client_id, speaker, text, start_ms, end_ms from iv.lines where interview_id = $1 order by start_ms, client_id", at)) as Line[] };
+  return { ...(r as Omit<Page, "lines">), call: callOpen() && r.call, lines: (await q("select client_id, speaker, text, start_ms, end_ms from iv.lines where interview_id = $1 order by start_ms, client_id", at)) as Line[] };
 }
 
 // ---- 術語 ----

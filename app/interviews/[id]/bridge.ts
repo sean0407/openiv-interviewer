@@ -1,15 +1,22 @@
 "use client";
 // 和桌面 App 的外殼說話。指令見 CONTRACT.md「網頁叫得動的指令」；沒有 __TAURI__ 就是一般瀏覽器。
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
-import { apply, type Live } from "../state.ts";
+import { apply, type Live, type Way } from "../state.ts";
 
 type Tauri = {
   core: { invoke: <T>(name: string, args?: Record<string, unknown>) => Promise<T> };
   event: { listen: <T>(name: string, f: (e: { payload: T }) => void) => Promise<() => void> };
 };
-export type Check = { access: "granted" | "denied" | "not_asked"; microphones: { id: string; name: string; is_default: boolean }[] };
+type Access = "granted" | "denied" | "not_asked";
+/** sound：能不能收電腦播放的聲音；舊版 App 沒有這一項，也就不能收線上會議。 */
+export type Check = { access: Access; sound?: Access; microphones: { id: string; name: string; is_default: boolean }[] };
 const tauri = () => (window as unknown as { __TAURI__?: Tauri }).__TAURI__;
 export const invoke = <T,>(name: string, args: Record<string, unknown> = {}) => tauri()!.core.invoke<T>(name, args);
+
+const WAY = "opensaid.way";
+/** 上次選的收音方式。瀏覽器不給存也照常用，只是下次要再選。 */
+export const lastWay = (): Way => { try { return localStorage.getItem(WAY) === "call" ? "call" : "room"; } catch { return "room"; } };
+export const keepWay = (way: Way) => { try { localStorage.setItem(WAY, way); } catch { /* 存不了就算了 */ } };
 
 /** null：還不知道（伺服器先畫的那一次）。 */
 export const useInApp = () => useSyncExternalStore<boolean | null>(() => () => {}, () => !!tauri(), () => null);

@@ -66,7 +66,11 @@ describe("重複按", () => {
     const c = await company(3), { id } = await c.planned(), kept = line("原本的字");
     await run(c.iv, start(id));
     await cannotStart(run(c.iv, start(id, "manual")), "already_started", false); // 不能先開再改成不扣場
-    await cannotStart(run(c.iv, start(id, "call")), "already_started", false);
+    // 面對面和線上會議可以互換：同一場、開始時間不變，還沒說話就還是只佔 1 場；換了也不能再改成手動
+    const { started_at } = await c.row(id);
+    assert.deepEqual(await run(c.iv, start(id, "call")), started_at);
+    await books(c, 3, 1, []);
+    await cannotStart(run(c.iv, start(id, "manual")), "already_started", false);
     await run(c.iv, say(c.iv, id, [kept]));
     const times = values(await pg.together(Array.from({ length: 5 }, () => [c.iv, end(id)] as [Who, Step<Date>])));
     const { status, ended_at } = await c.row(id);

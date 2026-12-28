@@ -10,7 +10,7 @@ use interview_audio::Device;
 use opensaid_live::ears::Listener;
 use opensaid_live::http::{Http, Token};
 use opensaid_live::login::Login;
-use opensaid_live::{Access, Desk, Lang, Refused, Sending, Speaker, SystemClock, Who};
+use opensaid_live::{Access, Desk, Lang, Refused, Sending, Speaker, SystemClock, Way, Who};
 use serde_json::{Value, json};
 use tauri::ipc::CapabilityBuilder;
 use tauri::menu::{Menu, MenuItem, Submenu};
@@ -249,17 +249,30 @@ fn live_state(shell: Shared) -> opensaid_live::State { lock(&shell.desk).state()
 #[tauri::command(async)]
 fn live_check() -> Value {
     let all: Vec<Value> = interview_audio::microphones().into_iter().map(|m| json!({ "id": m.id, "name": m.name, "is_default": m.is_default })).collect();
-    json!({ "access": word(interview_audio::access(Device::Microphone)), "microphones": all })
+    let mut check = json!({ "access": word(interview_audio::access(Device::Microphone)), "microphones": all });
+    // 沒打開就不說，網頁就不會讓人選
+    if CALLS { check["sound"] = word(interview_audio::access(Device::SystemSound)).into(); }
+    check
 }
 /// 會跳出系統視窗，最多等 60 秒
 #[tauri::command(async)]
-fn live_ask() -> &'static str { word(interview_audio::ask(Device::Microphone)) }
+fn live_ask(what: Option<String>) -> Result<&'static str, String> { Ok(word(interview_audio::ask(device(what)?))) }
+/// 沒說就是麥克風（舊的網頁）
+fn device(what: Option<String>) -> Result<Device, String> {
+    match what.as_deref() {
+        None | Some("mic") => Ok(Device::Microphone),
+        Some("sound") if CALLS => Ok(Device::SystemSound),
+        _ => Err("unknown device".into()),
+    }
+}
 fn word(a: Access) -> &'static str { match a { Access::Granted => "granted", Access::Denied => "denied", Access::NotAsked => "not_asked" } }
 fn language(s: &str) -> Result<Lang, String> { match s { "zh-TW" => Ok(Lang::ZhTw), "en-US" => Ok(Lang::EnUs), _ => Err("unknown language".into()) } }
 #[tauri::command]
-fn live_start(shell: Shared, interview: String, mic: Option<String>, lang: String) -> Result<(), String> {
+fn live_start(shell: Shared, interview: String, mic: Option<String>, lang: String, way: Option<Way>) -> Result<(), String> {
     let (id, lang) = (uuid::Uuid::try_parse(&interview).map_err(|e| e.to_string())?, language(&lang)?);
-    lock(&shell.desk).start(&id.to_string(), mic, lang);
+    if way == Some(Way::Call) && !CALLS { return Err("online meetings are off".into()); }
+    let (id, mut desk) = (id.to_string(), lock(&shell.desk));
+    if way == Some(Way::Call) { desk.start_call(&id, mic, lang) } else { desk.start(&id, mic, lang) }
     Ok(())
 }
 #[tauri::command]
@@ -295,7 +308,7 @@ fn desk_discard(shell: Shared) {
     if desk.others() == seen { desk.discard(); }
 }
 #[tauri::command]
-fn desk_settings() { system::microphone_settings() }
+fn desk_settings(what: Option<String>) -> Result<(), String> { system::settings(device(what)?); Ok(()) }
 /// 進網站。正在等登入時就是取消那一次
 #[tauri::command(async)]
 fn desk_open<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
@@ -360,6 +373,12 @@ fn run_desk<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// 線上會議會收到電腦播放的所有聲音，所以正式版先關著，編譯時給 OPENSAID_CALL=on 才有；開發版本來就有，給 off 可以關掉
+const CALLS: bool = calls(option_env!("OPENSAID_CALL"), cfg!(debug_assertions));
+const fn calls(set: Option<&str>, debug: bool) -> bool {
+    match set { None => debug, Some(s) => matches!(s.as_bytes(), b"on") }
+}
+
 const SITE: Option<&str> = option_env!("OPENSAID_SITE");
 const _: () = assert!(SITE.is_some() || cfg!(debug_assertions), "set OPENSAID_SITE to the site this app is for, such as https://opensaid.example.com");
 
@@ -401,6 +420,13 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+#[test]
+fn online_meetings_are_off_unless_the_release_says_on() {
+    for (set, debug, want) in [(None, false, false), (Some(""), false, false), (Some("off"), false, false), (Some("true"), false, false), (Some("on"), false, true), (None, true, true), (Some("off"), true, false)] {
+        assert_eq!(calls(set, debug), want, "{set:?} {debug}");
+    }
 }
 
 #[cfg(test)]

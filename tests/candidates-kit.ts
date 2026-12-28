@@ -32,11 +32,13 @@ export function fixtures(q: Query) {
       return { token, invite };
     },
     /** 沒有連結就沒有有效的同意：還沒有任何連結時先補一個，已作廢，所以畫面上不會多出有效的連結。 */
-    consent: async (tenant: string, id: string, notice: string, item: Item, granted = true) => {
+    consent: async (tenant: string, id: string, notice: string, item: Item | "call", granted = true) => {
       if (!(await q("select 1 from iv.invites where candidate_id = $1", [id]))[0])
         await add("invites", { tenant_id: tenant, candidate_id: id, notice_id: notice, token_hash: sha(randomBytes(24).toString("base64url")), revoked_at: new Date() });
-      return add("consents", { tenant_id: tenant, candidate_id: id, item, granted, notice_id: notice });
+      return add("consents", { tenant_id: tenant, candidate_id: id, item, granted, notice_id: notice, ...(item === "call" && granted && { wording: 1 }) });
     },
+    /** 資料庫有沒有「線上會議要另外同意」（NNNN_call_consent.sql）；還沒放進 db/ 時，原本的檢查照舊跑。 */
+    asksCall: async () => (await q("select 1 where to_regprocedure('iv.call_wording()') is not null"))[0] !== undefined,
     expire: (invite: string) => q("update iv.invites set created_at = now() - interval '31 days', expires_at = now() - interval '1 day' where id = $1", [invite]),
     revoke: (invite: string) => q("update iv.invites set revoked_at = now() where id = $1", [invite])
   };

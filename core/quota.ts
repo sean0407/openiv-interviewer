@@ -25,7 +25,7 @@ export async function quota(q: Query): Promise<Quota> {
 
 /**
  * 開場，回傳開始時間；同一種方式重送，結果相同。mode 是 room、call、manual。
- * 會丟：not_found、bad_mode、no_consent、no_interviews_left、candidate_closed、already_started（已用別種方式開始）、interview_ended。
+ * 會丟：not_found、bad_mode、no_consent、no_call_consent（線上會議沒有另外同意）、no_interviews_left、candidate_closed、already_started（已用別種方式開始）、interview_ended。
  */
 export async function startInterview(q: Query, interviewId: unknown, mode: unknown): Promise<Date> {
   const at = uuid(interviewId);
@@ -35,30 +35,32 @@ export async function startInterview(q: Query, interviewId: unknown, mode: unkno
 
 /**
  * 開場失敗時給畫面的說明。manual 是 true：這一場還沒開始，可以請使用者按「改用手動記錄」，再以 manual 呼叫 startInterview。
- * 只有 no_interviews_left 與 no_consent 是 true。只能用在 startInterview 丟的錯：寫句子時的 no_consent 已經開場，不能再換方式。
+ * 只有 no_interviews_left、no_consent 與 no_call_consent 是 true。只能用在 startInterview 丟的錯：寫句子時的 no_consent 已經開場，不能再換方式。
  */
 export function notStarted(error: unknown): { code: string; message: string; manual: boolean } {
   const code = codeOf(error);
-  return { code, message: messageOf(code)!, manual: code === "no_interviews_left" || code === "no_consent" };
+  return { code, message: messageOf(code)!, manual: ["no_interviews_left", "no_consent", "no_call_consent"].includes(code) };
 }
 
 /** 和資料庫 iv.lines 的規則一樣；先擋下來才說得出是內容有問題。 */
 function checked(v: unknown): Line {
-  const { client_id, speaker, text, start_ms, end_ms } = (v ?? {}) as Partial<Line>;
+  const { client_id, speaker, text, start_ms, end_ms, way } = (v ?? {}) as Partial<Line>;
   if (typeof client_id !== "string" || !UUID.test(client_id) || !SPEAKERS.includes(speaker) || typeof text !== "string") throw new UserError("refused");
   if (!Number.isInteger(start_ms) || !Number.isInteger(end_ms) || start_ms! < 0 || end_ms! < start_ms! || end_ms! >= 2 ** 31) throw new UserError("refused");
+  if (way !== undefined && way !== "room" && way !== "call") throw new UserError("refused");
   const words = text.replaceAll("\0", "").replace(/\p{Surrogate}/gu, "\ufffd");
   // 一個字最多兩個單位：明顯過長的先擋，不展開；\0 已經去掉，不會誤擋
   if (words.length > 20_000 || [...words].length > 10_000) throw new UserError("refused");
-  return { client_id, speaker: speaker!, text: words, start_ms: start_ms!, end_ms: end_ms! };
+  return { client_id, speaker: speaker!, text: words, start_ms: start_ms!, end_ms: end_ms!, way };
 }
 
 /**
  * 寫逐字稿，一次最多 MAX_LINES 句，全部成功或全部不寫。第一句存進去時資料庫扣 1 場。
  * 回傳不用再送的 client_id，順序和送來的一樣、不重複：這次存的、以前存過的（內容不會被改），以及只有空白或看不見的字元的句子（不存，也不會因此扣場）。
- * 文字裡資料庫存不了的 \0 去掉再存。內容不合規定丟 refused；沒有權限丟 forbidden；另外會丟 not_live、no_consent、candidate_closed。
+ * 文字裡資料庫存不了的 \0 去掉再存。內容不合規定丟 refused；沒有權限丟 forbidden；另外會丟 not_live、no_consent、no_call_consent、candidate_closed。
+ * call：網站有沒有開放線上會議。沒開放時，新的句子只要有一句是線上會議收的就整批不存。
  */
-export async function saveLines(q: Query, who: Staff, interviewId: unknown, lines: Line[]): Promise<string[]> {
+export async function saveLines(q: Query, who: Staff, interviewId: unknown, lines: Line[], call = true): Promise<string[]> {
   const at = uuid(interviewId);
   if (!Array.isArray(lines) || lines.length > MAX_LINES) throw new UserError("refused");
   // 大小寫不同的 uuid 是同一個；回傳時照送來的寫法，App 才對得上
@@ -71,9 +73,11 @@ export async function saveLines(q: Query, who: Staff, interviewId: unknown, line
   }
   if (fresh.size) {
     // 存過的由資料庫略過（check_line），其他不能存的一律出錯，所以沒丟錯就是全部都不用再送
-    await q(`insert into iv.lines (tenant_id, interview_id, client_id, speaker, text, start_ms, end_ms)
-      select $1, $2, x.client_id, x.speaker, x.text, x.start_ms, x.end_ms
-      from jsonb_to_recordset($3::jsonb) as x(client_id uuid, speaker text, text text, start_ms integer, end_ms integer)`, [who.tenant, at, JSON.stringify([...fresh.values()])]);
+    const made = await q(`insert into iv.lines (tenant_id, interview_id, client_id, speaker, text, start_ms, end_ms, way)
+      select $1, $2, x.client_id, x.speaker, x.text, x.start_ms, x.end_ms, x.way
+      from jsonb_to_recordset($3::jsonb) as x(client_id uuid, speaker text, text text, start_ms integer, end_ms integer, way text) returning way`, [who.tenant, at, JSON.stringify([...fresh.values()])]);
+    // 沒說怎麼收的，資料庫照這一場的方式填好了；丟了就整批取消
+    if (!call && made.some((l) => l.way === "call")) throw new UserError("no_call_consent");
   } else if (!(await q("select iv.assigned_interview($1) as yes", [at]))[0]!.yes) throw new UserError("forbidden"); // 沒有要存的，資料庫不會查權限
   return [...ids.values()];
 }

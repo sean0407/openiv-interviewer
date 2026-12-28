@@ -12,8 +12,8 @@ export type TokenReply = { token: string; expires_at: Time };
 export type DeskInterview = { id: string; candidate_name: string; job_title: string; mode: Mode; status: "planned" | "live"; started_at: Time | null };
 export type InterviewsReply = { interviews: DeskInterview[] };
 
-/** GET /api/desk/interviews/<id>：transcript 是現在有沒有同意；last_ms 是已存最後一句結束的時間，沒有就是 0 */
-export type LookReply = { status: "planned" | "live" | "ended"; transcript: boolean; terms: string[]; last_ms: number };
+/** GET /api/desk/interviews/<id>：transcript 是現在有沒有同意逐字稿；call 是能不能用線上會議收音，舊網站沒有這一項就當成不能；last_ms 是已存最後一句結束的時間，沒有就是 0 */
+export type LookReply = { status: "planned" | "live" | "ended"; transcript: boolean; call: boolean; terms: string[]; last_ms: number };
 
 /** POST /api/desk/interviews/<id>/start：重送相同 */
 export type StartRequest = { mode: Mode };
@@ -21,7 +21,8 @@ export type StartReply = { started_at: Time };
 
 /** POST /api/desk/interviews/<id>/lines：沒收到回覆就整批再送，client_id 相同不會重複 */
 export const MAX_LINES = 50;
-export type Line = { client_id: string; speaker: Speaker; text: string; start_ms: number; end_ms: number };
+/** way：這一句是怎麼收的；舊版 App 沒有這一項，就照那一場的方式。 */
+export type Line = { client_id: string; speaker: Speaker; text: string; start_ms: number; end_ms: number; way?: "room" | "call" };
 export type LinesRequest = { lines: Line[] };
 export type LinesReply = { saved: string[] };
 

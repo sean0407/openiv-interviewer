@@ -23,6 +23,8 @@ export type Pages = {
   answer: (purpose: Purpose, reply: unknown) => void;
   /** 資料庫擁有者的查詢（不受 RLS 限制），每次自成一個交易。只用來準備與核對資料。 */
   db: Query;
+  /** 換網站程序的環境變數，下一個要求就生效；undefined 是拿掉。每個測試檔開始前會全部還原。 */
+  set: (name: string, value: string | undefined) => Promise<void>;
 };
 
 const freePort = () => new Promise<number>((resolve, reject) => {
@@ -45,8 +47,9 @@ export function watch(browser: Browser, problems: string[]) {
 }
 
 /** 請打開資料庫的那個程序（scripts/pages-db.ts）代查：擁有者身分，每次自成一個交易。 */
-export function dbAt(socket: string): Query {
-  return (sql, params) => new Promise<Row[]>((resolve, reject) => {
+export function dbAt(socket: string): Query { return (sql, params) => askAt(socket, { sql, params }); }
+function askAt(socket: string, ask: object): Promise<Row[]> {
+  return new Promise<Row[]>((resolve, reject) => {
     const req = request({ socketPath: socket, method: "POST" }, async (res) => {
       try {
         const parts: Buffer[] = [];
@@ -59,7 +62,7 @@ export function dbAt(socket: string): Query {
       }
     });
     req.on("error", reject);
-    req.end(serialize({ sql, params }));
+    req.end(serialize(ask));
   });
 }
 
@@ -155,15 +158,18 @@ export async function openPages() {
   const fresh = async () => {
     await Promise.all(browser.contexts().map((c) => c.close()));
     write({});
+    for (const name of [...changed]) await set(name, undefined);
+    changed.clear();
   };
 
-  const db = dbAt(socket);
+  const db = dbAt(socket), changed = new Set<string>();
+  const set: Pages["set"] = async (name, value) => { changed.add(name); await askAt(socket, { env: [name, value ?? null] }); };
 
   try {
     write({});
     // 清空金鑰（.env.local 也蓋不過空字串），頁面測試絕不能打到真的 AI；測試檔自己呼叫 ai() 時也一樣
     Object.assign(process.env, { ANTHROPIC_API_KEY: "", IV_FAKE_AI: script });
-    const env = { ...process.env, IV_DATA: join(dir, "db"), DATABASE_URL: "", DEV_LOGIN: "1" };
+    const env = { ...process.env, IV_DATA: join(dir, "db"), DATABASE_URL: "", DEV_LOGIN: "1", OPENSAID_CALL: "" };
     assert.equal(spawnSync("node", ["scripts/seed.ts"], { env, stdio: "inherit" }).status, 0);
     mkdirSync("shots", { recursive: true });
     const preload = `--import=${pathToFileURL(join(import.meta.dirname, "pages-db.ts")).href}`;
@@ -182,6 +188,6 @@ export async function openPages() {
     await close();
     throw e;
   }
-  const pages: Pages = { browser, base, as, look, answer, db };
+  const pages: Pages = { browser, base, as, look, answer, db, set };
   return { pages, problems, shots: () => shots, fresh, close };
 }

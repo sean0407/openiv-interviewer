@@ -867,7 +867,7 @@ describe("0003 升級既有資料", () => {
         await d.run("insert into iv.consents (tenant_id, candidate_id, item, granted, notice_id) values ($1, $2, 'transcript', true, $3)", [shop, c, v1]);
         people.push({ name, c, token, want });
       }
-      const kept = async () => [await d.run("select t::text as r from iv.consents t order by 1"), await d.run("select t::text as r from iv.audit t order by 1")];
+      const kept = async () => [await d.run("select (to_jsonb(t) - 'wording')::text as r from iv.consents t order by 1"), await d.run("select t::text as r from iv.audit t order by 1")];
       const was = await kept();
 
       await apply(d.conn, files().filter((f) => f >= "0004"));

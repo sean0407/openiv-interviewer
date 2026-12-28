@@ -2,13 +2,13 @@
 // 剛產生的連結只放在這個畫面的記憶體裡：重新整理就沒有了，伺服器也只留雜湊。
 import { useRef, useState } from "react";
 import { Form } from "../../../components/form.tsx";
-import type { Item } from "../../../core/candidates.ts";
+import type { AnyItem } from "../../../core/candidates.ts";
 import { invite } from "../actions.ts";
 import { Sure } from "../confirm.tsx";
 import { ITEM } from "../words.ts";
 
 /** losing：產生新連結後會不算數的同意，要先告訴負責人。 */
-export function MakeLink({ id, live, ready, losing }: { id: string; live: string[]; ready: boolean; losing: Item[] }) {
+export function MakeLink({ id, live, ready, losing }: { id: string; live: string[]; ready: boolean; losing: AnyItem[] }) {
   const lost = losing[0] && `產生新的連結後，應徵者之前同意的${losing.map((i) => `「${ITEM[i]}」`).join("")}就不算數，要等本人用新的連結重新同意。`;
   const [made, setMade] = useState<{ id: string; url: string } | null>(null);
   const [copied, setCopied] = useState("");

@@ -5,6 +5,7 @@ use std::sync::mpsc::channel;
 
 use anyhow::anyhow;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use interview_audio::Device;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
@@ -25,7 +26,9 @@ pub static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![])
 #[cfg(test)]
 fn open(what: &str) { OPENED.lock().unwrap().push(what.into()) }
 pub fn browser(url: &Url) { open(url.as_str()) }
-pub fn microphone_settings() { open("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") }
+pub fn settings(what: Device) {
+    open(match what { Device::Microphone => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone", Device::SystemSound => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture" })
+}
 
 const ASK: &str = "捨棄還沒送出的內容？";
 /// 系統的確認視窗，等使用者按；跳不出來也當作取消。會等，不能在視窗的執行緒上叫。

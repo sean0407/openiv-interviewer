@@ -110,7 +110,7 @@ test("the app holds exactly these rights and nothing else", async () => {
     "job_members UPDATE lead",
     "jobs INSERT created_by,description,id,tenant_id,title",
     "jobs UPDATE description,status,title",
-    "lines INSERT client_id,end_ms,id,interview_id,speaker,start_ms,tenant_id,text",
+    "lines INSERT client_id,end_ms,id,interview_id,speaker,start_ms,tenant_id,text,way",
     "memberships UPDATE active,can_hire,is_admin,name",
     "notices INSERT backup_days,body,contact_email,id,tenant_id,version",
     "notices UPDATE backup_days,body,contact_email,published_at",
@@ -131,8 +131,8 @@ test("the app holds exactly these rights and nothing else", async () => {
   const callable = await on.tx((q) => q(`select p.proname, p.provolatile from pg_proc p
     where p.pronamespace = 'iv'::regnamespace and p.prorettype <> 'trigger'::regtype and has_function_privilege('iv_app', p.oid, 'execute') order by p.proname`));
   assert.deepEqual(callable.filter((f) => f.provolatile === "v").map((f) => f.proname),
-    ["add_ai_usage", "add_member", "close_candidates", "delete_candidate", "device_seen", "hold_interview", "invite_consent", "invite_request", "note_export", "pay_check", "pay_refund", "pay_start", "renew_interview", "set_speaker", "sign_in", "sign_out_device", "signup_check", "signup_open", "signup_purge", "signup_start", "start_interview", "withdraw_for"]);
-  for (const name of ["company_devices", "company_overview", "device", "device_revoked", "invite_consents","invite_requests", "invite_view", "my_tenants", "pay_refund_block", "pay_unfinished"]) assert.ok(callable.some((f) => f.proname === name), name);
+    ["add_ai_usage", "add_member", "close_candidates", "delete_candidate", "device_seen", "hold_interview", "invite_call_consent", "invite_consent", "invite_request", "note_export", "pay_check", "pay_refund", "pay_start", "renew_interview", "set_speaker", "sign_in", "sign_out_device", "signup_check", "signup_open", "signup_purge", "signup_start", "start_interview", "withdraw_for"]);
+  for (const name of ["company_devices", "company_overview", "device", "device_revoked", "invite_call", "invite_consents","invite_requests", "invite_view", "my_tenants", "pay_refund_block", "pay_unfinished"]) assert.ok(callable.some((f) => f.proname === name), name);
   const role = (await on.tx((q) => q("select rolsuper, rolbypassrls, rolcreaterole, rolcreatedb from pg_roles where rolname = 'iv_app'")))[0]!;
   assert.deepEqual(Object.values(role), [false, false, false, false]);
 });

@@ -24,9 +24,26 @@ pub struct Who { pub me: String, pub tenant: String }
 #[serde(rename_all = "lowercase")]
 pub enum Speaker { Candidate, Interviewer, Unknown }
 
+/// 面對面：一支麥克風，分不出是誰。線上會議：電腦的聲音是應徵者、麥克風是面試官
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Way { Room, Call }
+
+/// 線上會議時正在說、還沒定稿的
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Saying { pub speaker: Speaker, pub text: String }
+/// 線上會議的兩路現在怎麼樣：ok、quiet（該有聲音卻一直沒有），或停了的原因
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Sides { pub candidate: String, pub interviewer: String }
+
 /// 一句話；時間從伺服器的 started_at 算起
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Line { pub client_id: String, pub speaker: Speaker, pub text: String, pub start_ms: i64, pub end_ms: i64 }
+pub struct Line {
+    pub client_id: String, pub speaker: Speaker, pub text: String, pub start_ms: i64, pub end_ms: i64,
+    /// 這一句是怎麼收的；舊版 App 存在電腦裡的沒有寫，由公司照那一場的方式決定
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<Way>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -65,19 +82,30 @@ pub struct State {
     pub unkept: bool,
     /// 這台被登出了，不是過期；重新登入才清掉，和 problem 說什麼無關
     pub revoked: bool,
+    pub way: Way,
+    /// 只有線上會議有；面對面看 partial
+    pub partials: Vec<Saying>,
+    /// 線上會議正在收音時才有
+    pub sides: Option<Sides>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
     /// listening：這台的麥克風現在開著，公司才會讓這台繼續佔著這一場
     Look { interview: String, listening: bool },
-    Start { interview: String },
+    Start { interview: String, way: Way },
     Save { interview: String, lines: Vec<Line> },
     Speaker { interview: String, client_id: String, speaker: Speaker },
     End { interview: String },
 }
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct Look { pub status: String, pub transcript: bool, pub terms: Vec<String>, pub last_ms: i64 }
+pub struct Look {
+    pub status: String, pub transcript: bool,
+    /// 能不能用線上會議收音；舊的網站沒有這一項，當作不能
+    #[serde(default)]
+    pub call: bool,
+    pub terms: Vec<String>, pub last_ms: i64,
+}
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reply { Look(Look), Started(SystemTime), Saved(Vec<String>), Done }
 /// Offline 是「留著再試」：連不上、伺服器一時不行、看不懂的回覆
@@ -92,7 +120,9 @@ pub enum Sound { Opened, NotOpened(Why), Event(Event) }
 pub trait Clock: Send + Sync { fn now(&self) -> SystemTime; }
 pub trait Ears: Send {
     fn access(&self) -> Access;
-    fn open(&mut self, mic: Option<String>, lang: Lang);
+    /// 能不能收電腦播放的聲音
+    fn sound(&self) -> Access;
+    fn open(&mut self, way: Way, mic: Option<String>, lang: Lang);
     fn poll(&mut self) -> Vec<Sound>;
     fn set_lang(&mut self, lang: Lang);
     /// 之後 poll 給最後幾句，最後一個是 Stopped；還沒開好就關，也可能是 NotOpened

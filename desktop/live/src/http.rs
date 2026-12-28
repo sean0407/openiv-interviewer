@@ -67,8 +67,8 @@ impl Http {
                 let v = self.call("GET", &at(&interview, if listening { "?listening=1" } else { "" })?, None, token)?.1;
                 read(serde_json::from_value(v).ok().map(Reply::Look))
             }
-            Ask::Start { interview } => {
-                let v = self.call("POST", &at(&interview, "/start")?, Some(json!({ "mode": "room" })), token)?.1;
+            Ask::Start { interview, way } => {
+                let v = self.call("POST", &at(&interview, "/start")?, Some(json!({ "mode": way })), token)?.1;
                 read(v["started_at"].as_str().and_then(|t| OffsetDateTime::parse(t, &Rfc3339).ok()).map(|t| Reply::Started(t.into())))
             }
             Ask::Save { interview, lines } => {

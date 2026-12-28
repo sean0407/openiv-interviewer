@@ -74,5 +74,14 @@ test("要給網頁看的位址只有一個來源，而且真的有檢查網址",
 });
 test("真裝置清單還在，而且沒有寫成已經通過", () => {
   const s = read(`${ROOT}/REAL-DEVICE.md`);
-  for (const need of ["3 秒", "30 分鐘", "90%", "10%", "睡眠", "拔掉", "撤回"]) assert.ok(s.includes(need), need);
+  for (const need of ["3 秒", "30 分鐘", "90%", "10%", "睡眠", "拔掉", "撤回", "線上會議", "耳機", "喇叭", "靜音", "5%", "Google Meet"]) assert.ok(s.includes(need), need);
+});
+test("線上會議：平台的差別只在最外層；叫人開的是電腦聲音那一頁，不是麥克風", () => {
+  for (const [f, s] of rust(`${ROOT}/live/src`)) assert.doesNotMatch(s, /x-apple|ms-settings|ScreenCapture|Privacy_|WASAPI/i, f);
+  const all = rust(`${APP}/src`), where = all.filter(([, s]) => /Privacy_ScreenCapture/.test(s)).map(([f]) => f);
+  assert.equal(where.length, 1, "電腦聲音的設定頁只寫在一個地方");
+  assert.match(where[0]!, /system\.rs$/);
+  assert.match(all.find(([f]) => f === where[0])![1], /Device::SystemSound\s*=>\s*"[^"]*Privacy_ScreenCapture/, "問電腦的聲音就要開那一頁");
+  // 只收聲音：不碰畫面
+  for (const [f, s] of rust()) assert.doesNotMatch(s, /CGDisplay|CGWindowListCreateImage|SCScreenshot|SCStreamOutputType::Screen/, f);
 });

@@ -19,11 +19,11 @@
 | `resumes` | 履歷文字（上限 40,000 字）、要追問的地方（`follow_ups` 是 jsonb 陣列，每筆 `{ask, quote}`：`ask` 1–500 字、`quote` 是履歷原句或 `null`，最多 500 字，最多 30 筆，不能有別的欄位）。原檔不存 |
 | `notices` | 告知頁版本：內容、備份保留天數、公司聯絡 Email（必填，應徵者看得到）。發布後不可改 |
 | `invites` | 應徵者連結的雜湊、到期、作廢、用的告知版本 |
-| `consents` | 只加不改：項目（`transcript`、`ai_score`、`keep`）、同意或撤回、時間、告知版本。目前狀態＝最後一筆 |
+| `consents` | 只加不改：項目（`transcript`、`ai_score`、`keep`、`call`）、同意或撤回、時間、告知版本；同意 `call` 時另記看到的是第幾版線上說明（`wording`），其他一律空的。目前狀態＝最後一筆 |
 | `requests` | 應徵者提出更正（`correct`）、人工覆核（`review`）或刪除（`delete`）：種類、內容、處理人、結果。`delete` 可以不寫內容；只是要求，由負責人確認後處理，不會自動刪 |
 | `interviews` | 一次面試：用哪個標準版本、方式（`room`、`call`、`manual`）、狀態（`planned`、`live`、`ended`）、開始與結束 |
 | `assignments` | 誰面試這位應徵者 |
-| `lines` | 逐字稿：`interview_id`＋`client_id`（用戶端產生的 uuid）唯一、說話者（`candidate`、`interviewer`、`unknown`）、文字、起訖毫秒、改過的人。沒有 `transcript` 同意不能寫入，撤回後立刻不能寫 |
+| `lines` | 逐字稿：`interview_id`＋`client_id`（用戶端產生的 uuid）唯一、說話者（`candidate`、`interviewer`、`unknown`）、文字、起訖毫秒、改過的人、怎麼收的（`way`：`room`、`call`；沒說就照這一場的方式，以前存的是空的）。沒有 `transcript` 同意不能寫入，`way` 是 `call` 的還要 `call` 同意，撤回後立刻不能寫 |
 | `scores` | 一位面試官對一次面試的一項能力：1–5 或 `null`（證據不足）、理由。交出（`submitted_at`）後不可改 |
 | `ai_scores` | 每項能力：1–5 或 `null`、理由、引用的 `lines`（至少一筆，否則分數必須是 `null`）、模型、標準版本。沒有 `ai_score` 同意不能寫 |
 | `decisions` | `hire`、`again`、`no`；一定有人與理由（至少 5 個字）。只加不改。沒有任何排程或系統身分能寫。見「比較與決定」 |
@@ -35,7 +35,7 @@
 每張表都有「誰能讀、誰能新增、誰能改、誰能刪」的測試；沒寫到的一律不行。刪除應徵者會連同履歷、逐字稿、分數、同意內容一起刪掉，只留不含個資的稽核（時間、動作、數量）。
 
 ## 扣場與用量（由資料庫執行，之後各條線不用再改 `db/`）
-- `iv.start_interview(id, mode)`：重送結果相同。`room` 與 `call` 需要 `transcript` 同意，而且剩下的場數減去「進行中還沒扣的」至少 1，否則丟 `no_consent` 或 `no_interviews_left`。`manual` 都不需要。
+- `iv.start_interview(id, mode)`：重送結果相同。`room` 與 `call` 需要 `transcript` 同意，而且剩下的場數減去「進行中還沒扣的」至少 1，否則丟 `no_consent` 或 `no_interviews_left`。`call` 另外要 `call` 同意（`no_call_consent`），用同一種方式重送也要再查。`manual` 都不需要。
 - `room` 或 `call` 寫入第一句 `lines` 時，同一個交易自動扣 1 場；之後不再扣。要在那一句真的存進去之後才扣（`AFTER INSERT`），被略過或失敗都不能扣。帳本裡只有 `use` 能帶 `interview_id`，也只有 `use` 算扣過。沒有任何一句就結束或取消，不扣。`manual` 不扣；它沒有逐字稿，所以 `ai_scores` 一筆都不能寫，`null` 也不行。
 - AI 用量上限以公司、台灣月份計算：`tenants.ai_limit_micro_usd`，預設 20 美元，網站身分改不了。`iv.add_ai_usage(purpose, micros)` 是唯一寫入的路。
 
@@ -98,7 +98,7 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 - 寫入 `jsonb` 欄位一律傳 `JSON.stringify(值)`（要存 SQL 的 NULL 才傳 `null`），讀出來就是物件。`core/db.ts` 讓正式連線和本機資料庫行為一樣，不要自己另外開連線。
 - 問 AI 不能用伺服器動作（Next 讓同一個瀏覽器的動作排隊，等 AI 時手動儲存會卡住）。寫一個 `route.ts`，`POST` 用 `core/ask.ts` 的 `askRoute(request, f)`，把 `signal` 傳給 `ai().ask`，回傳值規則和 `act()` 相同；`ai()` 是 `null` 就丟 `new AiOff("failed")`。`f` 裡每次 `run` 做完就存了，之後回 `{ ok: false }` 不會取消；要一起成功或一起取消的，寫在同一個 `run` 裡，而且不要把 AI 草稿直接寫進使用者正在編輯的那筆資料。內容最多 256 KB。
 - 等 AI 時的畫面用 `components/ask.tsx` 的 `useAsk(url, { value, fill })` 與 `<AskNote>`，範例是 `app/dev/ask/try.tsx`。`value` 是 AI 會換掉的內容現在的樣子，放在 `useState`；`fill` 把結果填進去。等待時照常能改、能存；結果回來時內容沒變才直接填入，變過就保留使用者的字，顯示「AI 寫好了」與「改用 AI 的版本」，按了才換。各頁不要自己另外寫填入的邏輯。成功後會 `router.refresh()`：正在編輯的欄位不能用版本號當 `key`（會被清掉），版本號也要和內容一起放在 `useState`、只在自己存好後更新，不然會拿到別人的新版本號，把別人的修改蓋掉。
-- 頁面測試：`tests/pages/<名稱>*.ts` 預設匯出 `async (t: Pages) => void`，由 `npm run test:pages` 依檔名順序執行。`Pages`（在 `scripts/pages-kit.ts`）有 `browser`、`base`、`as(email)`（登入後的 Page）、`look(page, name)`（320、375、1366 寬各量版面並截圖）、`answer(用途, 回覆)`（改寫 `IV_FAKE_AI`，回覆是 `undefined` 就拿掉）、`db`（資料庫擁有者的查詢，只用來準備與核對資料）。每個檔案自己準備資料，不依賴別的檔案；開始前會關掉所有視窗、清空 `answer`。任何分頁的瀏覽器錯誤、伺服器回 5xx 都算沒通過：每個檔用 `tests/pages-strict.ts` 的 `strict()` 包起來匯出，那個檔當場失敗；刻意製造的錯誤要在 `strict` 的第二個參數逐一寫明是哪一種、為什麼。只給測試用的頁面取名 `page.dev.tsx`、`route.dev.ts`，正式版不會有。
+- 頁面測試：`tests/pages/<名稱>*.ts` 預設匯出 `async (t: Pages) => void`，由 `npm run test:pages` 依檔名順序執行。`Pages`（在 `scripts/pages-kit.ts`）有 `browser`、`base`、`as(email)`（登入後的 Page）、`look(page, name)`（320、375、1366 寬各量版面並截圖）、`answer(用途, 回覆)`（改寫 `IV_FAKE_AI`，回覆是 `undefined` 就拿掉）、`db`（資料庫擁有者的查詢，只用來準備與核對資料）、`set(名稱, 值)`（換網站的環境變數，例如還沒開放的功能；每個檔案開始前還原）。每個檔案自己準備資料，不依賴別的檔案；開始前會關掉所有視窗、清空 `answer`。任何分頁的瀏覽器錯誤、伺服器回 5xx 都算沒通過：每個檔用 `tests/pages-strict.ts` 的 `strict()` 包起來匯出，那個檔當場失敗；刻意製造的錯誤要在 `strict` 的第二個參數逐一寫明是哪一種、為什麼。只給測試用的頁面取名 `page.dev.tsx`、`route.dev.ts`，正式版不會有。
 - 應徵者的連結是 `/c/<token>`，不用登入；頁面不能被搜尋引擎收錄，也不能把 token 送到別的網站（`Referrer-Policy: no-referrer`），也不快取；`next.config.mjs` 已經替 `/c/` 底下全部設好。
 
 ## 網頁的安全規則（CSP）
@@ -137,8 +137,8 @@ class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' } // 畫面�
 |---|---|---|
 | `POST /api/desk/token` | `{code, verifier, system}`；`system` 是 `mac` 或 `windows`，沒給或看不懂記成 `unknown`，不擋登入 | `{token, expires_at, me, tenant}`；`me`、`tenant` 是使用者與公司的 id |
 | `GET /api/desk/interviews` | | 指派給我、還沒結束的面試 |
-| `POST /api/desk/interviews/<id>/start` | `{mode}` | `{started_at}`；重送相同；沒同意回 409 `no_consent` |
-| `POST /api/desk/interviews/<id>/lines` | `{lines: [{client_id, speaker, text, start_ms, end_ms}]}` 最多 50 筆 | `{saved: [client_id]}`；重送不重複，斷線後把沒收到回覆的再送一次即可 |
+| `POST /api/desk/interviews/<id>/start` | `{mode}` | `{started_at}`；重送相同；沒同意回 409 `no_consent`；線上會議沒有另外同意、或網站還沒開放是 `no_call_consent` |
+| `POST /api/desk/interviews/<id>/lines` | `{lines: [{client_id, speaker, text, start_ms, end_ms, way?}]}` 最多 50 筆；`way` 是 `room` 或 `call`，舊版 App 沒有 | `{saved: [client_id]}`；重送不重複，斷線後把沒收到回覆的再送一次即可 |
 | `PATCH /api/desk/interviews/<id>/lines/<client_id>` | `{speaker}` | 改說話者 |
 | `POST /api/desk/interviews/<id>/end` | | `{ended_at}`；重送相同 |
 
@@ -158,7 +158,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 檢查：`tests/live*.test.ts`、`tests/desktop.test.ts`、`tests/pages/live*.ts`；Rust 在 `desktop/` 執行 `cargo test`。
 
 ### 誰在說話
-一支麥克風收到的聲音，共用元件只回 `Room`，**分不出是誰**，我們也不假裝分得出來。面試官一鍵切換「應徵者／我／不確定」（鍵盤 1／2／0），開始時是「不確定」；一句話的時間有 70% 以上落在同一個選擇才標那個人，否則 `unknown`。每句都能再改，以最後一次為準。之後元件有能力分辨時，只換掉這個判斷。
+（這一節是面對面；線上會議見下面「線上會議」。）一支麥克風收到的聲音，共用元件只回 `Room`，**分不出是誰**，我們也不假裝分得出來。面試官一鍵切換「應徵者／我／不確定」（鍵盤 1／2／0），開始時是「不確定」；一句話的時間有 70% 以上落在同一個選擇才標那個人，否則 `unknown`。每句都能再改，以最後一次為準。之後元件有能力分辨時，只換掉這個判斷。
 
 ### 網頁叫得動的指令
 `window.__TAURI__.core.invoke(名稱, 參數)`；沒有 `__TAURI__` 就是一般瀏覽器。只有編譯時決定的網址（`OPENSAID_SITE`，正式版只收 https 的 origin）和名叫 `main` 的視窗可以叫，其他網址一律拒絕。
@@ -166,10 +166,10 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 | 指令 | 做什麼 |
 |---|---|
 | `live_state` | 完整狀態（欄位見下） |
-| `live_check` → `{access: "granted"／"denied"／"not_asked", microphones: [{id, name, is_default}]}`、`live_ask` → `access` | 看權限與麥克風；`live_ask` 會跳出系統視窗，只能在使用者按下按鈕後叫 |
-| `live_start {interview, mic, lang}`、`live_stop`、`live_end` | `mic: null` 是系統預設；`lang` 是 `zh-TW` 或 `en-US`。都馬上回，結果看狀態 |
+| `live_check` → `{access: "granted"／"denied"／"not_asked", sound: 同左, microphones: [{id, name, is_default}]}`、`live_ask {what?}` → `access` | 看權限與麥克風，`sound` 是電腦播放的聲音；`live_ask` 會跳出系統視窗，只能在使用者按下按鈕後叫。`what` 是 `mic`（沒給也是）或 `sound` |
+| `live_start {interview, mic, lang, way?}`、`live_stop`、`live_end` | `mic: null` 是系統預設；`lang` 是 `zh-TW` 或 `en-US`；`way` 是 `room`（沒給也是）或 `call`，其他的拒絕。都馬上回，結果看狀態 |
 | `live_speaking {speaker}`、`live_fix {clientId, speaker}`、`live_lang {lang}` | 現在誰在說話、改某一句、換語言 |
-| `desk_sign_in`、`desk_settings` | 用系統瀏覽器登入、打開系統的麥克風設定 |
+| `desk_sign_in`、`desk_settings {what?}` | 用系統瀏覽器登入、打開系統的麥克風設定；`what: "sound"` 是電腦聲音那一頁 |
 | `desk_discard` | 刪掉別的帳號或公司留在這台電腦的字與待送的結束。**App 自己跳系統的確認視窗**，網頁跳不過，也不看網頁帶來的參數 |
 
 `desk_discard` 的確認：
@@ -181,10 +181,11 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 
 `desk_open`（用裝置憑證進網站）、`desk_sign_out` 只給 App 自己的本機頁。網頁要登出就放連結 `tauri://localhost/sign-out`：App 攔下來，不換頁，直接走登出流程，網頁沒辦法跳過「還有字沒送出」那一問。Tauri 自帶的只開「聽事件」，不開送事件、檔案、shell、http。要加指令先改這張表與 `desktop/app/tests/shell.rs`。
 
-事件 `live` 和 `live_state` 同一個形狀：`{seq, interview, phase, problem, dropped, sending, waiting, downloading, speaking, lang, partial, lines, gone, others, others_ending, expiring, expired, unkept, revoked}`。
+事件 `live` 和 `live_state` 同一個形狀：`{seq, interview, phase, problem, dropped, sending, waiting, downloading, speaking, lang, partial, lines, gone, others, others_ending, expiring, expired, unkept, revoked, way, partials, sides}`。
 - 事件的 `lines` 只有新增或改過的句子，`gone` 是作廢的 `client_id`（換語言會重聽最後幾秒）。`seq` 每次加 1，跳號就重新叫 `live_state`。先聽事件再要狀態。
 - `lines` 是 `{client_id, speaker, text, start_ms, end_ms, saved}`；`phase` 是 `idle／starting／listening／stopping／ended`；`sending` 是 `ok／offline／signed_out`；`waiting` 是還沒存的句數。
-- `problem`：`no_permission`、`no_device`、`no_model`、`hearing_failed`、`missed`（停止時漏了一點）、`slept`、`lang_failed`、`no_consent`（`dropped` 是刪掉幾句）、`offline`（開始不了）、`signed_out`、`revoked`（這台被登出了）、`still_open`（停下來再查，發現還能記錄）、`no_interviews_left`，或伺服器代碼原樣（`other_device` 是另一台電腦正在收這一場；`taken_over` 是中途有另一台接手過，現在沒有人在收）。每一種都要說發生什麼、接下來怎麼做，已有的字留在畫面上。
+- `way`、`partials`、`sides` 見「線上會議」；舊版 App 沒有這三個，網頁就照面對面顯示。
+- `problem`：`no_permission`、`no_device`、`no_sound_permission`、`no_sound_device`（後兩個是電腦的聲音）、`no_model`、`hearing_failed`、`missed`（停止時漏了一點）、`slept`、`lang_failed`、`no_consent`（`dropped` 是刪掉幾句）、`no_call_consent`（沒有線上會議的同意，`dropped` 同上）、`consent_unknown`（線上會議 2 分鐘問不到同意）、`offline`（開始不了）、`signed_out`、`revoked`（這台被登出了）、`still_open`（停下來再查，發現還能記錄）、`no_interviews_left`，或伺服器代碼原樣（`other_device` 是另一台電腦正在收這一場；`taken_over` 是中途有另一台接手過，現在沒有人在收）。每一種都要說發生什麼、接下來怎麼做，已有的字留在畫面上。
 
 - `revoked` 是這台電腦被登出了，重新登入後才變回 `false`；按「結束面試」、看別場、`problem` 換成別的都不影響它。畫面用它分辨「被登出」和「登入過期」；舊版 App 沒有這個欄位，就照 `problem` 看。
 - 它前面的五個欄位是整台電腦的，不分哪一場，也不帶任何內容：`others` 是別的帳號或公司還沒送出的句數、`others_ending` 是別的帳號或公司還沒送出的「結束面試」場數；`expiring` 是 24 小時內會因為滿 7 天被刪的句數、`expired` 是已經因此刪掉的句數（下次開始收音或登出後歸零），這兩個每個帳號的都算；`unkept` 是 `true` 時，這台電腦存不了未送出的字。
@@ -199,6 +200,65 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 3. 電腦睡過（兩次執行差 10 秒以上）就停下並說明，**不自己恢復收音**；重開 App 會自動補送沒存的句子，也不自己收音。
 4. 停止時還沒定稿的字當作一句留下。結束：先停、全部存好，才叫伺服器結束；離線就等到連上，重開 App 也會接著做。
 5. 沒有錄影、不存音檔。
+
+### 線上會議
+開始前選「面對面」或「線上會議」。線上會議收兩路：電腦播放的聲音和麥克風，用共用元件的 `Input::Call`；面對面照舊是 `Input::Room`，**沒選線上會議就絕不收電腦的聲音**。檢查在 `desktop/live/tests/call.rs`、`tests/live-call.test.ts`、`tests/pages/live-call.ts`；準不準用 `desktop/live/tests/iv5.rs` 量。
+
+**選哪一種**
+- 頁面用下拉「收音方式」。這一場已經開始就照它的 `mode`，不然照上次選的（瀏覽器的 `localStorage`，鍵 `opensaid.way`），沒選過是面對面。存不了、內容看不懂都當作沒選過，不能因此壞掉。
+- `live_check` 沒有 `sound` 就是舊版 App：不顯示下拉、不送 `way`，照舊收面對面。
+- 收音中不能換，要先停止、改選、再開始；同一場接著記，開始時間不變，只算一場。伺服器記最後一次用的方式。收音和「手動」之間照舊不能換（`already_started`）。規則在 `db/0014_call.sql`。
+
+**誰說的**
+- 電腦的聲音標 `candidate`，麥克風標 `interviewer`，從第一次出現就標好，不經過「不確定」（電腦的聲音斷了之後例外，見「其中一路有狀況」）；`live_speaking` 與鍵盤 1／2／0 在線上會議沒有作用，畫面也不放。每句照樣能手動改，改過的為準。
+- 線上還有其他面試官時，他們的聲音也從電腦出來，會標成應徵者。分不出來，不假裝分得出來：開始前要說，請人自己改。
+- 兩個人同時說是兩句，時間可以重疊，都留著，照開始的時間排。正在說的放在 `partials: [{speaker, text}]`，一路一筆，一路定稿不影響另一路；`partial` 只給面對面用，線上會議一直是空的。停止時兩路剩下的各留一句。
+- 換語言時，每一路只作廢自己的句子。還在的每一路都換好，`lang` 才變、可能作廢的字才開始送；已經斷的那一路不等。
+- 兩路都還在、有一路換不成：App 馬上自己要求兩路都換回原本的語言，`lang` 不變、`problem` 是 `lang_failed`，收音不停。換回來也不成就停在那裡，不自己一直換。之後（包括正在換回來時）選原本的或新的都要送出去，並清掉 `lang_failed`。
+- 畫面的語言下拉選了就先顯示選的，換好、換不成或停止收音後才照 `lang`。
+
+**回音**
+- 請人戴耳機，但不強迫，也偵測不到有沒有戴。沒戴時由共用元件濾掉喇叭的回音；元件認出是回音就送空的 `Partial`，只清掉那一路正在說的。這裡不另外比對文字，免得刪掉面試官真的重複的話。
+- 開始前就說：用喇叭可能少字，或同一句出現兩次。
+
+**開始前的權限**
+- 順序：麥克風 → 電腦的聲音 → 查這一場（同意）→ 伺服器開始 → 最後才開兩路。少一樣就都不開，**不可以默默只收一路**。
+- 兩路都準備好（`Ready`）才算開始：之前 `phase` 是 `starting`、`sides` 是 `null`，聽到的都不要。這之前任何一路不能用，兩路都關、這次不算開始收音，`problem` 說是哪一路。公司那邊若已開始，照原本的規則可以改用面對面接著同一場，開始時間不變、不多扣場。
+- 電腦的聲音只在選了線上會議、而且逐字稿與線上會議都已經同意時才談。不是 `granted` 就不給「開始收音」，改給「允許收電腦的聲音」（按了才跳系統視窗）、「打開系統設定」、「我改好了」。要先說系統會寫成「螢幕錄製」、我們只收聲音，允許後可能要關掉 App 再打開。「系統會寫成『螢幕錄製』，只收聲音」這一句按鈕旁也要有，360×480 看得到。拒絕的人還是可以改選面對面，或改用手動。
+- Mac 分不出「沒問過」和「拒絕了」，都是 `denied`，所以兩種都放同樣三個按鈕。Windows 沒有這個權限，元件回 `granted`，自然就不會問。
+- 不是 `granted` 卻叫 `live_start`：`problem` 是 `no_sound_permission`，不問伺服器。
+- 收音沒有在進行時，選回面對面之後，`no_sound_permission`、`no_sound_device` 與沒有刪字的 `no_call_consent` 的紅字和「打開系統設定」都要消失；麥克風的狀況照樣顯示。
+
+**其中一路有狀況**：收音中 `sides` 是 `{candidate, interviewer}`，面對面或沒在收音時是 `null`。每一路是 `ok`、`quiet`，或停掉的原因 `no_permission`、`no_device`、`no_model`、`hearing_failed`。
+- `quiet`：開始聽之後 30 秒一個字都沒有，兩路都算；應徵者說過話以後，連續 3 分鐘沒有字也算（面試官可以一直聽，不算）。有字（包括還沒定稿的）馬上收掉。只提醒，不停。`quiet` 用有沒有字判斷，因為元件不說有沒有聲音；沒選對輸出、會議 App 靜音、對方沒開麥克風，都是這一句。
+- 一路斷了（權限中途被關、耳機或麥克風不見）：另一路照常收，說到一半的字留下，畫面馬上說是誰的聲音、為什麼、怎麼辦。不自己重接；停止再開始就兩路重新接。
+- 開始之後電腦的聲音斷了，喇叭放出來的應徵者會從麥克風進來：從那時起，麥克風的句子與正在說的都標 `unknown`（斷掉之前就說完、晚一點才定稿的仍標面試官），並說「電腦的聲音斷了，之後的話分不出是誰說的」。已經標好的不回頭改，仍可手動改。停止再開始、兩路都好了就照常。麥克風斷了不影響應徵者那一路。
+- 兩路都斷才停止收音，`problem` 說最後斷的那一路；是電腦的聲音就用 `no_sound_permission`、`no_sound_device`，說法和麥克風的分開。
+- 中途換耳機、換喇叭由元件自己跟上，不用重來；選了某一支麥克風而它被拔掉，才算斷。
+
+**只收這一場需要的**
+- 現在收的是**整台電腦播放的聲音**，音樂、通知、別的電話都會進來，也會標成應徵者。開始前要說清楚，請人先關掉。OpenSaid 自己的聲音在 Mac 會排除。
+- 只收指定的會議 App 是更好的做法，Mac 與 Windows 的系統都做得到，要先由共用元件提供：`apps() -> Vec<{id, name}>` 與 `Input::Call { mic, app: Option<String> }`。有了就優先用，多一個下拉選會議 App；選的 App 關掉或收不到時要說，**不能自己改收全部**。用瀏覽器開會時最小只能到整個瀏覽器，其他分頁還是會進來。
+- 在會議 App 裡按靜音，這裡的麥克風照收，因為我們看不到它的靜音。開始前要說，請人改按「停止收音」。
+- 只收聲音：不錄影、不截圖、不存音檔，和面對面一樣。
+
+**同意**（檢查在 `tests/call-consent.test.ts`、`tests/pages/call-consent.ts`；資料庫的規則在 `db/0016_call_consent.sql`，回復檔 `db/rollback/0016_call_consent.sql`）
+- 線上會議要 `transcript` 與 `call` 兩項都同意；`call` 是另外的一項，以前的逐字稿同意不沿用。沒有 `call`：不能開始、不能從面對面換過去、`way` 是 `call` 的句子不收也不能改說話者，都是 `no_call_consent`。面對面完全不看這一項。兩項都沒有時先說 `no_consent`。
+- 說明文字與版本在 `core/call.ts` 的 `CALL_NOTICE`，現在是草稿第 1 版：「線上面試時，會把電腦播放的聲音和面試官的麥克風轉成文字；不錄影，也不存聲音檔。」文字改了就把 `version` 與資料庫的 `iv.call_wording()` 一起加 1，之前的同意不算數。換新版告知的連結也一樣要重選。
+- **開關**：網站的環境變數 `OPENSAID_CALL`，剛好是 `on` 才開放，每個要求重新看。**負責人核定文字之前不能打開**，也不發布打開線上會議的 App（編譯時的同名變數）。沒打開時告知頁不出現這一項、不能預收同意（`changed`）；開放時同意過的人仍看得到（`choices.revocable`），只能撤回，撤回後就不再出現、查詢的 `call` 是 `false`、開始是 `no_call_consent`；撤回照樣寫得進。關掉開關對正在進行的線上會議等於撤回。
+- 告知頁：第四個 checkbox，`name` 是 `call`，不預先勾；寫出說明全文、第幾版、要和逐字稿一起同意、不同意不影響應徵而會改用面對面或筆記。表單另外送 `seen_call` 與 `wording`；沒有 `seen_call` 的舊分頁不動這一項。
+- 資料庫：`iv.invite_consents` 維持三項給舊網頁用；這一項走 `iv.invite_call(token)`（`granted, id, current`）與 `iv.invite_call_consent(token, granted, seen, wording)`。同意要帶看到的那一筆與現在的版本，不同就是 `changed`；撤回都不比對。`iv.withdraw_for` 收 `call`。
+- `GET /api/desk/interviews/<id>` 與 `core/live.ts` 的 `page()` 多回 `call`：開關打開，而且兩項都同意。**缺這個欄位（舊網站）一律當作 `false`**。
+- App 在送「開始」之前與收音中每 5 秒看 `call`。變成 `false`（或任何一處回 `no_call_consent`）時，和撤回逐字稿同樣的時限（10 秒內）停兩路：這一場 `way` 是 `call`、還沒存的句子從畫面、記憶體與電腦上的檔案刪掉，待送的更正不送，之後才給的最後幾句也不要；`problem` 是 `no_call_consent`，`dropped` 是幾句。面對面收的留著照送，正在用面對面就不停。每句的 `way` 跟著存檔；舊版 App 留下、沒寫 `way` 的，由公司照那一場的方式決定，被拒絕才刪。已存的照撤回同意的規則。
+- **問不到同意**：線上會議連續 2 分鐘沒有成功查到（離線、5xx、登入過期都算，中間查到一次就重算），兩路停，`problem` 是 `consent_unknown`；字留在這台電腦，連上或登入後重送，由公司判斷收不收。面對面照舊，一直收。
+- 面試官看到的說法要中性：「目前不能用線上會議收音，可以改用面對面或手動記錄，不影響應徵」，不能說是不同意或撤回。那時沒有「開始收音」，也不問電腦聲音的權限，隨時改得回面對面。負責人看得到真正的狀態，可以代為登記撤回。
+- 公司與本人的匯出都列出這一項（「線上面試轉成文字」，附告知與說明的版本）。稽核另記一筆 `consents.call`：同意或撤回、第幾版，不含個資。
+
+**部署順序**：資料庫 → 網頁 → App 最後，都好了、文字也核定了才打開 `OPENSAID_CALL`。回復時反過來：先關 `OPENSAID_CALL`、退網頁，最後才執行回復檔；紀錄與欄位都留著，再套用就接得上。回復後句子與改說話者仍照 `call` 同意檢查，舊網頁晚送的線上句子也照查（判斷得出的才擋得住，見「已知限制」）。舊網頁沒有「線上面試」這一項，所以回復期間撤回逐字稿同意就一併撤回它；重新同意逐字稿不會把它帶回來，再套用後要重新同意。
+
+**已知限制**：`way` 是 App 自己說的，伺服器沒有辦法查證。改過的用戶端把線上會議的句子標成 `room` 就會被當成面對面；沒標的（舊版 App，或退回舊網頁之後），說話時間早於最後一次從線上會議換走的，當成線上，其他照那一場**現在**的方式；時間也是 App 說的，電腦時鐘不準就可能判錯，換來換去的場次會把更早的面對面句子也當成線上（寧可不收）。這裡擋的是正常的 App 與晚到的重送，不是一定擋得住。
+
+**平台**：`desktop/live` 只知道「電腦的聲音、麥克風、權限有沒有」。系統設定的網址只在 `desktop/app` 的 `system.rs`，其餘差別都在共用元件裡。
 
 ### 離線佇列與接續
 - 每句第一次出現就給固定的 `client_id`（uuid v4），重送永遠用同一個。伺服器照 `client_id` 略過存過的，所以沒收到回覆就整批再送。
@@ -293,7 +353,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 ### 安全
 - 憑證只在鑰匙圈與記憶體，不進檔案、網址、紀錄、網頁；要求不跟著轉址走。紀錄不能有說話內容。
 - 視窗只能停在自己的網址與本機頁。`/login`、`/api/google/*` 改用系統瀏覽器登入；其他 https 與 mailto 用系統瀏覽器開；http、`file:`、`javascript:`、自訂協定都不開。不開新視窗、不下載、沒有 devtools。
-- Mac 只要麥克風權限，不要相機、螢幕、關閉函式庫驗證。辨識的小程式 `interview-transcriber` 放在執行檔旁邊一起簽章。
+- Mac 只要麥克風權限；用線上會議的人另外要「螢幕錄製與系統錄音」（系統把收聲音和錄螢幕放在同一個權限，我們只收聲音）。不要相機、關閉函式庫驗證。辨識的小程式 `interview-transcriber` 放在執行檔旁邊一起簽章。
 - 視窗最小 360×560：控制鈕一直看得到，最新的字看得到；使用者往上捲時不能被拉回去。
 
 ### 上線要做：排程

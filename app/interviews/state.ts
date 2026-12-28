@@ -4,6 +4,10 @@ import type { Line, Speaker } from "../../core/contract.ts";
 /** saved：公司已經存好。 */
 export type Said = Line & { saved: boolean };
 export type Lang = "zh-TW" | "en-US";
+/** 收音方式：面對面、線上會議 */
+export type Way = "room" | "call";
+/** 線上會議的兩路：電腦的聲音、麥克風 */
+export type Side = "candidate" | "interviewer";
 export type Live = {
   seq: number;
   /** App 現在或最後一次開的那一場 */
@@ -31,6 +35,12 @@ export type Live = {
   unkept: boolean;
   /** 這台電腦被登出了，重新登入後才變回 false。舊版 App 沒有這個欄位，就照 problem 看 */
   revoked?: boolean;
+  /** 以下三個舊版 App 沒有，就是面對面 */
+  way?: Way;
+  /** 線上會議正在說的，一路一筆；面對面看 partial */
+  partials?: { speaker: Speaker; text: string }[];
+  /** 線上會議收音中，兩路各是 ok、quiet 或停掉的原因；其他時候是 null */
+  sides?: Record<Side, string> | null;
 };
 
 /** 套用一則通知，不改原本的物件。漏了一則回 null，要重新要完整狀態；舊的通知不理。 */

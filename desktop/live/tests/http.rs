@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use opensaid_live::http::Http;
-use opensaid_live::{Ask, Line, Look, Net, Refused, Reply, Speaker, Who};
+use opensaid_live::{Ask, Line, Look, Net, Refused, Reply, Speaker, Way, Who};
 
 const ID: &str = "11111111-1111-4111-8111-111111111111";
 const LINE: &str = "33333333-3333-4333-8333-333333333333";
@@ -62,20 +62,22 @@ fn at() -> String { ID.into() }
 
 #[test]
 fn asks_the_way_the_contract_says() {
-    let line = Line { client_id: LINE.into(), speaker: Speaker::Candidate, text: "他說「\"好\"」\n😀".into(), start_ms: 5, end_ms: 1005 };
+    let line = Line { client_id: LINE.into(), speaker: Speaker::Candidate, text: "他說「\"好\"」\n😀".into(), start_ms: 5, end_ms: 1005, way: Some(Way::Call) };
     let cases = [
         // 麥克風開著時的查詢要說，公司才知道這台還在收
-        (Ask::Look { interview: at(), listening: true }, r#"{"status":"live","transcript":true,"terms":[],"last_ms":7}"#, format!("GET /api/desk/interviews/{ID}?listening=1 HTTP/1.1"), None,
-            Reply::Look(Look { status: "live".into(), transcript: true, terms: vec![], last_ms: 7 })),
+        (Ask::Look { interview: at(), listening: true }, r#"{"status":"live","transcript":true,"call":true,"terms":[],"last_ms":7}"#, format!("GET /api/desk/interviews/{ID}?listening=1 HTTP/1.1"), None,
+            Reply::Look(Look { status: "live".into(), transcript: true, call: true, terms: vec![], last_ms: 7 })),
+        // 舊的網站沒有 call：當作沒有同意線上會議
         (Ask::Look { interview: at(), listening: false }, r#"{"status":"live","transcript":true,"terms":["Go"],"last_ms":7}"#, format!("GET /api/desk/interviews/{ID} HTTP/1.1"), None,
-            Reply::Look(Look { status: "live".into(), transcript: true, terms: vec!["Go".into()], last_ms: 7 })),
-        (Ask::Start { interview: at() }, r#"{"started_at":"2027-02-28T23:59:58.250Z"}"#, format!("POST /api/desk/interviews/{ID}/start HTTP/1.1"), Some(serde_json::json!({ "mode": "room" })),
+            Reply::Look(Look { status: "live".into(), transcript: true, call: false, terms: vec!["Go".into()], last_ms: 7 })),
+        (Ask::Start { interview: at(), way: Way::Call }, r#"{"started_at":"2027-02-28T23:59:58.250Z"}"#, format!("POST /api/desk/interviews/{ID}/start HTTP/1.1"), Some(serde_json::json!({ "mode": "call" })),
             Reply::Started(SystemTime::UNIX_EPOCH + Duration::from_millis(1_803_859_198_250))),
         (Ask::Save { interview: at(), lines: vec![line.clone()] }, r#"{"saved":["33333333-3333-4333-8333-333333333333"]}"#, format!("POST /api/desk/interviews/{ID}/lines HTTP/1.1"),
-            Some(serde_json::json!({ "lines": [{ "client_id": LINE, "speaker": "candidate", "text": line.text, "start_ms": 5, "end_ms": 1005 }] })), Reply::Saved(vec![LINE.into()])),
+            Some(serde_json::json!({ "lines": [{ "client_id": LINE, "speaker": "candidate", "text": line.text, "start_ms": 5, "end_ms": 1005, "way": "call" }] })), Reply::Saved(vec![LINE.into()])),
         (Ask::Speaker { interview: at(), client_id: LINE.into(), speaker: Speaker::Unknown }, "{}", format!("PATCH /api/desk/interviews/{ID}/lines/{LINE} HTTP/1.1"), Some(serde_json::json!({ "speaker": "unknown" })), Reply::Done),
         (Ask::End { interview: at() }, r#"{"ended_at":"2027-02-28T23:59:58.250Z"}"#, format!("POST /api/desk/interviews/{ID}/end HTTP/1.1"), None, Reply::Done),
     ];
+    assert_eq!(serde_json::to_value([Way::Room, Way::Call]).unwrap(), serde_json::json!(["room", "call"]));
     for (a, reply, first, body, want) in cases {
         let (base, log) = site(json("200 OK", reply), Duration::ZERO);
         // 網址結尾有沒有斜線都一樣
@@ -179,7 +181,7 @@ fn a_computer_that_was_signed_out_is_not_the_same_as_one_whose_sign_in_ran_out()
     let body = |more: &str| format!(r#"{{"error":{{"code":"signed_out","message":"x"{more}}}}}"#);
     // 只有真的是 true 才算；看不懂的當成過期，過期的照樣收音
     for (more, want) in [(r#","revoked":true"#, Refused::Code("revoked".into())), ("", Refused::SignedOut), (r#","revoked":false"#, Refused::SignedOut), (r#","revoked":"true""#, Refused::SignedOut), (r#","revoked":null"#, Refused::SignedOut)] {
-        for one in [Ask::Look { interview: at(), listening: true }, Ask::Start { interview: at() }, Ask::Save { interview: at(), lines: vec![] }, Ask::End { interview: at() }] {
+        for one in [Ask::Look { interview: at(), listening: true }, Ask::Start { interview: at(), way: Way::Room }, Ask::Save { interview: at(), lines: vec![] }, Ask::End { interview: at() }] {
             let (base, _) = site(json("401 Unauthorized", &body(more)), Duration::ZERO);
             assert_eq!(ask(&mut Http::new(&base, Some(TOKEN.into())), one.clone()), Err(want.clone()), "{more} {one:?}");
         }
