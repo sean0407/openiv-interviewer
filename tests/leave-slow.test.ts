@@ -171,15 +171,33 @@ test("好幾家都太慢：好的先做完；每一家都有整批、小批各�
   assert.deepEqual((await sweep()).sum, { ...NONE, deleted: 2 });
 });
 
-test("一家的小批先失敗，另一家用小批刪完：有進展才會再輪到它一次，不會一直繞", SLOW, async () => {
+test("一家的小批先失敗，另一家用小批刪完：別家整家刪完才會再輪到它一次，不會一直繞", SLOW, async () => {
   const [a, b] = await due(2, 25) as [Co, Co];
   await broken([[a, { over: 0 }], [b, { over: SMALL }]], async (tries) => {
-    const { sum } = await sweep(), n = await tries(a);
+    let then = -1;
+    const { sum } = await sweep(async () => { if (then < 0 && await k.status(b) === "deleted") then = await tries(a); }), n = await tries(a);
+    assert.equal(then, 2, "別家還沒刪完之前，只有整批、小批各一次");
     assert.deepEqual([sum, await k.status(b)], [{ ...NONE, deleted: 1, failed: 1 }, "deleted"]);
     assert.ok(n === 2 || n === 3, `整批、小批各一次，別家刪完後最多再一次，卻試了 ${n} 次`);
   });
   await k.sys("update iv.leavings set failed_at = failed_at - interval '1 day' where failed_at is not null");
   assert.deepEqual((await sweep()).sum, { ...NONE, deleted: 1 });
+});
+
+test("小批太慢，連失敗都記不下來（那一列被別人鎖著）：剛試過小批的不會叫自己再來；放開後就刪完", SLOW, async () => {
+  const [x] = await due(1, 25) as [Co];
+  await broken([[x, { over: 0 }]], async () => assert.deepEqual(brief(await once(200)), [0, 1, true, ["57014"]], "整批"));
+  let release!: () => void, locked!: () => void;
+  const gate = new Promise<void>((r) => { release = r; }), ready = new Promise<void>((r) => { locked = r; });
+  const row = async () => (await k.sys("select failed_at::text, failed_code from iv.leavings where tenant_id = $1", [x.tenant]))[0], was = await row();
+  const holder = pg.owner.tx(async (q) => { await q("set local statement_timeout = 0"); await q("select 1 from iv.leavings where tenant_id = $1 for update", [x.tenant]); locked(); await gate; });
+  try {
+    await Promise.race([ready, holder]);
+    const small = await once(200);
+    assert.deepEqual(await row(), was, "這次的失敗要真的沒記到，不然測不到");
+    assert.deepEqual(brief(small), [0, 1, false, ["57014"]], "小批剛試過，不能再叫自己");
+  } finally { release(); await holder; }
+  assert.deepEqual([(await sweep()).sum, await k.status(x)], [{ ...NONE, deleted: 1 }, "deleted"]);
 });
 
 test("本來就叫小批（20 位以內）的，太慢不會再試；21 位的會；不是時間到的錯誤也不會", SLOW, async () => {

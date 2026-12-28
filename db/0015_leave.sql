@@ -561,9 +561,9 @@ begin
     exception when others then null; -- 那一列也被鎖住：這次的數字還是會算到它
     end;
     if v_code = '57014' then
-      -- 還有這一小時沒試過的、或還沒用小批試過的才再叫，不然會一直繞
+      -- 還有這一小時沒試過的、或還沒用小批試過的才再叫，不然會一直繞。剛試過小批的那家，就算上面沒記到也不再叫自己
       more := exists (select 1 from iv.leavings l where l.canceled_at is null and l.done_at is null and (l.due_at <= v_now or iv.purging(l.tenant_id)) and cardinality(iv.leave_stuck(l.tenant_id)) = 0
-        and ((l.failed_code = '57014' and not l.failed_small) or (l.tenant_id <> c.id and coalesce(l.failed_at, '-infinity') < v_now - interval '1 hour')));
+        and ((l.failed_code = '57014' and not l.failed_small and (l.tenant_id <> c.id or v_limit > 20)) or (l.tenant_id <> c.id and coalesce(l.failed_at, '-infinity') < v_now - interval '1 hour')));
       exit;
     end if;
   end loop;
