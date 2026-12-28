@@ -68,6 +68,11 @@ async function privacy(t: Pages) {
   await t.look(lead, "candidates-pick");
   const later = shown.getByRole("checkbox", { name: "VeryLong" });
   await later.uncheck();
+  // 說得出勾著是什麼意思、選擇不會一直留著；很長時用鍵盤直接到確認
+  assert.equal(await subtle.evaluate((e) => document.getElementById(e.getAttribute("aria-describedby") ?? "")?.textContent), "勾著的會送給 AI。");
+  assert.match(await words(), /重新整理或換頁後，要重新選/);
+  await lead.getByRole("button", { name: "跳到確認" }).press("Enter");
+  assert.ok(await confirm.evaluate((e) => e === document.activeElement), "焦點到確認按鈕");
   await later.scrollIntoViewIfNeeded();
   // 先不要送，再打開：同一份履歷，剛才的選擇還在
   await lead.getByRole("button", { name: "先不要送" }).click();

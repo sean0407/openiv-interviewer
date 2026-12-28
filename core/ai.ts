@@ -5,6 +5,7 @@ import { claudeAi } from "./claude.ts";
 import { as, type Db, type Who } from "./db.ts";
 import { UserError } from "./errors.ts";
 import { redact, type Person } from "./redact.ts";
+import { visible } from "./visible.ts";
 
 export type { Person };
 export type Purpose = "standard" | "resume" | "follow_up" | "score";
@@ -66,10 +67,13 @@ export function aiWith(send: Send, on?: Db): Ai {
         throw new TypeError(`schema.json cannot be sent: ${(e as Error).message}`);
       }
       const personal = purpose !== "standard";
+      // 先拿掉看不見的字元再遮蔽，電話中間夾著的才遮得到
+      material = material.map((m) => ({ label: visible(m.label), text: visible(m.text) }));
       if (personal) {
+        const whose: Person = { name: visible(person?.name ?? ""), email: visible(person?.email ?? "") };
         // 沒有姓名就遮不掉姓名，也不能送
-        if (typeof consent !== "function" || !person?.name?.trim()) throw new AiOff("no_consent");
-        material = material.map((m) => ({ label: redact(m.label, person), text: redact(m.text, person) }));
+        if (typeof consent !== "function" || !whose.name.trim()) throw new AiOff("no_consent");
+        material = material.map((m) => ({ label: redact(m.label, whose), text: redact(m.text, whose) }));
       }
       for (let i = 0; i < TRIES; i += 1) {
         signal?.throwIfAborted();

@@ -1,7 +1,7 @@
 "use client";
 // 履歷與追問點：兩張表單改的是同一筆資料，共用一個 mark，存好任何一張都要換成新的。
 // 正在寫的字都放在 useState，重新整理伺服器資料時不會被清掉，也不會拿到別人的新 mark 去蓋掉別人的修改。
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { AskNote, useAsk } from "../../../components/ask.tsx";
 import { Form } from "../../../components/form.tsx";
 import type { Result } from "../../../core/act.ts";
@@ -46,6 +46,7 @@ export function Work({ id, body: firstBody, follow_ups, mark: firstMark, person,
     const rest = p.seen === seen ? p.skip.filter((n) => n !== at) : [];
     return { seen, skip: send ? rest : [...rest, at] };
   }), [seen]);
+  const buttons = useRef<HTMLDivElement>(null);
   /** 被 AI 草稿換掉的內容，可以換回來。 */
   const [before, setBefore] = useState<Row[] | null>(null);
   /** 這份草稿拿掉了幾條問到個人事項的。 */
@@ -132,10 +133,12 @@ export function Work({ id, body: firstBody, follow_ups, mark: firstMark, person,
               <p>姓名、電話、Email、地址這類資料會換成 [姓名] 這樣的標記，也可能漏掉，例如羅馬拼音的姓名。</p>
               {shown.removed > 0 && <p>程式先拿掉了 {shown.removed} 處個人事項，位置標著「已拿掉」。如果拿錯了，請修改上面的履歷再儲存。</p>}
               {!same && picked.skip.length > 0 && <p className="note bad">會送出的內容和上次看的不一樣，剛才設的「不送」沒有留著。請重新看過。</p>}
-              <Parts parts={shown.parts} skip={skip} onPick={pick} />
+              <p><span id="sends">勾著的會送給 AI。</span>重新整理或換頁後，要重新選不送的句子。</p>
+              <button type="button" className={css.jump} onClick={() => buttons.current?.querySelector<HTMLButtonElement>("button:enabled")?.focus()}>跳到確認</button>
+              <Parts parts={shown.parts} skip={skip} about="sends" onPick={pick} />
               <p role="status">{skip.length ? `你設了 ${skip.length} 段不送。` : "目前勾選的都會送。"}</p>
               <p>AI 的草稿會填進下面的格子，換掉目前寫的內容。要按「儲存追問」才會存起來。</p>
-              <div className="row">
+              <div className="row" ref={buttons}>
                 <button type="button" className="main" disabled={why !== null} onClick={() => { setShown(null); setBefore(null); void ask.go({ candidate: id, mark: shown.mark, seen: shown.seen, skip }); }}>確認，送給 AI</button>
                 <button type="button" onClick={() => setShown(null)}>先不要送</button>
               </div>

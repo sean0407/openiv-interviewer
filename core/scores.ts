@@ -10,6 +10,7 @@ import { unfair } from "./fair.ts";
 import { id as uuid } from "./hiring.ts";
 import { personal } from "./private.ts";
 import { redact, type Person } from "./redact.ts";
+import { visible } from "./visible.ts";
 
 export type Staff = { me: string; tenant: string };
 /** 自己的進度：none 不用評分（沒被指派的負責人，或沒開始就取消的場次），todo 還沒寫，draft 有草稿，done 已交分。 */
@@ -87,8 +88,8 @@ async function others(q: Query, r: Row): Promise<Other[]> {
   return [...all.values()];
 }
 
-function hidden(lines: Said[]): number {
-  const sent = new Set(sendable(lines));
+function hidden(raw: Said[]): number {
+  const lines = seen(raw), sent = new Set(sendable(lines));
   return lines.filter((l) => l.speaker !== "interviewer" && !sent.has(l)).length;
 }
 
@@ -165,7 +166,9 @@ export async function submit(q: Query, who: Staff, interview: unknown, mark: unk
 }
 
 // ---- AI 參考分數 ----
-/** 可以送給 AI 的句子。面試官問到私人事項時，從那一句到下一個面試官句子之前都不送：只看「對，五個月了」看不出在說什麼。 */
+/** 看不見的字元會讓私事認不出來，也會讓引用對不上：判斷、送出、核對都用拿掉之後的。存著的不改。 */
+const seen = (lines: Said[]): Said[] => lines.map((l) => ({ ...l, text: visible(l.text) }));
+/** 可以送給 AI 的句子。先經過 seen。面試官問到私人事項時，從那一句到下一個面試官句子之前都不送：只看「對，五個月了」看不出在說什麼。 */
 function sendable(lines: Said[]): Said[] {
   let asked = false;
   return lines.filter((l) => {
@@ -286,7 +289,7 @@ function heard(sent: Said[]) {
 export async function whyNoAi(q: Query, interview: unknown): Promise<string | null> {
   try {
     const { r, have } = await gate(q, uuid(interview));
-    if (!have[0]) heard(sendable(await linesOf(q, r)));
+    if (!have[0]) heard(sendable(seen(await linesOf(q, r))));
     return null;
   } catch (e) {
     return e instanceof AiOff ? `ai_${e.why}` : codeOf(e);
@@ -301,7 +304,7 @@ export async function scoreByAi({ who, ai, on, signal }: { who: Staff; ai: Ai; o
     return { r, have, skills: await skillsOf(q, r), lines: await linesOf(q, r) };
   }, on);
   if (start.have[0]) return start.have;
-  const { r, skills, lines } = start, sent = new Set(sendable(lines)), person: Person = { name: r.candidate_name, email: r.email };
+  const { r, skills } = start, lines = seen(start.lines), sent = new Set(sendable(lines)), person: Person = { name: visible(r.candidate_name), email: visible(r.email) };
   heard([...sent]);
   const material: Material[] = [
     { label: "評分標準", text: skills.map((s, i) => [`能力 ${i + 1}：${s.name}`, `說明：${s.description}`, ...s.questions.map((x) => `題目：${x}`), ...s.levels.map((x, n) => `${n + 1} 分：${x}`)].join("\n")).join("\n\n") },
@@ -336,7 +339,7 @@ export async function scoreByAi({ who, ai, on, signal }: { who: Staff; ai: Ai; o
     await q("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`iv.ai_scores:${id}`]);
     const { have } = await gate(q, id);
     if (have[0]) return have;
-    const unchanged = async () => { if (talkOf(await linesOf(q, r)) !== talkOf(lines)) throw new UserError("changed"); };
+    const unchanged = async () => { if (talkOf(await linesOf(q, r)) !== talkOf(start.lines)) throw new UserError("changed"); };
     await unchanged();
     signal?.throwIfAborted();
     for (const [i, x] of rows.entries())

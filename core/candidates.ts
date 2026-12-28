@@ -8,6 +8,7 @@ import { unfair } from "./fair.ts";
 import { id as uuid } from "./hiring.ts";
 import { HOLE, publicOnly, withHoles } from "./private.ts";
 import { redact } from "./redact.ts";
+import { letters, visible } from "./visible.ts";
 
 /** 換行統一、去掉資料庫存不了的字，再去頭尾空白。不是文字就是空的。 */
 const clean = (v: unknown) => (typeof v === "string" ? v.replace(/\r\n?/g, "\n").replaceAll("\0", "").replace(/\p{Surrogate}/gu, "\ufffd").trim() : "");
@@ -61,14 +62,12 @@ export type Candidate = Listed & {
 const LISTED = `select c.id, c.name, c.email, case when c.status <> 'active' and iv.stopped(c.id) then 'disabled' else c.status end as status, c.job_id, j.title as job_title, iv.leads(c.job_id) as lead
   from iv.candidates c left join iv.jobs j on j.id = c.job_id`;
 
-/** 原句在履歷裡真的有的那一段（比對時不計空白，因為 PDF 常在中間斷行）；沒有就是 null。 */
+/** 原句在履歷裡真的有的那一段（比對時不計空白與看不見的字元，因為 PDF 常在中間斷行）；沒有就是 null。 */
 function locate(body: string, quote: unknown): string | null {
   if (typeof quote !== "string") return null;
-  const want = quote.replace(/\s+/g, "");
+  const want = letters(quote).flat;
   if (!/[\p{L}\p{N}]/u.test(want)) return null;
-  const at: number[] = [];
-  let flat = "";
-  for (let i = 0; i < body.length; i += 1) if (!/\s/.test(body[i]!)) { flat += body[i]; at.push(i); }
+  const { flat, at } = letters(body);
   const from = flat.indexOf(want);
   if (from < 0) return null;
   const found = body.slice(at[from], at[from + want.length - 1]! + 1);
@@ -275,15 +274,16 @@ function kept(parts: Part[], skip: unknown): string {
 }
 /** 遮蔽後剩下的只有標記、空的欄名與標點，就是沒有內容。 */
 const empty = (shown: string) => !/[\p{L}\p{N}]/u.test(shown.replace(/\[[^\][\n]{1,6}\]/g, "").replace(/(?:^|(?<=[\s|｜,，、]))[^\s:：|｜,，、]{1,12}[ \t]{0,4}[:：](?=[\s|｜,，、]|$)/g, ""));
-/** body 是存著的原文；parts 是拿掉私事、遮蔽、切好的樣子。先遮蔽再切：拿掉其中一段時，遮過的電話、生日不會又露出來。 */
+/** body 是存著的原文，mark 也照原文算；parts 是拿掉看不見的字元、私事、遮蔽、切好的樣子。先遮蔽再切：拿掉其中一段時，遮過的電話、生日不會又露出來。 */
 async function toSend(q: Query, id: string) {
   await leading(q, id);
   const [c] = await q("select name, email, status from iv.candidates where id = $1", [id]);
   if (!c) throw new UserError("not_found");
   if (c.status !== "active") throw new UserError("candidate_closed");
   const now = await stored(q, id);
-  if (!now?.body.trim()) throw new UserError("no_resume");
-  const person = { name: c.name as string, email: c.email as string }, { marked, removed } = withHoles(now.body), parts = split(redact(marked, person));
+  const body = visible(now?.body ?? "");
+  if (!now || !body.trim()) throw new UserError("no_resume");
+  const person = { name: visible(c.name as string), email: visible(c.email as string) }, { marked, removed } = withHoles(body), parts = split(redact(marked, person));
   if (removed && empty(parts.join(""))) throw new UserError("resume_only_private");
   return { person, body: now.body, parts, seen: sha(JSON.stringify(parts)), removed, mark: markOf(now) };
 }
