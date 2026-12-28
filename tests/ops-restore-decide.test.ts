@@ -1,8 +1,9 @@
 // 還原之後要有人判斷的（scripts/restore*）：從什麼時候開始壞、哪些要做、紀錄檔壞了怎麼接、連錯資料庫、時間打錯。約定見 tests/ops/RESTORE.md。
 // 真的 Postgres。寫功能的人不能改 tests/ops*。
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -40,6 +41,8 @@ async function cli(to: Pg, file: string, args: string[], host = HOST) {
     return { exit, text: out.join("\n"), out };
   } finally { process.env = was; }
 }
+/** 暫存檔與鎖都不能留下。 */
+const leftover = (file: string, what?: string) => assert.deepEqual(readdirSync(home).filter((x) => x.startsWith(`${file.split("/").at(-1)}.`) && /\.(next|lock)$/.test(x)), [], what);
 const usable = async (to: Pg) => (await to.owner.tx((q) => q("select has_schema_privilege('iv_app', 'iv', 'usage') as x")))[0]!.x as boolean;
 
 test("誤操作：沒說從什麼時候開始壞就不做；那之後的逐項決定，沒決定完什麼都不改、也不能開放；放寬不採信；決定留著，中斷不用重填，下一次出事也記得", T, async () => {
@@ -91,7 +94,7 @@ test("誤操作：沒說從什麼時候開始壞就不做；那之後的逐項�
     for (const x of [...todo, ...byClose]) assert.ok(see.text.includes(`要決定 ${x}`), x);
     for (const x of auto) assert.ok(see.text.includes(`會照做 ${x}`), x);
     assert.match(see.text, /undecided/);
-    for (const reason of [null, "我都確認過了"]) await assert.rejects(open(to.owner, reason), /no_redo/, "沒決定完，寫理由也不能開");
+    for (const reason of [null, "我都確認過了"]) await assert.rejects(open(to.owner, reason, file), /no_redo/, "沒決定完，寫理由也不能開");
 
     // 打錯、沒理由、把撤回和別的混在一起
     for (const a of [["no", item.del], ["maybe", item.del, "--reason", "x"], ["no", "--reason", "x"]]) assert.equal((await cli(to, file, ["decide", ...a])).exit, 2);
@@ -121,7 +124,7 @@ test("誤操作：沒說從什麼時候開始壞就不做；那之後的逐項�
     for (const other of [null, new Date(damaged.getTime() - 1000)]) await assert.rejects(redo(to.owner, file, { ...ask2, damaged: other, yes: true }), /damaged_changed/);
     // 改主意要做：再決定一次，要再補做才能開
     await decide(to.owner, file, "yes", [item.member], "查過是真的離職");
-    await assert.rejects(open(to.owner, "確認過"), /no_redo/);
+    await assert.rejects(open(to.owner, "確認過", file), /no_redo/);
     await redo(to.owner, file, { ...ask2, yes: true });
     assert.equal((await sys("select active from iv.memberships where account_id = $1", [me]))[0]!.active, false);
     // 下一次出事：說過不做的不能又被當成要補，說要做的要留著
@@ -131,7 +134,7 @@ test("誤操作：沒說從什麼時候開始壞就不做；那之後的逐項�
       for (const x of [item.job, item.quit, item.member, `closed:${p.ok.candidate}`]) assert.ok(now.includes(x), `${what}：${x} 不見了`);
     };
     check(await next(), "補做完");
-    await open(to.owner, "紀錄缺一段，已核對");
+    await open(to.owner, "紀錄缺一段，已核對", file);
     await journal(await reads(to.owner), file);
     check(await next(), "開放後");
     // 第二次出事：上一次說不做的，不能拿來用。Neon 的分支會帶著上一次的 iv_restore.log
@@ -256,7 +259,7 @@ test("退款：人說沒有退的，補做幾次都不再排；之後真的又�
       const r = await again();
       assert.deepEqual([r.problems, r.done, await now(sys)], [[], {}, ["paid", "refunding", "paid", "paid", start - 20]], `第 ${i + 1} 次又排了退款`);
     }
-    await open(to.owner, "已核對");
+    await open(to.owner, "已核對", file);
     const next = await reads(to.owner);
     await journal(next, file);
     // 第二次出事：還原到「說沒有退」和「真的退了」之間
@@ -306,7 +309,7 @@ test("還原到的時間之後換過紀錄檔：之前被放寬掉的新檔裡�
       assert.deepEqual([r.applied, keys(r.todo), r.problems.filter((x) => x.code === "journal_replaced").map((x) => `gap:${x.id}`)], [applied, todo, gaps]);
     };
     await replaced(false, items); assert.equal(await times(), 0);
-    await assert.rejects(open(to.owner, "我確認過了"), /no_redo/);
+    await assert.rejects(open(to.owner, "我確認過了", own), /no_redo/);
     await assert.rejects(decide(to.owner, own, "no", [gaps[0]!], "不管它"), /bad_item/);
     await assert.rejects(decide(to.owner, own, "yes", gaps, "一次全部"), /separate_reason/);
     await assert.rejects(decide(to.owner, own, "yes", ["gap:2027-01-01T00:00:00.000000Z"], "x"), /bad_item/);
@@ -318,8 +321,8 @@ test("還原到的時間之後換過紀錄檔：之前被放寬掉的新檔裡�
     await replaced(false, [gaps[1]!]);
     await decide(to.owner, own, "yes", [gaps[1]!], "舊檔核對過");
     await replaced(true, []); await replaced(true, []);
-    await assert.rejects(open(to.owner, null), /has_problems/);
-    await open(to.owner, "缺口都核對過");
+    await assert.rejects(open(to.owner, null, own), /has_problems/);
+    await open(to.owner, "缺口都核對過", own);
   });
   // 換檔之後才備份的：那時候的樣子都在資料庫裡
   await as(f.lead, (q) => deleteCandidate(q, a.candidate, "林測試"), w.app);
@@ -349,12 +352,12 @@ test("連續換兩次檔：兩個缺口都要確認；連記著缺口的那一�
     for (let left = items; left.length; left = left.slice(1)) {
       const r = await run();
       assert.deepEqual([r.applied, keys(r.todo)], [false, [...left].sort()]);
-      await assert.rejects(open(to.owner, "確認過"), /no_redo/);
+      await assert.rejects(open(to.owner, "確認過", own), /no_redo/);
       await decide(to.owner, own, "yes", [left[0]!], "舊檔核對過");
     }
     const r = await run();
     assert.deepEqual([r.applied, r.problems.map((x) => x.code).sort()], [true, [...more, ...items.map((x) => (x.endsWith(":unread") ? "journal_unread" : "journal_replaced"))].sort()]);
-    await assert.rejects(open(to.owner, null), /has_problems/);
+    await assert.rejects(open(to.owner, null, own), /has_problems/);
   });
   const named = (gaps: { at: string }[]) => gaps.flatMap((x) => [`gap:${x.at}`, `gap:${x.at}:unread`]);
   await check(named(second.gaps));
@@ -426,7 +429,7 @@ test("還沒處理完的退款，確認後開放了：下一次出事用 --damag
     await restore(to.owner, dir, shut);
     const r = await redo(to.owner, file, { stopped: stopped(), damaged: null, yes: true });
     assert.deepEqual(r.problems.map((x) => [x.code, x.id]).sort(), [done, doing].map((o) => ["refund_by_hand", o.no]).sort());
-    await open(to.owner, "之後再處理");
+    await open(to.owner, "之後再處理", file);
     const next = await reads(to.owner);
     await journal(next, file);
     for (const o of [done, doing]) await o.pay(sys); // 排程補查到已付款
@@ -452,7 +455,7 @@ test("紀錄檔寫不了：動資料庫之前就停；補做到一半紀錄檔�
     await restore(to.owner, dir, shut);
     const ask = { stopped: stopped(), damaged: null, yes: true }, was = readFileSync(file, "utf8"), untouched = async (what: string) => {
       assert.equal((await to.owner.tx((q) => q("select 1 from iv_restore.log where action = 'redo'"))).length, 0, `${what}：資料庫已經改了`);
-      assert.ok(!existsSync(`${file}.next`), what);
+      leftover(file, what);
     };
     chmodSync(file, 0o400);
     await assert.rejects(redo(to.owner, file, ask), /journal_readonly/); await untouched("唯讀");
@@ -469,7 +472,7 @@ test("紀錄檔寫不了：動資料庫之前就停；補做到一半紀錄檔�
     const now = readFileSync(file, "utf8");
     assert.ok(now.startsWith(was) && now.length > was.length && !readJournal(file)!.damaged);
     assert.notEqual(statSync(file).ino, ino, "直接寫在原本的檔上，斷電會留下半行");
-    assert.equal(statSync(file).mode & 0o777, 0o600); assert.ok(!existsSync(`${file}.next`));
+    assert.equal(statSync(file).mode & 0o777, 0o600); leftover(file);
   });
 });
 
@@ -541,7 +544,7 @@ test("出事時紀錄檔就是壞的或不見的：補做、確認、開放之�
     await to.owner.tx(shut);
     assert.match((await cli(to, file, [...args])).text, /site_closed/);
     assert.equal((await redo(to.owner, file, { stopped: stopped(), damaged: null, yes: true })).applied, true);
-    await open(to.owner, "已請各公司重新核對");
+    await open(to.owner, "已請各公司重新核對", file);
     assert.match((await cli(to, file, ["journal"])).text, says, what);
     const go = await cli(to, file, [...args]);
     assert.equal(go.exit, 0, `${what}：${go.text}`);
@@ -549,5 +552,72 @@ test("出事時紀錄檔就是壞的或不見的：補做、確認、開放之�
     assert.equal((await cli(to, file, ["journal"])).exit, 0, `${what}：之後不能照常記`);
     const kept = readJournal(file)!.facts.map(keyOf);
     if (content !== null) assert.ok(kept.includes(`deleted:${a.candidate}`), `${what}：第二次出事時就不知道了`);
+  });
+});
+
+test("一個紀錄檔同時只有一個人在寫：補做途中別人不能記，記的途中也不能補做；斷電留下的鎖與暫存檔會接手、清掉，還在用的不搶", T, async () => {
+  w.need();
+  const f = await firm(w), file = path("journal"), dir = path("copy");
+  await journal(reader, file, "new"); await backup(w.owner, dir);
+  await withdrawn(f); await journal(reader, file);
+  const ask = { stopped: stopped(), damaged: null, yes: true }, busy = (p: Promise<unknown>) => assert.rejects(p, /journal_busy/);
+  /** 查到 what 的時候，先做 f。 */
+  const during = (on: Db, what: RegExp, f2: () => Promise<unknown>): Db => ({ end: async () => {}, tx: (run) => on.tx((q) => run(async (sql, params) => { if (what.test(sql)) await f2(); return q(sql, params); })) });
+  await fresh(async (to) => {
+    await restore(to.owner, dir, shut);
+    let tried = 0;
+    // 補做已經讀了紀錄檔、還沒換上去；連的是另一個資料庫，資料庫的鎖管不到
+    assert.equal((await redo(during(to.owner, /insert into iv_restore\.log/, async () => { tried++; await busy(journal(reader, file)); }), file, ask)).applied, true);
+    assert.equal(tried, 1);
+    leftover(file); assert.equal(readJournal(file)!.damaged, false);
+    // 反過來：記到一半，補做與另一個 journal 都要等
+    const own = path("journal"); await journal(reader, own, "new"); await withdrawn(f);
+    await journal(during(reader, /iv_restore\.facts/, async () => { tried++; await busy(redo(to.owner, own, ask)); await busy(journal(reader, own)); }), own);
+    assert.equal(tried, 2); leftover(own);
+    assert.equal((await redo(to.owner, file, { ...ask, yes: false })).applied, false); leftover(file, "只看不用占");
+  });
+  // 斷電：程序不在了，或重新開機過。寫到一半的暫存檔一起清掉，別的檔不動
+  const own = path("journal"), lockOf = (x: object) => JSON.stringify({ pid: process.pid, host: hostname(), boot: Math.round(Date.now() / 1000 - uptime()), id: "x", ...x }), at = `${own}.lock`, half = `${own}.0123456789ab.next`, other = `${own}2.0123456789ab.next`;
+  await journal(reader, own, "new");
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+  for (const x of [{ pid: dead }, { boot: 1 }]) {
+    writeFileSync(at, lockOf(x)); writeFileSync(half, "半"); writeFileSync(other, "別的");
+    await journal(reader, own);
+    assert.deepEqual([existsSync(at), existsSync(half), existsSync(other)], [false, false, true], JSON.stringify(x));
+  }
+  for (const x of [{}, { host: "another-mac", pid: dead }]) {
+    writeFileSync(at, lockOf(x)); writeFileSync(half, "半");
+    const was = readFileSync(own, "utf8");
+    await busy(journal(reader, own));
+    assert.deepEqual([readFileSync(at, "utf8"), readFileSync(own, "utf8"), existsSync(half)], [lockOf(x), was, true], "還在用的被搶走了");
+    rmSync(at);
+  }
+});
+
+test("提交之後、換上紀錄檔之前斷電：不能開放，寫理由也不行；同一行再做一次就接得起來", T, async () => {
+  w.need();
+  const f = await firm(w), file = path("journal"), dir = path("copy"), id = (await f.planned()).candidate;
+  await journal(reader, file, "new"); await backup(w.owner, dir);
+  await as(f.lead, (q) => withdrawFor(q, id, "transcript"), w.app); await journal(reader, file);
+  await fresh(async (to) => {
+    await restore(to.owner, dir, shut);
+    const line = ["redo", "--stopped", stopped().toISOString(), "--damaged", "none", "--yes", HOST], was = readFileSync(file, "utf8");
+    assert.equal((await cli(to, file, line)).exit, 0);
+    const good = readFileSync(file, "utf8");
+    writeFileSync(file, was); // 等於沒有換上去
+    for (const args of [["open", "--yes", HOST], ["open", "--yes", HOST, "--confirm", "--reason", "我確認過了"]]) {
+      const r = await cli(to, file, args);
+      assert.equal(r.exit, 1); assert.match(r.text, /not_booked.*同一行 redo --yes/);
+    }
+    // 沒有設檔名、檔案不見、別的紀錄檔、上一次補做的，也一樣
+    const other = path("journal"); await journal(reader, other, "new");
+    for (const x of ["", path("nowhere"), other]) assert.match((await cli(to, x, ["open", "--yes", HOST])).text, /not_booked/);
+    assert.equal(await usable(to), false);
+    assert.equal((await cli(to, file, line)).exit, 0);
+    const again = readFileSync(file, "utf8");
+    writeFileSync(file, good); assert.match((await cli(to, file, ["open", "--yes", HOST])).text, /not_booked/, "上一次補做的不算");
+    writeFileSync(file, again);
+    assert.equal((await cli(to, file, ["open", "--yes", HOST])).exit, 0);
+    assert.equal((await cli(to, file, ["journal"])).exit, 0);
   });
 });

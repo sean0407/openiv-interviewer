@@ -1,12 +1,17 @@
 // 不隨資料庫還原的紀錄：一行一筆 JSON，只有種類、編號、時間。約定見 tests/ops/RESTORE.md。
 // 每一行帶前一行的雜湊，中間被改、被拿掉都看得出來；最後面少掉的，會變成「記到的時間」比較早。
-import { createHash } from "node:crypto";
-import { accessSync, chmodSync, closeSync, constants, copyFileSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { accessSync, chmodSync, closeSync, constants, copyFileSync, fsyncSync, linkSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { hostname, uptime } from "node:os";
+import { basename, dirname, join } from "node:path";
 import type { Db } from "../core/db.ts";
 
-/** 這些做了就不會變回來；從資料庫消失只代表那個人被刪了。 */
-const FOREVER = ["deleted", "closed", "disabled", "ended", "invite", "request", "refunded"];
+/** 公司停止使用：編號是公司、哪一次要求、那一次的到期日。同一次要求後面的蓋過前面的，見 restore.ts 的 leaving()。 */
+export const LEAVE = ["leave_asked", "leave_canceled", "leave_deleted"];
+/** 公司開始刪之後才收到的錢，和人怎麼處理的。 */
+export const GONE = ["gone_paid", "gone_refunded", "gone_kept"];
+/** 這些做了就不會變回來；從資料庫消失只代表那個人或那家公司被刪了。 */
+const FOREVER = ["deleted", "closed", "disabled", "ended", "invite", "request", "refunded", ...LEAVE, ...GONE];
 export const KINDS = [...FOREVER, "withdrawn", "job_closed", "company", "member", "member_ops", "not_admin", "not_hire", "job", "not_lead", "assignment", "refunding"];
 /** at 是資料庫說的時間。seen 是記到它的那一次，所以最晚那時已經寫進資料庫；還沒記完的是 null。 */
 export type Fact = { kind: string; id: string; at: string; seen: string | null };
@@ -20,6 +25,8 @@ export type Journal = {
   /** 這個時間以前提交的都記到了；一次都沒記完是 null */
   covered: string | null;
   marks: Mark[];
+  /** 補做完寫回來的每一次，見 bookOf() */
+  restored: string[];
   /** 換過檔案的地方：從哪裡到哪裡是接起來的。old 是舊檔的雜湊；unread：舊檔有一段讀不到，裡面可能還有更早的缺口 */
   gaps: Gap[];
   /** torn：前面都對，只有最後一行沒寫完 */
@@ -29,13 +36,15 @@ export type Journal = {
 };
 const digest = (before: string, body: object) => createHash("sha256").update(before + JSON.stringify(body)).digest("hex");
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/;
+/** 認得出是哪一次補做：那個交易的時間，和當時最後一筆稽核。 */
+export const bookOf = (x: Mark & { now: string }) => [x.now, x.audit, x.audit_at].join(" ");
 export const keyOf = (x: { kind: string; id: string }) => `${x.kind}:${x.id}`;
 
 /** 檔案不在是 null。壞掉的只回壞掉以前的內容。 */
 export function readJournal(file: string): Journal | null {
   let text: string;
   try { text = readFileSync(file, "utf8"); } catch (e) { if ((e as { code?: string }).code === "ENOENT") return null; throw e; }
-  const on = new Map<string, Fact>(), j: Journal = { facts: [], changes: [], covered: null, marks: [], gaps: [], damaged: false, torn: false, good: "", n: 0, h: "" }, lines = text.split("\n");
+  const on = new Map<string, Fact>(), j: Journal = { facts: [], changes: [], covered: null, marks: [], restored: [], gaps: [], damaged: false, torn: false, good: "", n: 0, h: "" }, lines = text.split("\n");
   // 最後一定是換行；不是的話那一行沒寫完
   const rest = lines.pop()!;
   let batch: Fact[] = [], redone = false;
@@ -50,7 +59,7 @@ export function readJournal(file: string): Journal | null {
         j.marks.push({ audit: x.audit, audit_at: x.audit_at });
         for (const y of batch) y.seen = x.at;
         batch = [];
-        if (x.k === "seen") j.covered = x.at;
+        if (x.k === "seen") j.covered = x.at; else j.restored.push(bookOf({ now: x.at, audit: x.audit, audit_at: x.audit_at }));
         redone = x.k === "restored";
       } else {
         if (!KINDS.includes(x.k)) throw new Error();
@@ -110,27 +119,70 @@ function put(file: string, text: string, flag: "a" | "ax" | "w") {
 }
 const sync = (path: string) => { const f = openSync(path, "r"); try { fsyncSync(f); } finally { closeSync(f); } };
 const holds = (j: Journal, x: Fact) => j.facts.some((y) => keyOf(y) === keyOf(x));
+/** 每次都不同名：兩個同時寫，也不會換上別人寫到一半的。 */
+const beside = (file: string, end: string) => `${file}.${randomBytes(6).toString("hex")}.${end}`;
+/** 這台電腦這次開機的時間；重新開機之後，同一個程序編號就不是同一個程序。 */
+const boot = () => Math.round(Date.now() / 1000 - uptime());
+function alive(text: string): boolean {
+  try {
+    const x = JSON.parse(text) as { pid: number; host: string; boot: number };
+    if (x.host !== hostname()) return true; // 別台電腦的看不出來，不能搶
+    if (Math.abs(x.boot - boot()) > 120) return false;
+    process.kill(x.pid, 0);
+    return true;
+  } catch (e) { return (e as { code?: string }).code === "EPERM"; }
+}
+/**
+ * 一個紀錄檔同時只有一個人在寫：從讀到改名完都占著，journal 與補做用同一把。資料庫的鎖管不到：補做連的是另一個資料庫。
+ * 斷電或被強制停掉留下的，看得出那個程序已經不在就接手，順便清掉沒換上去的暫存檔。回傳放開的函式。
+ */
+export function lock(file: string): () => void {
+  const at = `${file}.lock`, mine = beside(file, "lock"), me = JSON.stringify({ pid: process.pid, host: hostname(), boot: boot(), id: basename(mine) });
+  try { put(mine, me, "ax"); } catch (e) {
+    const code = (e as { code?: string }).code;
+    throw code === "ENOENT" ? new Error("journal_missing") : code === "EACCES" || code === "EPERM" || code === "EROFS" ? new Error("journal_readonly") : e;
+  }
+  const read = (path: string) => { try { return readFileSync(path, "utf8"); } catch (e) { if ((e as { code?: string }).code === "ENOENT") return null; throw e; } };
+  try {
+    for (;;) {
+      try { linkSync(mine, at); break; } catch (e) { if ((e as { code?: string }).code !== "EEXIST") throw e; }
+      const had = read(at);
+      if (had === null) continue;
+      if (alive(had)) throw new Error("journal_busy");
+      // 先搬開再看一次：搬到的如果是別人剛接手的，放回去
+      const aside = beside(file, "lock");
+      try { renameSync(at, aside); } catch (e) { if ((e as { code?: string }).code === "ENOENT") continue; throw e; }
+      const same = read(aside) === had;
+      if (!same) try { linkSync(aside, at); } catch { /* 又有人占了 */ }
+      rmSync(aside, { force: true });
+      if (!same) throw new Error("journal_busy");
+    }
+  } finally { rmSync(mine, { force: true }); }
+  const left = new RegExp(`^${basename(file).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.[0-9a-f]{12}\\.next$`);
+  for (const x of readdirSync(dirname(file))) if (left.test(x)) rmSync(join(dirname(file), x), { force: true });
+  return () => { if (read(at) === me) rmSync(at, { force: true }); };
+}
 /** 補做要寫回去，所以動資料庫之前先看寫不寫得了。封存的舊檔是唯讀。 */
 export function writable(file: string): void {
   try { accessSync(file, constants.W_OK); accessSync(dirname(file), constants.W_OK); } catch { throw new Error("journal_readonly"); }
 }
 /**
  * 補做完接著記，連同和紀錄不一樣的決定。不記的話，說過不做的，下一次出事又會被當成要補。
- * 整份先寫成暫存檔（資料庫提交之前），done() 才換上去：寫不了就不提交；斷電時是舊的或新的那一份，不會有半行。
+ * 整份先寫成暫存檔（資料庫提交之前），done() 才換上去：寫不了就不提交；斷電時是舊的或新的那一份，不會有半行。叫的人要先 lock()，放到 done() 之後。
  */
 export function writeRestored(file: string, j: Journal, mark: Mark & { now: string }, yes: Fact[], no: Fact[]): { done: () => void; drop: () => void } {
-  const next = `${file}.next`, drop = () => rmSync(next, { force: true });
+  const next = beside(file, "next"), drop = () => rmSync(next, { force: true });
   if (readFileSync(file, "utf8") !== j.good) throw new Error("journal_busy");
   try {
-    put(next, j.good + render(j, [...yes.filter((x) => !holds(j, x)).map((x) => ({ at: x.at, k: x.kind, id: x.id, on: true })), ...no.filter((x) => holds(j, x)).map((x) => ({ at: mark.now, k: x.kind, id: x.id, on: false })), { at: mark.now, k: "restored", audit: mark.audit, audit_at: mark.audit_at }]), "w");
+    put(next, j.good + render(j, [...yes.filter((x) => !holds(j, x)).map((x) => ({ at: x.at, k: x.kind, id: x.id, on: true })), ...no.filter((x) => holds(j, x)).map((x) => ({ at: mark.now, k: x.kind, id: x.id, on: false })), { at: mark.now, k: "restored", audit: mark.audit, audit_at: mark.audit_at }]), "ax");
   } catch (e) { drop(); throw e; }
   return { done: () => { renameSync(next, file); sync(dirname(file)); }, drop };
 }
 
 /** 舊檔原封不動另存（唯讀），確定寫好了才換上新的；中途斷電，原本的檔名一直都在。回傳舊檔的新名字。 */
 function swap(file: string, text: string, now: string): string {
-  const old = `${file}.${now.replace(/[-:.]/g, "")}.old`, next = `${file}.next`;
-  put(next, text, "w");
+  const old = `${file}.${now.replace(/[-:.]/g, "")}.old`, next = beside(file, "next");
+  put(next, text, "ax");
   copyFileSync(file, old, constants.COPYFILE_EXCL);
   chmodSync(old, 0o400);
   sync(old);
@@ -143,12 +195,16 @@ function swap(file: string, text: string, now: string): string {
 export type How = "new" | "resume" | "restart";
 /** 把資料庫現在的決定補進檔案，回傳新增幾行。任何不對都丟錯：沒有說 how，就不會自己開新檔、不會自己修。on 是只屬於 iv_journal 的連線。 */
 export async function journal(on: Db, file: string, how?: How): Promise<{ added: number; covered: string; archived: string | null }> {
+  const free = lock(file);
+  try { return await write(on, file, how); } finally { free(); }
+}
+async function write(on: Db, file: string, how?: How) {
   return on.tx(async (q) => {
     await q("set transaction isolation level repeatable read, read only");
     if (!(await q("select pg_try_advisory_xact_lock(hashtext('iv_restore.journal')) as ok"))[0]!.ok) throw new Error("journal_busy");
     const m = (await q("select * from iv_restore.mark()"))[0] as Mark & { now: string; closed: boolean; redone: string | null };
     if (m.closed) throw new Error("site_closed");
-    const old = readJournal(file), known = async (x: Mark) => (await q("select iv_restore.known($1::jsonb) as ok", [JSON.stringify([x])]))[0]!.ok as boolean;
+    const old = readJournal(file), known = async (x: Mark) => (await q("select iv_restore.known($1::jsonb, true) as ok", [JSON.stringify([x])]))[0]!.ok as boolean;
     if (how === "new" ? old : !old) throw new Error(how === "new" ? "journal_exists" : "journal_missing");
     if (!how && old!.damaged) throw new Error(old!.torn ? "journal_torn" : "journal_damaged");
     // 資料庫比紀錄舊：還原過卻沒有補做。接著記的話，會把之前的決定當成取消了。補做並開放過的可以換檔，因為有人看過了

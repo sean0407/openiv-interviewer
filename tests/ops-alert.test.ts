@@ -262,6 +262,12 @@ describe("接在哪些地方", () => {
     assert.ok(rows.pay_error, "綠界連不上要通知");
     assert.deepEqual(new Set(swept.stuck.map((x) => x.trade_no)), new Set([a.no, c.no]));
     assert.deepEqual([rows.pay_stuck?.count, new Set(rows.pay_stuck?.orders)], [2, new Set([a.no, c.no])], "卡住的訂單編號沒有進通知");
+    // 公司刪了才收到的錢：另一種代碼，不混在「退款或發票卡住」裡
+    const g = await paid(w, f);
+    await w.sys("update iv.pay_orders set gone_open = true where id = $1", [g.id]);
+    await m.sweep(d); await b.m.idle();
+    const gone = (await b.rows()).find((x) => x.code === "pay_deleted");
+    assert.deepEqual([gone?.count, gone?.orders], [1, [g.no]], "刪除後收到的錢沒有自己的通知");
     await m.sweep({ ...d, config: null, wrong: "ECPAY_MODE" });
     await b.m.idle();
     assert.ok((await b.counts()).pay_config);

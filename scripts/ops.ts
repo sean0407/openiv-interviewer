@@ -20,12 +20,15 @@ const HELP = `用法：node scripts/ops.ts <指令>
   invoice-ecpay <訂單編號>
   invoice-hand <訂單編號> issued <發票號碼> <開立時間，例如 2027-03-03T14:05，台灣時間>
   invoice-hand <訂單編號> void｜allowance
+stuck 的種類是 deleted 的：公司已經刪了才收到的錢。先在綠界後台退好，或決定收下並自己開好發票；兩種都不給場次
+  close-deleted <訂單編號> refunded
+  close-deleted <訂單編號> kept <發票號碼> <開立時間>
 還原之後，或已經在綠界後台退過而這裡對不起來的退款；先在綠界後台看到結果。只改資料庫，不會送退款
   settle-refund <訂單編號> refunded［<綠界交易編號> <付款時間>，這裡還沒付款的才要］
   settle-refund <訂單編號> refunded-kept｜not-refunded
 理由會永久留在紀錄：不要寫人名、電話、Email 或統編。`;
 
-const STATUS: Record<string, string> = { pending: "等付款", paid: "已付款", failed: "付款失敗", expired: "逾時沒付", refunding: "退款處理中", refunded: "退款完成", active: "使用中", suspended: "停用中" };
+const STATUS: Record<string, string> = { pending: "等付款", paid: "已付款", failed: "付款失敗", expired: "逾時沒付", refunding: "退款處理中", refunded: "退款完成", active: "使用中", suspended: "停用中", deleting: "正在刪除", deleted: "已刪除" };
 const LABEL: Record<string, string> = {
   trade_no: "訂單", company: "公司代號", company_name: "公司", tax_id: "統編", buyer_name: "抬頭", email: "Email", plan: "方案", credits: "場次", amount: "金額", status: "狀態",
   created_at: "建立", paid_at: "付款", refund_at: "開始退款", refunded_at: "退款完成", invoice: "發票", invoice_number: "發票號碼", refund_block: "現在不能退款，因為", closings: "處理紀錄",
@@ -38,6 +41,7 @@ function cell(k: string, v: unknown): string {
   if (typeof v === "boolean") return v ? "是" : "否";
   if (k === "status") return STATUS[v as string] ?? String(v);
   if (k === "refund_block") return MESSAGES[v as string] ?? String(v);
+  if (k === "kind" && v === "deleted") return "deleted（公司已經刪了才收到的錢，用 close-deleted 處理）";
   return typeof v === "object" ? JSON.stringify(v) : String(v);
 }
 const show = (r: Row) => Object.entries(r).filter(([, v]) => v !== null).map(([k, v]) => `${LABEL[k] ?? k}：${cell(k, v)}`).join("｜").replaceAll("\n", " ");
@@ -132,6 +136,12 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
       if (!ORDER.test(x) || !(y === "issued" ? n === 4 && /^[A-Z]{2}\d{8}$/.test(z) && at : n === 2 && (y === "void" || y === "allowance"))) return null;
       return hand("invoice-hand", y === "issued" ? `發票已開立，號碼 ${z}，${when(at!)}` : y === "void" ? "發票已作廢" : "發票已開折讓",
         "pay_invoice_by_hand($1, $2, $3, $4, $5, now())", y === "issued" ? [y, z, at] : [y, null, null]);
+    }
+    case "close-deleted": {
+      const at = moment(v), kept = y === "kept";
+      if (!ORDER.test(x) || !(kept ? n === 4 && /^[A-Z]{2}\d{8}$/.test(z) && at : n === 2 && y === "refunded")) return null;
+      return hand("close-deleted", `${kept ? `收下這筆錢，發票已開立，號碼 ${z}，${when(at!)}` : "退款完成（你已經在綠界後台確認錢退了）"}。公司已經刪了，不給場次；不會向綠界送退款`,
+        "pay_close_deleted($1, $2, $3, $4, $5, now())", kept ? [false, z, at] : [true, null, null]);
     }
     case "settle-refund": {
       const at = moment(v), full = y === "refunded" && n === 4;

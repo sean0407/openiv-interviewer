@@ -23,6 +23,9 @@ create or replace function iv_restore.utc(p timestamptz) returns text language s
   select to_char(p at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') $$;
 
 -- 現在算數的、收緊的決定。只有種類、編號、時間，沒有姓名、Email 或任何內容。每次都重新算，所以晚提交的交易下一次一定看得到
+-- 時間寫成編號的一部分：1970 年起的微秒
+create or replace function iv_restore.tick(p timestamptz) returns text language sql immutable set search_path = pg_catalog, pg_temp as $$
+  select (extract(epoch from p) * 1000000)::bigint::text $$;
 create or replace function iv_restore.facts() returns table (kind text, id text, at text) language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select f.kind, f.id, iv_restore.utc(coalesce(f.at, now())) from (
     select 'deleted' as kind, split_part(target, ':', 1) as id, min(at) as at from iv.audit where action = 'candidates.delete' group by 2
@@ -45,7 +48,16 @@ create or replace function iv_restore.facts() returns table (kind text, id text,
     union all select 'not_lead', m.job_id || ':' || m.account_id, null from iv.job_members m join iv.past_leads p on p.job_id = m.job_id and p.account_id = m.account_id where not m.lead
     -- 刪掉整個人時一起沒了的指派不算：那是刪除的一部分
     union all select 'assignment', a.target, max(a.at) from iv.audit a where a.action = 'assignments.delete' and not exists (select 1 from iv.assignments m where m.candidate_id || ':' || m.account_id = a.target) and not exists (select 1 from iv.audit d where d.action = 'candidates.delete' and d.at = a.at and split_part(d.target, ':', 1) = split_part(a.target, ':', 1)) group by a.target
-    union all select o.status, o.trade_no, case o.status when 'refunded' then o.refunded_at else o.refund_at end from iv.pay_orders o where o.status in ('refunding', 'refunded')
+    union all select o.status, o.trade_no, case o.status when 'refunded' then o.refunded_at else o.refund_at end from iv.pay_orders o where o.status in ('refunding', 'refunded') and not o.closings @> '[{"result": "deleted_refunded"}]'
+    -- 公司停止使用：公司、哪一次要求、那一次的到期日。已經開始刪的不能回頭，和刪完的一樣算
+    union all select case when l.done_at is not null or t.status = 'deleting' then 'leave_deleted' else 'leave_asked' end, l.tenant_id || ':' || l.id || ':' || iv_restore.tick(l.due_at), case when t.status = 'deleting' then null else coalesce(l.done_at, l.asked_at) end
+      from iv.leavings l join iv.tenants t on t.id = l.tenant_id where l.canceled_at is null
+    union all select 'leave_canceled', l.tenant_id || ':' || l.id || ':' || iv_restore.tick(l.due_at), l.canceled_at from iv.leavings l where l.canceled_at is not null
+    -- 公司開始刪之後才收到的錢，和人怎麼處理的：綠界的編號、自己開的發票號碼與時間
+    union all select 'gone_paid', o.trade_no || ':' || o.ecpay_no, o.paid_at from iv.pay_orders o where o.gone_open or o.closings @> '[{"result": "deleted_refunded"}]' or o.closings @> '[{"result": "deleted_kept"}]'
+    union all select 'gone_refunded', o.trade_no, o.refunded_at from iv.pay_orders o where o.closings @> '[{"result": "deleted_refunded"}]'
+    union all select 'gone_kept', o.trade_no || ':' || v.number || ':' || iv_restore.tick(v.issued_at), (select max((c ->> 'at')::timestamptz) from jsonb_array_elements(o.closings) c where c ->> 'result' = 'deleted_kept')
+      from iv.pay_orders o join iv.pay_invoices v on v.order_id = o.id where o.closings @> '[{"result": "deleted_kept"}]' and v.number is not null
   ) f $$;
 
 -- 讀到哪裡。closed：這是還原出來、還沒開放的。出事時停掉的舊資料庫（stop）不算，它還要再記最後一次
@@ -56,10 +68,32 @@ create function iv_restore.mark() returns table (audit text, audit_at text, now 
       (select iv_restore.utc(l.at) from iv_restore.log l where l.action = 'redo' and exists (select 1 from iv_restore.log o where o.action = 'open' and o.id > l.id) order by l.id desc limit 1)
     from (select 1) one left join lateral (select id, at from iv.audit order by id desc limit 1) a on true $$;
 -- 這些「編號與時間」裡，有沒有一個真的在稽核裡：還原過的資料庫，同一個編號的時間不會一樣
-create or replace function iv_restore.known(p_marks jsonb) returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
-  select exists (select 1 from jsonb_to_recordset(p_marks) m (audit bigint, audit_at text) join iv.audit a on a.id = m.audit where iv_restore.utc(a.at) = m.audit_at) $$;
+-- p_purged：平常接著記的時候用。那一筆可能是刪掉的公司的，跟著刪了：編號空著，而且之後真的刪過公司，也算認得
+drop function if exists iv_restore.known(jsonb);
+create or replace function iv_restore.known(p_marks jsonb, p_purged boolean default false) returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select exists (select 1 from jsonb_to_recordset(p_marks) m (audit bigint, audit_at text) join iv.audit a on a.id = m.audit where iv_restore.utc(a.at) = m.audit_at)
+    or (p_purged and exists (select 1 from jsonb_to_recordset(p_marks) m (audit bigint, audit_at text) join iv.audit p on p.action = 'tenants.purge' and p.id > m.audit and iv_restore.utc(p.at) > m.audit_at where not exists (select 1 from iv.audit a where a.id = m.audit))) $$;
+
+-- 補做：早就刪完的公司再刪一次，回傳真的刪完的。用刪除公司自己的函式，刪完的時間照紀錄的。
+-- 一家刪不掉只退回那一家。在這裡接住錯，不在程式裡：連線那一邊有查詢失敗過，就算接住了，整筆交易還是會取消
+create or replace function iv_restore.purge(p_rows jsonb) returns setof text language plpgsql set search_path = pg_catalog, pg_temp as $$
+declare w record;
+begin
+  for w in select * from jsonb_to_recordset(p_rows) x (id text, a text, b text, at timestamptz) loop
+    begin
+      update iv.tenants set status = 'deleting' where id::text = w.a and status not in ('deleting', 'deleted');
+      if exists (select 1 from iv.tenants where id::text = w.a and status = 'deleting') then
+        if not iv.leave_purge(w.a::uuid, 1000000000) then raise exception 'not finished'; end if;
+        update iv.leavings set done_at = w.at where id::text = w.b and done_at is not null;
+        if not found then raise exception 'not finished'; end if;
+        return next w.id;
+      end if;
+    exception when others then null;
+    end;
+  end loop;
+end $$;
 
 revoke all on all functions in schema iv_restore from public;
 grant usage on schema iv_restore to iv_journal;
-grant execute on function iv_restore.facts(), iv_restore.mark(), iv_restore.known(jsonb) to iv_journal;
+grant execute on function iv_restore.facts(), iv_restore.mark(), iv_restore.known(jsonb, boolean) to iv_journal;
 reset role;

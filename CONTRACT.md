@@ -521,12 +521,14 @@ AI 不替人決定：不排名、不算總分或平均、不預選、不寫「�
 
 **同一個統編再註冊**：可以，是新公司，看不到舊資料，不再送 3 場，畫面要說清楚。只留統編加上 `LEAVE_MARK_KEY` 的雜湊：統編只有 8 碼，沒有密鑰的雜湊一下子就猜得回來。這把密鑰換掉，以前的比對就失效（會再送一次）；外流就等於猜得回統編。沒設密鑰時不能要求刪除（`unavailable`），註冊照常。
 
-**從備份還原之後**：還原點之後的事會不見，要照時間重做，做完才能開放網站。這條線需要在資料庫以外另外記的動作只有三種，都只記種類、公司編號、時間，**不記**公司名稱、統編、比對值、人：
+**從備份還原之後**：還原點之後的事會不見，要照時間重做，做完才能開放網站（做法在 `scripts/restore*` 與 `tests/ops/RESTORE.md`）。在資料庫以外另外記的動作有三種，都只記種類、公司編號、哪一次要求、時間（到期日），**不記**公司名稱、統編、比對值、人：
 | 動作 | 什麼時候記 | 還原後怎麼補 |
 |---|---|---|
-| `leave_asked` | 要求刪除成功 | 之後沒有取消的：補回等待中，到期日照原本的時間算 |
+| `leave_asked` | 要求刪除成功 | 之後沒有取消的：補回等待中，到期日照原本的時間算；`asked_by` 是空的 |
 | `leave_canceled` | 取消成功 | 把還原回來的那次要求取消；**一定要補**，不然會刪掉已經反悔的公司 |
-| `leave_deleted` | 一家刪完 | 先把付款與發票補到最新，再重新刪一次；比對值由還原後的統編重算 |
+| `leave_deleted` | 一家刪完，或已經開始刪（不能回頭） | 整家重新刪一次，`done_at` 照原本的；比對值由還原後的統編與 `LEAVE_MARK_KEY` 重算；`credits_left` 是還原點的數字。沒刪完不能開放 |
+
+刪了才收到的錢另外記 `gone_paid`（訂單編號、綠界編號）、`gone_refunded`、`gone_kept`（發票號碼與開立時間）：還原後記回收到或處理完，不給場次。
 
 記錄由還原那條線負責；這裡的資料庫稽核（`leavings.insert`、`leavings.update`、`tenants.purge`）是來源，但會跟著資料庫一起回到舊的，不能只靠它。補做之前**不能先叫 `/leave/sweep`**。
 
@@ -667,7 +669,7 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 - **身分**：每人一個 `NOINHERIT`、只屬於 `iv_ops` 的登入帳號（紀錄記的是它）。網址放 `OPS_DATABASE_URL`，只在執行指令的那台電腦，不能放進網站的任何環境，也不能寫進 `.env.local`（`next dev` 會讀）。`core/db.ts` 的 `opsDb(url)` 和 `payDb()` 一樣檢查帳號、每個交易先切成 `iv_ops`；沒有預設值，也不會改用本機資料庫。`app/`、`components/`、其他 `core/` 都不能引用 `opsDb` 與 `scripts/ops.ts`。
 - **先留紀錄才能做**：每個動作三步，三個交易：`iv.ops_begin(動作, 對象, 理由)` → 做 → 失敗時 `iv.ops_end(run, 代碼)`。第一步沒提交，資料庫就不給做（`ops_run`）；同一個 `run` 只能用一次、只能做一開始寫的那件事、10 分鐘內有效。所以失敗、斷線都有開始那一列。會改資料的 `iv.ops_*` 自己記 `done`，和改的資料同一個交易；查詢與只看會改什麼的，由程式記 `done` 與 `preview`。
 - `iv.ops_log`：誰、何時、動作、哪一筆、原因、結果。只能新增，連資料庫擁有者也改不了、刪不掉。對象只有訂單編號、公司與帳號代號、日期範圍、開關名稱；統編換成公司代號，對不到的一律 `unknown`，不留打的原文。統編只認公司登記的，不比發票的買受統編（好幾家可能填同一個）。理由不能有 Email 或 8 碼以上的號碼（`reason_private`）：中間夾符號、空白或英文字母都算同一個號碼，只有中日文字會斷開；先拿掉真的存在的訂單編號、19 或 20 開頭的日期、寫成 `2,490` 的金額。紀錄刪不掉，所以拿不準就擋，被擋時要說怎麼改寫：金額寫成「2,490 元」、日期寫成「2027-03-03」，不寫電話與統編。不能用的理由只記代碼，不存內容。理由仍可能寫到人名，畫面要提醒不要寫。
-- 0006 的五個函式（`pay_stuck` 與四個人工處理）沿用，資料庫沒有逼它們先留紀錄：由 `scripts/ops.ts` 照同樣三步包起來，成功那一次在同一個交易記 `done`。直接用 psql 執行的，成功的仍在訂單的 `closings`，失敗的不會留下，所以平常一律用指令。
+- 0006 的五個函式（`pay_stuck` 與四個人工處理）與 0015 的 `pay_close_deleted` 沿用，資料庫沒有逼它們先留紀錄：由 `scripts/ops.ts` 照同樣三步包起來，成功那一次在同一個交易記 `done`。直接用 psql 執行的，成功的仍在訂單的 `closings`，失敗的不會留下，所以平常一律用指令。
 
 | 函式（都只給 `iv_ops`，第一個參數是 `run`） | 做什麼 | 會丟的代碼 |
 |---|---|---|
@@ -677,7 +679,7 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 | `iv.ops_company(run, key)`、`iv.ops_people(run, key)` | 公司現況、成員。`key` 是訂單編號、統編或公司代號；完整的要 `company.reveal`。沒有職缺、應徵者與面試 | `ops_run` |
 | `iv.ops_ai_cost(run, 從, 到)` | 每家公司每日的金額（百萬分之一美元）與次數，台灣日期，沒有名稱，最多 92 天 | `bad_range`、`ops_run` |
 | `iv.ops_status(run)`、`iv.ops_history(run, 筆數)` | 兩個開關的現況；操作紀錄，新的在前，最多 500 筆，`code` 是空的代表沒有結果 | `ops_run` |
-| `iv.ops_refund(run, trade_no)` → 狀態 | 規則和客戶自己退同一份程式（`iv.pay_refund_why`），時間用資料庫的，不能填。停權的公司也能退。只收回場次、變成 `refunding`，**由排程送綠界**，不是當場退完 | `not_found`、`refund_state`、`refund_late`、`refund_used`、`ops_run` |
+| `iv.ops_refund(run, trade_no)` → 狀態 | 規則和客戶自己退同一份程式（`iv.pay_refund_why`），時間用資料庫的，不能填。停權的公司也能退。公司刪除中、刪完的，和沒加過這一包場次的（公司刪了才收到的錢）都是 `refund_state`，不會收回別包的。只收回場次、變成 `refunding`，**由排程送綠界**，不是當場退完 | `not_found`、`refund_state`、`refund_late`、`refund_used`、`ops_run` |
 | `iv.ops_set_company(run, key, 啟用)` | 停用後，每個成員與桌面 App 的下一次查詢就被擋；資料不刪；恢復後照舊。應徵者連結照「公司停權」的規則 | `not_found`、`ops_same`、`ops_run` |
 | `iv.ops_set_member(run, '公司/帳號代號', 啟用)` | 只停這家公司的這個人，公司的管理員不能自己打開（`member_stopped`）；恢復是回到停用前的樣子 | `not_found`、`ops_same`、`last_admin`（唯一的管理員，要停就停公司）、`ops_run` |
 | `iv.ops_switch(run, 'ai' 或 'signup', 停止)` → 有沒有變 | 已經是那樣也算成功 | `ops_run` |
@@ -687,15 +689,16 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 
 | 指令 | 動作 |
 |---|---|
-| `orders <訂單編號｜統編>`、`company <訂單編號｜統編｜公司代號>` | 查詢；加 `--reveal --reason "…"` 看完整的 |
+| `orders <訂單編號｜統編>`、`company <訂單編號｜統編｜公司代號>` | 查詢；加 `--reveal --reason "…"` 看完整的。刪除中、刪完的公司，訂單照樣查得到，但名稱、統編、買受人、Email 一律不帶出來 |
 | `ai-cost <從> <到>`、`status`、`stuck`、`log [筆數]` | 查詢，日期是 `YYYY-MM-DD` |
 | `refund <訂單編號>` | 代為退款 |
 | `company-stop｜company-start <key>`、`member-stop｜member-start <key> <帳號代號>` | 停用、恢復 |
 | `ai stop｜start`、`signup stop｜start` | 停止開關 |
 | `close-refund <訂單編號> refunded｜not-refunded`、`set-auth <訂單編號> <授權單號>`、`invoice-ecpay <訂單編號>`、`invoice-hand <訂單編號> issued <號碼> <開立時間>｜void｜allowance` | 處理 `stuck` 列出的，就是「付款」的人工處理。`now` 用資料庫的 `now()` |
+| `close-deleted <訂單編號> refunded｜kept <發票號碼> <開立時間>` | 處理 `stuck` 裡種類是 `deleted` 的：公司刪了才收到的錢，叫 `iv.pay_close_deleted`。已經在綠界退好，或收下並自己開好發票；都不給場次 |
 
 - 會改資料的都要 `--reason "…"`。沒有 `--yes` 只說會改什麼（哪一筆、現在的狀態、改成什麼），提示加 `--yes`，記 `preview`；真的做會被拒絕的，預覽就要說同一個原因，不提示加 `--yes`，結束碼 1，記那個代碼。規則不要在程式裡再抄一份：建議在一個交易裡真的呼叫一次，再丟錯取消整個交易（連「結果」那一列一起取消），之後才記 `preview` 或代碼。
-- `refund`、`close-refund`、`set-auth`、`invoice-*` 只收訂單編號（`IV` 加 18 碼 `0-9A-F`），其他都算打錯。
+- `refund`、`close-refund`、`close-deleted`、`set-auth`、`invoice-*` 只收訂單編號（`IV` 加 18 碼 `0-9A-F`），其他都算打錯。
 - 不認得的參數、多或少的參數都算打錯：不能因為 `--yse` 打錯就當作別的意思。
 - 被拒絕時印 `core/errors.ts` 的句子。印出來的字不能有遮住的內容，也不能有資料庫錯誤的原文。
 - 不知道有沒有做完（例如提交時斷線）：用 `iv.ops_end` 問；回 `false` 代表資料庫已經記了 `done`，要說做完了。連問都問不到、或動作還在資料庫裡等而 5 秒內沒有結束，就說不確定、請先用 `log` 與 `orders` 查，不能說失敗，也不能自動重做。
@@ -734,6 +737,7 @@ idle(): Promise<void>;                                           // 所有還沒
 | `ai_failed`、`ai_usage_lost` | `ask` 兩次都沒成功；有費用沒記到。`limit`、`no_consent`、`stopped` 與取消不算 |
 | `mail_failed` | 驗證信沒寄出 |
 | `pay_config`、`pay_error`、`pay_stuck` | 就是 `[pay]` 那幾行；後兩種帶 `trade_no`，卡住的每一筆各一次 |
+| `pay_deleted` | `pay_stuck` 裡種類是 `deleted` 的，帶 `trade_no`，每一筆各一次 |
 | `sweep_stopped` | 有人下單時得到 `pay_stopped`：排程超過 60 分鐘沒跑完 |
 
 - `/pay/sweep` 與 `/closing/sweep` 每次最後叫 `flush()`，不管有沒有開放付款、有沒有做成；回覆不變，沒有密碼的不能觸發。
@@ -744,16 +748,18 @@ idle(): Promise<void>;                                           // 所有還沒
 - 整個網站掛掉、排程完全沒跑而又沒有人下單時，這裡不會響：要在部署平台或外部另外設一個檢查。
 
 ### 備份與還原
-總表（哪些決定會倒退、怎麼補、資料從哪裡來）、步驟與時間見 `tests/ops/RESTORE.md`。`tests/ops-restore.test.ts` 查備份與還原；`tests/ops-restore-redo.test.ts` 真的走一次：備份、做完總表每一件事、還原、補做、開放，再用每個人的身分比對，看得到的與算數的同意都不能比出事前多；`tests/ops-restore-decide.test.ts` 查誤操作、紀錄檔壞掉、連錯資料庫；`tests/ops-restore-walk.test.ts` 照文件灰底的指令真的走兩遍，文件改了要一起改。真的 Neon 演練在上線前做。
+總表（哪些決定會倒退、怎麼補、資料從哪裡來）、步驟與時間見 `tests/ops/RESTORE.md`。`tests/ops-restore.test.ts` 查備份與還原；`tests/ops-restore-redo.test.ts` 真的走一次：備份、做完總表每一件事、還原、補做、開放，再用每個人的身分比對，看得到的與算數的同意都不能比出事前多；`tests/ops-restore-decide.test.ts` 查誤操作、紀錄檔壞掉、連錯資料庫；`tests/ops-restore-leave.test.ts` 查刪掉、取消、等待刪除的公司與刪除後收到的錢；`tests/ops-restore-walk.test.ts` 照文件灰底的指令真的走兩遍，文件改了要一起改。真的 Neon 演練在上線前做。
 
 - **還原出來的一定是關著的**：收回 `iv_app`、`iv_pay`、`iv_job` 對 `iv` 的使用權，網址換過來也讀不到任何東西。`load` 在同一個交易裡關；Neon 的分支要自己 `close --yes <主機名>`，漏了這一步沒有別的東西擋得住。`stop`、`close`、`redo`、`open` 先印主機、資料庫名與最近一次稽核時間，不印帳號、密碼與連線字串。`close`、`redo`、`open` 真的要做時是 `--yes <主機名>`，和 `RESTORE_DATABASE_URL` 實際連到的主機不同就丟 `wrong_host`、什麼都不做；不比資料庫名，因為 Neon 分支和正式的通常一樣。比的時候不分大小寫；只有 `.neon.tech` 的主機，第一段結尾的 `-pooler`（連線池）會先去掉再比，兩邊都去，所以同一個分支的兩種主機算一樣。
 - **從什麼時候開始壞**：`redo` 一定要有 `--damaged <時間>`，或 `--damaged none`（資料庫毀損、沒有誤操作）。用「記到的時間」分前後，不用資料庫說的時間，因為出錯的腳本可以亂填；跨在兩邊的那一次算之後。之前的一律補。之後的放寬不採信；之後的收緊逐項由人 `decide yes｜no` 並寫理由，還有沒決定的，`redo --yes` 什麼都不做，也就不能開放。撤回同意與應徵者的要求預設照做，不做要另外寫理由。退款不能選，錢不會跟著還原，只有一個規則：人說沒有退（`close-refund`、`settle-refund` 的 `not-refunded`）時，`closings` 那一筆的 `refund` 記下是哪一次退款（訂單的 `refund_at`）；紀錄檔記的是同一次就不再補，不是同一次就照樣補。只比是不是同一次，不比先後，因為 `refund_at` 可能是網站的時鐘。補做時把訂單的 `refund_at` 寫成紀錄檔的那一次，人接著說的才對得上。最後一筆「沒有退」沒有 `refund`（舊紀錄），或是還原後才說、卻對不上的，列 `refund_by_hand`，不猜。紀錄裡後來又不退了、還原後卻還在退，或是開始壞之後、上一次補做開放之後才變成不退的，也列 `refund_by_hand`，不自己再退。退完的（`refunded`）不會變回來，紀錄裡後來不算數也照樣補。還原到的時間晚於開始壞的時間會拒絕。
 - **決定**記在 `iv_restore.log`（`decide`），只加不改、最後一次算數，只算上一次開放之後的，中斷再跑不用重填。做完後說不做的也寫回紀錄檔，下一次出事不會又被補做。
 - `redo` 沒有 `--yes` 只列出會做什麼（在交易裡真的做一次再取消）。`--stopped` 和最後一次紀錄差超過一次補記的間隔（5 分鐘），要加 `--stopped-ok`。
-- **開放的條件**：最後一次 `close` 之後補做過，而且沒有問題；有問題的，要有人加 `--confirm` 並寫理由。沒補做過，寫理由也不能開。誰在什麼問題下開放的，留在 `iv_restore.log`。
-- **紀錄檔**不隨資料庫還原，只有種類、編號、時間。每次都從現在的狀態重新算，不是照稽核接著讀，所以晚提交的交易不會漏。讀不到、壞了、斷了一段、對不上網站，都是問題，不能當成沒有要補的。不會自己修：只有最後一行沒寫完的用 `--resume`，中間壞了或接不上的用 `--restart --yes`；舊檔另存成唯讀、不改不刪，新檔記下缺口。資料庫比紀錄檔舊、又沒有補做並開放過的，換檔也不給過。換檔的時間晚於 `--damaged` 或還原到的時間（用還原回來的最後一筆稽核算，拿不準就當成比較早），`redo` 列 `journal_replaced`，每一個缺口各自 `decide yes gap:<時間> --reason "…"` 才做得下去，做完仍算有問題，開放要 `--confirm`；`--resume` 也一樣。再換一次檔時，舊檔讀得到的缺口都帶進新檔；舊檔中間壞掉、後面讀不到的，另外列 `journal_unread`，用 `gap:<時間>:unread` 各自確認。補做要寫回紀錄檔：動資料庫之前先看寫不寫得了（`journal_readonly`），整份寫成暫存檔才提交，提交後改名換上去。還原出來、還沒開放的資料庫不能記，不然中間那一段會被蓋掉。
-- **對不起來的退款**：`scripts/ops.ts settle-refund <訂單編號> refunded [<綠界交易編號> <付款時間>]｜refunded-kept｜not-refunded`，人先在綠界後台看到結果才打；理由、預覽、紀錄照其他營運指令。只改資料庫，不排進退款佇列。`refunded`：沒加過場次的記成退完、不扣（要抄交易編號與付款時間），已付款的收回這一包，不夠收回丟 `refund_used`；`refunded-kept`：場次已經用掉，只記退款；`not-refunded`：只留紀錄。還在退的丟 `refund_state`，用 `close-refund`。資料庫函式 `iv.ops_settle_refund(run, trade_no, how, ecpay_no, paid_at)` 在 `db/0011_ops.sql`。
-- 補做只收緊、不放寬、可以重複執行，全部在一個交易裡；不呼叫綠界，也不寄信。
+- **開放的條件**：最後一次 `close` 之後補做過，而且沒有問題；有問題的，要有人加 `--confirm` 並寫理由。沒補做過、有公司該刪沒刪完（`leave_left`）、紀錄檔裡找不到最後一次補做的那一行（`not_booked`），寫理由也不能開。誰在什麼問題下開放的，留在 `iv_restore.log`。
+- **紀錄檔**不隨資料庫還原，只有種類、編號、時間。每次都從現在的狀態重新算，不是照稽核接著讀，所以晚提交的交易不會漏。讀不到、壞了、斷了一段、對不上網站，都是問題，不能當成沒有要補的。不會自己修：只有最後一行沒寫完的用 `--resume`，中間壞了或接不上的用 `--restart --yes`；舊檔另存成唯讀、不改不刪，新檔記下缺口。資料庫比紀錄檔舊、又沒有補做並開放過的，換檔也不給過。換檔的時間晚於 `--damaged` 或還原到的時間（用還原回來的最後一筆稽核算，拿不準就當成比較早），`redo` 列 `journal_replaced`，每一個缺口各自 `decide yes gap:<時間> --reason "…"` 才做得下去，做完仍算有問題，開放要 `--confirm`；`--resume` 也一樣。再換一次檔時，舊檔讀得到的缺口都帶進新檔；舊檔中間壞掉、後面讀不到的，另外列 `journal_unread`，用 `gap:<時間>:unread` 各自確認。補做要寫回紀錄檔：動資料庫之前先看寫不寫得了（`journal_readonly`），整份寫成暫存檔（檔名帶亂數）才提交，提交後改名換上去；`journal` 與 `redo --yes` 從讀到改名完都占著 `<檔名>.lock`，占不到是 `journal_busy`。提交後、改名前斷電：同一行 `redo --yes` 再跑一次。還原出來、還沒開放的資料庫不能記，不然中間那一段會被蓋掉。
+- **對不起來的退款**：`scripts/ops.ts settle-refund <訂單編號> refunded [<綠界交易編號> <付款時間>]｜refunded-kept｜not-refunded`，人先在綠界後台看到結果才打；理由、預覽、紀錄照其他營運指令。只改資料庫，不排進退款佇列。`refunded`：沒加過場次的記成退完、不扣（要抄交易編號與付款時間），已付款的收回這一包，不夠收回丟 `refund_used`；`refunded-kept`：場次已經用掉，只記退款；`not-refunded`：只留紀錄。還在退的丟 `refund_state`，用 `close-refund`；沒加過這一包場次的 `refunded` 也是 `refund_state`，`gone_open` 的一律是，用 `close-deleted`。資料庫函式 `iv.ops_settle_refund(run, trade_no, how, ecpay_no, paid_at)` 在 `db/0011_ops.sql`。
+- **不知道的空窗**：紀錄檔沒有記到網站停止的時候，`redo` 印出從什麼時候到什麼時候，並把每一家還在等待刪除的公司列成 `leave_gap`。
+- 平常接著記時，最後一筆稽核可能跟著刪掉的公司一起沒了：編號空著、之後又真的有 `tenants.purge`，也算接得上。
+- 補做只收緊、不放寬、可以重複執行，全部在一個交易裡；不呼叫綠界，也不寄信。唯一的例外是公司取消刪除：那是一定要補的。
 - 新增一種「收緊」的決定時（新的撤回、停用、作廢），要同時加進 `scripts/restore.sql` 的 `iv_restore.facts()`、`scripts/restore.ts` 的補做、`RESTORE.md` 的總表與那個檢查。
 - `scripts/restore.sql` 在自己的 schema `iv_restore`，不占 `db/` 的編號，也不改 `iv` 的表；`iv_journal` 只執行得了三個只回編號與時間的函式。改了 `iv` 裡它用到的欄位，要重新 `install`。
 

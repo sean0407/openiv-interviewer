@@ -21,6 +21,7 @@ const SAY: Record<string, string> = {
   pay_config: "收款設定缺少或寫錯",
   pay_error: "付款、退款或發票有一步沒有成功",
   pay_stuck: "退款或發票卡住，要人處理",
+  pay_deleted: "公司已經刪了才收到錢，要人決定退款或收下",
   sweep_stopped: "付款的排程停了，現在不能下單",
   other: "其他錯誤"
 };

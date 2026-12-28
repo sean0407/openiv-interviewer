@@ -534,7 +534,7 @@ export async function sweep(d: Deps): Promise<Swept> {
   } catch (e) {
     note("sweep", "沒有記完", e);
   }
-  for (const s of stuck) void alarm("pay_stuck", s.trade_no);
+  for (const s of stuck) void alarm(s.kind === "deleted" ? "pay_deleted" : "pay_stuck", s.trade_no);
   if (stuck.length) console.error("[pay]", "stuck", stuck.length, stuck.map((s) => `${s.kind} ${s.trade_no}`).join(", "));
   return { done, stuck: stuck as Swept["stuck"] };
 }
