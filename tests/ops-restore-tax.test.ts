@@ -399,6 +399,29 @@ test("清單還沒做完，註冊一定停著：補做之前就恢復的、做�
   });
 });
 
+test("第一項打成第二項的 Email，第二項說已經是這樣：要說怎麼走出來，照它說的走得到最後，步驟文件也要寫", { timeout: 170_000 }, async () => {
+  const f = await firm(w), [typo, real] = [mailTo(), mailTo()], dir = path("copy"), file = path("journal"), one = ["tax-release", f.tenant, f.tax, typo], two = ["tax-release", f.tenant, f.tax, real];
+  await journal(reader, file, "new"); await backup(w.owner, dir);
+  await t.go(one); const first = await lastRun(); await t.go(two); const second = await lastRun(); await journal(reader, file);
+  await there(dir, file, async (r) => {
+    await r.redo();
+    await ok(r, two, first);
+    for (const yes of [[], ["--yes"]]) {
+      const no = await r.run([...two, "--redo", second, "--reason", "restored", ...yes]);
+      assert.deepEqual([no.exit, no.log.at(-1)?.[3]], [1, "ops_same"]);
+      // stuck 不再列第一項，所以編號要印出來
+      assert.ok(no.text.includes(`--redo ${first}`), `沒有說要回頭改的是哪一項：${no.text}`);
+      assert.match(no.text, /(上|前)一項.*(工單|Email)/s, no.text);
+      clean("說怎麼走出來時", no.text, [f.tax, f.name, typo, real]);
+    }
+    await ok(r, one, first); await ok(r, two, second);
+    assert.deepEqual(await left(r), []);
+    assert.equal((await r.run(START)).exit, 0);
+    assert.deepEqual([await r.probe(f.tax, typo), await r.probe(f.tax, real)], ["tax_id_taken", true]);
+  });
+  assert.match(text("tests/ops/RESTORE.md"), /^ *- .*(ops_same|已經是這個狀態).*(上|前)一項.*--redo/m, "RESTORE.md 沒有寫怎麼走出來");
+});
+
 test("紀錄：預覽、失敗的不記；舊的 install 還裝著時說 old_install；紀錄檔只有公司代號、哪一次、哪一種", { timeout: 60_000 }, async () => {
   const f = await firm(w), file = path("journal"), now = text("scripts/restore.sql"), old = now.split("\n").filter((l) => !l.includes("'tax_op'")).join("\n");
   assert.notEqual(old, now, "scripts/restore.sql 還沒有 tax_op");
