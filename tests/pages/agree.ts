@@ -6,6 +6,9 @@
 //   App       代表公司的那一份請在瀏覽器操作；不同意是登出這台電腦
 //   /legal    不用登入；文字沒準備好時兩頁都說還沒準備好，不露出占位
 //   註冊      欄位 agreed 沒先勾，旁邊有 /legal 的連結
+//   不用同意  下面的 free()：/agree 有路走到結案與刪除、登入的電腦、付款；那幾頁的內容裡沒有會被轉回 /agree 的連結
+//     /closing/<id>  每一項同意是一個 group（名稱含「逐字稿」「AI」「留用」），有同意的才有「登記撤回」；每個有效的連結有「作廢」（欄位 invite）
+//     /pay           看得到場數、購買紀錄、按得到「退款」；沒有「前往付款」，寫出先同意才能購買
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { BrowserContext, Page } from "playwright";
@@ -15,6 +18,7 @@ import type { Pages } from "../../scripts/pages-kit.ts";
 import { C1, hasTable, legalFile, OPEN_PAGES, texts, under, V1, V2 } from "../agree-kit.ts";
 import { closingKit } from "../closing-kit.ts";
 import { strict } from "../pages-strict.ts";
+import { ENV } from "../pay-kit.ts";
 import { mailTo, taxId } from "../signup-kit.ts";
 import { openJob } from "./candidates.ts";
 import { BRIDGE } from "./live.ts";
@@ -171,4 +175,127 @@ async function agree(t: Pages) {
     assert.equal(await at_(boss, "/closing"), "/closing", "還是能刪除與匯出");
   } finally { await t.set("IV_FAKE_LEGAL", undefined); file.done(); }
 }
-export default strict(agree);
+
+/** 沒同意也要做得到的：撤回、作廢、刪除、看登入的電腦、退款。三種狀況都要走得到、按得到，不會被轉回來。 */
+async function free(t: Pages) {
+  const tag = randomUUID().slice(0, 8), at = (n: string) => `${n}.${tag}@free.test`, site: Db = { tx: (run) => run(t.db), end: async () => {} }, k = closingKit(() => site);
+  const { tenant, ids } = await openCompany(site, `沒同意的公司 ${tag}`, [{ email: at("admin"), name: "管理員", admin: true }, { email: at("lead"), name: "負責人", hire: true }, { email: at("iv"), name: "面試官" }, { email: at("idle"), name: "還沒有職缺的人", hire: true }]);
+  const [admin, lead, iv] = ids.map((me) => ({ me, tenant })) as [{ me: string; tenant: string }, { me: string; tenant: string }, { me: string; tenant: string }];
+  const job = await openJob(t, tenant, lead.me, "門市主管"), c = await k.company({ tenant, admin, lead, other: lead, onJob: iv, iv, job, job2: job });
+  const all = ["transcript", "ai_score", "keep"] as never;
+  // 進行中、負責人自己欠分；已結案、本人要求刪除
+  const open = await k.interview(c, { name: "打電話來的人", consent: all, team: [lead, iv] }), done = await k.interview(c, { name: "已經結案的人", consent: all, team: [iv] });
+  // 這條連線一句一個交易，換不了身分，所以直接寫
+  const agreed = (who: { me: string }, kind: string) => k.f.add("agreements", { tenant_id: tenant, account_id: who.me, kind, version: kind === "user" ? V1 : C1 });
+  await t.db("update iv.candidates set status = 'closed' where id = $1", [done.candidate]);
+  await t.db("insert into iv.closings (tenant_id, job_id, candidate_id, closed_at, keep_at) values ($1, $2, $3, now(), iv.keep_time($3))", [tenant, job, done.candidate]);
+  await k.f.add("requests", { tenant_id: tenant, candidate_id: done.candidate, kind: "delete", body: "請刪除" });
+  const no = `FREE${tag.toUpperCase()}`, order = (await k.f.add("pay_orders", { tenant_id: tenant, trade_no: no, plan: "pack20", credits: 20, amount: 2490, status: "paid", tax_id: taxId(), buyer_name: "虛構買受人", carrier: "ecpay", created_by: admin.me, ecpay_no: `T${no}`, paid_at: new Date(Date.now() - 3600_000) })).id;
+  await k.f.add("quota_ledger", { tenant_id: tenant, kind: "trial", amount: 9 });
+  await k.f.add("quota_ledger", { tenant_id: tenant, kind: "purchase", amount: 20, order_id: order });
+  const live = async (r: { candidate: string }) => (await t.db("select id from iv.invites where candidate_id = $1 and revoked_at is null", [r.candidate])).map((x) => x.id as string);
+  const granted = async (r: { candidate: string }, item: string) => (await t.db("select granted from iv.consents where candidate_id = $1 and item = $2 order by seq desc limit 1", [r.candidate, item]))[0]!.granted;
+
+  const file = legalFile();
+  await t.set("IV_FAKE_LEGAL", file.path);
+  for (const [n, v] of Object.entries(ENV)) await t.set(n, v);
+  try {
+    const hrefs = (p: Page) => p.locator("main a[href]").evaluateAll((a) => [...new Set(a.map((x) => x.getAttribute("href")!))].filter((h) => h.startsWith("/")));
+    /** 打開這一頁，回內容裡的連結；沒有一個會打不開或被轉回 /agree。「/」在 /agree 上是「再看一次」，本來就會轉回來。 */
+    const visit = async (p: Page, path: string) => {
+      await p.goto(t.base + path);
+      assert.equal(new URL(p.url()).pathname, path, "被轉走了");
+      const links = await hrefs(p), bad: string[] = [];
+      for (const h of links.filter((x) => x !== "/agree" && !(path === "/agree" && x === "/"))) {
+        const res = await p.request.get(new URL(h, t.base).href);
+        if (!res.ok() || new URL(res.url()).pathname === "/agree") bad.push(`${h} → ${res.status()} ${new URL(res.url()).pathname}`);
+      }
+      assert.deepEqual(bad, [], `${path} 有走不通的連結`);
+      return links;
+    };
+    const WAYS = ["/closing", "/devices", "/pay", "/leave"];
+    const roads = async (p: Page, want: string[], what: string) => { const all = (await visit(p, "/agree")).map((h) => h.split("?")[0]); assert.deepEqual(WAYS.filter((w) => all.includes(w)), want, `/agree 上的路：${what}`); };
+    const who = async (n: string) => { const p = await t.as(at(n)); p.on("dialog", (d) => void d.accept()); return p; };
+    const until = async (what: string, ok: () => Promise<boolean>) => { for (let i = 0; !(await ok()); i++) { assert.ok(i < 100, what); await new Promise((r) => setTimeout(r, 100)); } };
+    const withdraw = async (p: Page, r: { candidate: string }, name: RegExp, item: string) => {
+      const press = p.getByRole("group", { name }).getByRole("button", { name: "登記撤回" });
+      assert.equal(await granted(r, item), true);
+      await press.click();
+      await until(`${item} 沒有撤回`, async () => (await granted(r, item)) === false);
+      await press.waitFor({ state: "detached" });
+    };
+    const revoke = async (p: Page, r: { candidate: string }) => {
+      const [id] = await live(r);
+      await p.locator(`form:has(input[name="invite"][value="${id}"])`).getByRole("button", { name: /^作廢/ }).click();
+      await until("連結沒有作廢", async () => (await live(r)).length === 0);
+    };
+    const boss = await who("lead"), chief = await who("admin"), person = await who("iv"), idle = await who("idle");
+    const one = (r: { candidate: string }) => `/closing/${r.candidate}`;
+    const round = async (state: string) => {
+      await roads(boss, ["/closing", "/devices"], `${state}，負責人`);
+      await visit(boss, "/closing");
+      await visit(boss, one(open));
+      await visit(boss, one(done));
+    };
+    /** 管理員：看得到紀錄、按得到退款，買不了。這裡不按「確定退款」，不會連到綠界。 */
+    const money = async (state: string) => {
+      await roads(chief, WAYS, `${state}，管理員`);
+      await visit(chief, "/closing");
+      await visit(chief, "/pay");
+      const row = chief.locator(`[data-order="${no}"]`);
+      await row.getByText("已付款").waitFor();
+      await chief.getByText(/先.*同意.*購買/).first().waitFor();
+      assert.deepEqual([await chief.getByRole("button", { name: "前往付款" }).count(), await chief.locator('main input[name="plan"], main select[name="plan"]').count()], [0, 0], "還沒同意不能買");
+      await row.getByRole("button", { name: "退款", exact: true }).click();
+      await row.getByRole("button", { name: "確定退款" }).waitFor();
+    };
+
+    // ---- 從沒同意過 ----
+    await round("從沒同意過");
+    await boss.goto(t.base + one(open));
+    await t.look(boss, "agree-free-closing");
+    await withdraw(boss, open, /逐字稿/, "transcript");
+    await revoke(boss, open);
+    await money("從沒同意過");
+    await t.look(chief, "agree-free-pay");
+    await chief.goto(`${t.base}/agree`);
+    await t.look(chief, "agree-free-admin");
+    await roads(person, ["/devices"], "面試官");
+    await roads(idle, ["/devices"], "沒有負責職缺的人打不開 /closing，不要給連結");
+    assert.equal((await person.goto(`${t.base}/pay`))!.status(), 404);
+
+    // ---- App 的視窗：登入的電腦、付款要在瀏覽器 ----
+    const token = randomBytes(32).toString("base64url");
+    await k.f.add("devices", { tenant_id: tenant, account_id: lead.me, token_hash: createHash("sha256").update(token).digest("hex") });
+    const r = await fetch(`${t.base}/api/desk/session`, { method: "POST", headers: { authorization: `Bearer ${token}` } }), ctx = await t.browser.newContext();
+    await ctx.addCookies([{ name: "iv_session", value: /^iv_session=([^;]+)/.exec(r.headers.get("set-cookie")!)![1]!, url: t.base }]);
+    const app = await ctx.newPage();
+    await app.addInitScript(BRIDGE);
+    await roads(app, ["/closing"], "App");
+    await visit(app, one(open));
+    await ctx.close();
+
+    // ---- 自己好了，等管理員 ----
+    await agreed(lead, "user");
+    await round("等管理員");
+    await withdraw(boss, done, /AI/, "ai_score");
+
+    // ---- 文字還沒準備好 ----
+    file.put("{");
+    await round("還沒準備好");
+    await withdraw(boss, done, /留用/, "keep");
+    await revoke(boss, done);
+    await t.look(boss, "agree-free-missing");
+    await money("還沒準備好");
+    await roads(person, ["/devices"], "還沒準備好，面試官");
+
+    // ---- 都同意了：連結回來，表單還在，也能買 ----
+    file.put(texts());
+    for (const kind of ["user", "company"]) await agreed(admin, kind);
+    assert.ok((await visit(boss, one(open))).includes(`/candidates/${open.candidate}`), "同意之後照舊連到應徵者頁");
+    await boss.getByRole("group", { name: /留用/ }).getByRole("button", { name: "登記撤回" }).waitFor();
+    await visit(chief, "/pay");
+    await chief.getByRole("button", { name: "前往付款" }).waitFor();
+  } finally { for (const n of ["IV_FAKE_LEGAL", ...Object.keys(ENV)]) await t.set(n, undefined); file.done(); }
+}
+export default strict(async (t) => { await agree(t); await free(t); });

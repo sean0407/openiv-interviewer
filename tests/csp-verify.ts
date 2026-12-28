@@ -3,7 +3,7 @@
 // 先不接資料庫（登入前的頁面、錯誤頁），再接本機的假資料資料庫，走過登入後的每一頁。都用 Chrome 和 WebKit（桌面 App 與 iPhone 的核心）各跑一次；
 // 沒有 WebKit 時印出略過，雲端不准略過（IV_NEED_WEBKIT、IV_WEBKIT_FROM 見 tests/pages/signup.ts）。不連到外面、不寄信、不收錢。
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
@@ -30,10 +30,22 @@ const base = `http://127.0.0.1:${port}`, kept = readFileSync("next-env.d.ts", "u
 const env = { ...process.env, NODE_ENV: "production" as const, DATABASE_URL: "", ECPAY_MODE: "", AUTH_SECRET };
 // 正式版沒有核准的說明與條款就誰都進不去（CONTRACT.md「使用者的說明與條款」）：只在建置時換成編的文字，建完馬上換回來
 const LEGAL = "core/legal-text.ts", own = existsSync(LEGAL) ? readFileSync(LEGAL, "utf8") : null, day = "2026-01-05";
+assert.ok(!own?.includes("虛構"), `${LEGAL} 還是上次沒換回來的假文字，先用 git 還原`);
+const back = () => { if (own !== null) writeFileSync(LEGAL, own); };
 if (own !== null) writeFileSync(LEGAL, `export const TEXTS = ${JSON.stringify({ user: { version: day, approved: day, privacy: "虛構的說明", terms: "虛構的條款" }, company: { version: day, approved: day, dpa: "虛構的約定" } })};\n`);
-const built = (() => { try { return spawnSync("node", [next, "build"], { env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }); } finally { if (own !== null) writeFileSync(LEGAL, own); } })();
-writeFileSync("next-env.d.ts", kept);
-assert.equal(built.status, 0, `正式版建不起來：${built.stdout.slice(-800)}${built.stderr.slice(-800)}`);
+// 不能用 spawnSync：等它的時候收不到停止的訊號，按 Ctrl-C 就換不回來
+const build = spawn("node", [next, "build"], { env, stdio: ["ignore", "pipe", "pipe"] }), stops = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const stop = () => { build.kill(); back(); writeFileSync("next-env.d.ts", kept); process.exit(1); };
+let said = "";
+for (const s of [build.stdout, build.stderr]) s.on("data", (d) => { said += d; });
+for (const s of stops) process.once(s, stop);
+let status: number | null;
+try { status = await new Promise((done, no) => build.once("error", no).once("close", done)); } finally {
+  back();
+  writeFileSync("next-env.d.ts", kept);
+  for (const s of stops) process.off(s, stop);
+}
+assert.equal(status, 0, `正式版建不起來：${said.slice(-1600)}`);
 let n = 0;
 const ok = (what: string) => { n++; console.log(`  ok ${what}`); };
 

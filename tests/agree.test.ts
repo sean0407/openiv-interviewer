@@ -11,10 +11,11 @@ import { codeOf, MESSAGES } from "../core/errors.ts";
 import * as signup from "../core/signup.ts";
 import { openCompany } from "../core/tenants.ts";
 import { seal } from "../core/token.ts";
-import { C1, C2, everything, hasTable, legalFile, OPEN_ACTIONS, OPEN_ROUTES, texts, under, V1, V2, type Texts } from "./agree-kit.ts";
+import { C1, C2, everything, hasTable, legalFile, OPEN_ACTIONS, OPEN_ROUTES, reachable, texts, under, V1, V2, type Texts } from "./agree-kit.ts";
 import { sha } from "./candidates-kit.ts";
 import { closingKit } from "./closing-kit.ts";
 import { part } from "./ops-kit.ts";
+import { ENV } from "./pay-kit.ts";
 import { mailTo, taxId } from "./signup-kit.ts";
 
 const jar = new Map<string, string>();
@@ -275,10 +276,29 @@ describe("收回、刪除、帶走資料、登出，不用先同意", () => {
     assert.equal(await act("app/closing/actions.ts", "close", c.lead, { candidate: stay.candidate }), "好");
     assert.equal(await act("app/devices/actions.ts", "signOutDevice", c.iv, { device }), "好");
     assert.equal(await act("app/leave/actions.ts", "cancel", c.admin), "leave_none", "停止使用那一頁進得去");
+    // 退款走到訂單那一步才被拒絕；誰能退照舊。編的收款設定，沒有這張訂單就不會連到綠界
+    Object.assign(process.env, ENV, { PUBLIC_BASE_URL: SITE });
+    try {
+      const back = (who: Staff, more = {}) => act("app/pay/actions.ts", "refund", who, { order: randomUUID() }, more);
+      assert.deepEqual([await back(c.admin), await back(c.lead), await back(c.admin, { device: sha(await app(c.admin)) })], ["not_found", "forbidden", "browser_only"], "退款");
+      assert.equal(await act("app/pay/actions.ts", "buy", c.admin, { plan: "pack20" }), missing ? "legal_missing" : "agree_first", "下單還是要先同意");
+    } finally { for (const n of Object.keys(ENV)) delete process.env[n]; process.env.PUBLIC_BASE_URL = SITE; }
     assert.deepEqual(await call("app/actions.ts", "switchCompany", c.iv), { ok: "→ /" });
     assert.equal(await act("app/interviews/actions.ts", "allow", c.iv, { challenge: "A".repeat(43), state: "s" }), "好", "允許 App 登入");
     assert.deepEqual(await call("app/actions.ts", "signOut", c.iv), { ok: "→ /login" });
     assert.equal(jar.has("iv_session"), false);
+  });
+
+  test("每一個不用先同意的動作，都要在不用先同意的頁面上按得到", async () => {
+    const at = reachable(), wrong: string[] = [];
+    for (const [path, names] of Object.entries(OPEN_ACTIONS)) {
+      const m = await load(`../${path}`);
+      for (const n of names) {
+        assert.equal(typeof m[n], "function", `${path} 沒有 ${n}`);
+        if (!at.has(`${path} ${n}`)) wrong.push(`${path} ${n}`);
+      }
+    }
+    assert.deepEqual(wrong, [], "規則放行了，可是只有要先同意的頁面才有表單");
   });
 
   test("應徵者照常：公司的人都沒同意、文字也沒準備好，他還是能同意、撤回、提出要求", async () => {
@@ -413,6 +433,7 @@ describe("換了新版要再同意", () => {
 // ---- 註冊 ----
 describe("註冊時就要勾", () => {
   const world = () => { const mails: signup.Mail[] = [], hits: string[] = []; return { mails, hits, d: { on, ip: null, mailer: { send: async (m: signup.Mail) => { mails.push(m); } }, limits: { hit: (w: string) => { hits.push(w); return true; } } } as signup.Deps }; };
+  const enter = signup.enter as (d: signup.Deps, token: string | null, code: unknown, agreed?: unknown) => ReturnType<typeof signup.enter>;
   const filled = (agreed?: unknown) => ({ company: "虛構公司", tax: taxId(), email: mailTo(), name: "王測試", ...(agreed !== undefined && { agreed }) }) as signup.Fields;
 
   test("沒勾、舊版、文字沒準備好：不碰資料庫、不寄信、不算次數", async () => {
@@ -431,8 +452,41 @@ describe("註冊時就要勾", () => {
     assert.equal(w.mails.length, 1);
     const n = async () => Number((await sys("select count(*)::int as n from iv.agreements"))[0]!.n), was = await n();
     const code = /\b\d{6}\b/.exec(w.mails[0]!.text)![0];
-    assert.equal((await signup.enter(w.d, (r as signup.Started).token, code)).ok, true);
+    assert.equal((await enter(w.d, (r as signup.Started).token, code, V1)).ok, true);
     assert.equal(await n(), was, "還沒登入過，不知道是不是本人，不能先記");
+  });
+
+  test("輸入驗證碼時文字不見了或換了版：不開公司、不算一次、申請留著；恢復之後同一個驗證碼還能用", async () => {
+    const w = world(), f = filled(V1), r = (await signup.start(w.d, f)) as signup.Started, code = /\b\d{6}\b/.exec(w.mails[0]!.text)![0], was = await everything(sys), hits = w.hits.length;
+    const no = async (want: string, agreed: unknown) => { assert.deepEqual(await enter(w.d, r.token, code, agreed), { ok: false, code: want }); assert.deepEqual([w.hits.length, await everything(sys)], [hits, was], `${want}：什麼都不能動`); };
+    file.put("{");
+    await no("signup_off", V1);
+    file.put(texts(V2, C1));
+    await no("agree_changed", V1);
+    file.put(texts(V1, C2));
+    for (const none of [undefined, null, "", V2]) await no("agree_changed", none);
+    assert.deepEqual(await enter(w.d, r.token, code, V1), { ok: true }, "公司那一份換版，和註冊時勾的無關");
+  });
+
+  test("真的表單：輸入驗證碼時換了版，說清楚、記得原本的申請；改勾新版就能開通", async () => {
+    const box = signup.fakeMail(), limits = { hit: () => true };
+    (globalThis as any).ivSignup = { limits, box };
+    const was = process.env.NODE_ENV;
+    (process.env as Record<string, string>).NODE_ENV = "development";
+    try {
+      const m = await load("../app/signup/actions.ts"), f = filled(V1) as any, last = () => /\b\d{6}\b/.exec(box.mails.at(-1)!.text)![0];
+      const made = async () => (await sys("select 1 from iv.tenants where tax_id = $1", [f.tax])).length, press = async () => (await m.confirm(form({ email: f.email, code: last() }))) as Said;
+      jar.clear();
+      await assert.rejects(m.apply(form(f)), /redirect \/signup\/code/);
+      const cookie = jar.get(signup.COOKIE);
+      file.put("{");
+      assert.deepEqual([(await press()).error, await made(), jar.get(signup.COOKIE)], [signup.say("signup_off"), 0, cookie]);
+      file.put(texts(V2, C1));
+      assert.deepEqual([(await press()).error, await made(), jar.get(signup.COOKIE)], [signup.say("agree_changed"), 0, cookie]);
+      await assert.rejects(m.apply(form({ ...f, agreed: V2 })), /redirect \/signup\/code/);
+      await assert.rejects(press(), /redirect \/signup\/code/);
+      assert.equal(await made(), 1);
+    } finally { if (was === undefined) delete (process.env as any).NODE_ENV; else (process.env as Record<string, string>).NODE_ENV = was; delete (globalThis as any).ivSignup; }
   });
 
   test("真的表單：重寄記得勾過哪一版，換版之後重寄要重看", async () => {
