@@ -162,7 +162,7 @@ describe("每天的排程", () => {
     process.env.JOB_CRON_SECRET = " ";
     assert.equal((await call("Bearer ")).status, 401);
     process.env.JOB_CRON_SECRET = key;
-    for (const other of ["CRON_SECRET", "SIGNUP_CRON_SECRET"]) {
+    for (const other of ["CRON_SECRET", "SIGNUP_CRON_SECRET", "LEAVE_CRON_SECRET"]) {
       const was = process.env[other];
       process.env[other] = key;
       try { assert.equal((await call(`Bearer ${key}`)).status, 401, `和 ${other} 一樣就不能用`); } finally { if (was === undefined) delete process.env[other]; else process.env[other] = was; }

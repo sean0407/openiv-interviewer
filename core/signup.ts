@@ -4,6 +4,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { as, type Db, type Query } from "./db.ts";
 import { codeOf, messageOf, UserError } from "./errors.ts";
+import { markKey } from "./leave.ts";
 
 export type Mail = { to: string; subject: string; text: string };
 /** 寄信服務。沒寄成功就丟錯。之後選好服務，寫一個新的實作，在 site() 接上。 */
@@ -72,7 +73,7 @@ export async function start(d: Deps, f: Fields): Promise<Started | No> {
  * 輸入驗證碼並開通：check 與 open 是兩個交易。沒有 token → signup_lost；超過 IP 次數 → signup_ip（都不碰資料庫）。
  * 已經猜對、只是上次開通時斷線的，就算驗證碼過期或次數用完，1 小時內再按一次仍要能開通。
  */
-export async function enter(d: Deps, token: string | null, code: unknown): Promise<{ ok: true } | No> {
+export async function enter(d: Deps, token: string | null, code: unknown): Promise<{ ok: true; trial?: false } | No> {
   if (!token) return no("signup_lost");
   try {
     if (!(await d.limits.hit("code", d.ip))) return no("signup_ip");
@@ -80,9 +81,9 @@ export async function enter(d: Deps, token: string | null, code: unknown): Promi
     const checked = await refusal(run(d, (q) => q("select iv.signup_check($1, $2)", [token, typed])));
     // 過期或次數用完時，之前可能已經猜對，所以還是試著開通
     if (checked && checked !== "signup_expired" && checked !== "signup_tries") return no(checked);
-    let done = false;
-    const opened = await refusal(run(d, async (q) => { await q("select iv.signup_open($1)", [token]); done = true; }));
-    if (!opened) return { ok: true };
+    let done = false, trial = true;
+    const opened = await refusal(run(d, async (q) => { trial = (await q("select iv.signup_open($1, $2) as trial", [token, markKey()]))[0]!.trial; done = true; }));
+    if (!opened) return trial ? { ok: true } : { ok: true, trial: false };
     // 開通那一步跑完、提交時才斷線：不知道成立了沒有。更早失敗的一定沒有開通
     if (done && opened === "unavailable") return no("signup_unsure");
     // 沒猜對過的，要說這次真正的原因
@@ -186,13 +187,13 @@ export const COOKIE = "iv_signup";
 /** 進行中的申請；重寄要用原本填的。 */
 export type Waiting = { token: string; email: string; sent: boolean; form: { company: string; tax: string; email: string; name: string } };
 /** cookie 的內容：進行中的申請，或已經開通的 Email。 */
-export type Kept = Waiting | { done: string };
+export type Kept = Waiting | { done: string; trial?: false };
 export const pack = (k: Kept): string => Buffer.from(JSON.stringify(k)).toString("base64url");
 /** 看不懂的一律 null，不丟錯。 */
 export function unpack(v: string | undefined): Kept | null {
   try {
-    const { done, token, email, sent, form } = JSON.parse(Buffer.from(v ?? "", "base64url").toString());
-    if (typeof done === "string") return { done };
+    const { done, trial, token, email, sent, form } = JSON.parse(Buffer.from(v ?? "", "base64url").toString());
+    if (typeof done === "string") return trial === false ? { done, trial } : { done };
     const { company, tax, email: typed, name } = form;
     if (typeof sent !== "boolean" || ![token, email, company, tax, typed, name].every((x) => typeof x === "string")) return null;
     return { token, email, sent, form: { company, tax, email: typed, name } };

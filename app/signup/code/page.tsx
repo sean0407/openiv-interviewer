@@ -20,7 +20,7 @@ export default async function Code() {
   if ("done" in kept) return (
     <main className="login">
       <h1>公司已開通</h1>
-      <p role="status" className="note ok">送你的 3 場試用面試已經可以用了。</p>
+      <p role="status" className="note ok">{kept.trial === false ? "這個統編以前用過 3 場試用，所以這次沒有再送。要開始面試，請先購買場次；手動方式不扣場數。" : "送你的 3 場試用面試已經可以用了。"}</p>
       <p>請用 {kept.done} 這個 Google 帳號登入。</p>
       {/* 一般連結：這是會轉到 Google 的 API，不能讓 Next 預先載入 */}
       <a href="/api/google/start" className="button main">用 Google 帳號登入</a>

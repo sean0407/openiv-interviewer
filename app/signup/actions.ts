@@ -36,7 +36,7 @@ export async function confirm(f: FormData): Promise<Result> {
   if (!now) return { error: say("signup_other") };
   const r = await enter(await deps(), now.token, f.get("code"));
   if (!r.ok) return afterEnter(r.code);
-  await keep({ done: now.email });
+  await keep({ done: now.email, ...(r.trial === false && { trial: false as const }) });
   return again();
 }
 /** 清掉這個瀏覽器記得的申請，回到空白的表單。 */

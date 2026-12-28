@@ -2,7 +2,7 @@
 // 資料庫要多准一種情形（面對面和線上會議之間換），提案在 tests/proposed-call.sql；放進 db/ 之後（NNNN_call.sql）這裡就用那一份。
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import { as, localDb, type Db } from "../core/db.ts";
 import { codeOf } from "../core/errors.ts";
@@ -16,11 +16,7 @@ import { LIMIT, TALK } from "./scores-kit.ts";
 process.env.AUTH_SECRET = "k".repeat(32);
 const added = readdirSync("db").find((f) => f.endsWith("_call.sql"));
 const UP = added ? `db/${added}` : "tests/proposed-call.sql", DOWN = added ? `db/rollback/${added}` : "tests/proposed-call-rollback.sql";
-/** 一次一句；函式內容裡的分號不算 */
-async function run(db: Db, path: string) {
-  const [head, body, tail] = readFileSync(path, "utf8").replace(/^--.*$/gm, "").split("$$"), before = head!.split(";"), create = before.pop()!, [end, ...rest] = tail!.split(";");
-  await db.tx(async (q) => { for (const s of [...before, `${create}$$${body}$$${end}`, ...rest]) if (s.trim()) await q(s); });
-}
+const run = (db: Db, path: string) => db.tx((q) => script(q, path));
 // 線上會議另外的同意也是提案時一起套用；它的規則在 tests/call-consent.test.ts
 const asked = readdirSync("db").some((f) => f.endsWith("_call_consent.sql"));
 const addConsent = async (db: Db) => { if (!asked) await db.tx((q) => script(q, "db/0016_call_consent.sql")); };
@@ -155,9 +151,10 @@ describe("真的 Postgres", () => {
   });
 
   test("回復之後開始了就不能換，換過的資料還在；再套用一次也行；權限沒有變多", async () => {
-    // 照順序回復：另外的同意比較晚套用，要先回復
+    // 照順序回復：另外的同意、停止使用比較晚套用，要先回復
     const later = readdirSync("db").find((f) => f.endsWith("_call_consent.sql"));
     await pg.owner.tx((q) => script(q, later ? `db/rollback/${later}` : "db/rollback/0016_call_consent.sql"));
+    await pg.owner.tx((q) => script(q, "db/rollback/0015_leave.sql"));
     const { id } = await c.planned([c.iv]), start = (m: string) => as(c.iv, go(id, m), pg.app).then(() => "好", codeOf);
     const acl = async () => (await c.sys("select proowner::regrole::text as o, coalesce(proacl::text, '') as a, prosecdef as s from pg_proc where proname = 'start_interview'"));
     const was = await acl();

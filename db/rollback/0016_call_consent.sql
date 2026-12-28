@@ -1,5 +1,5 @@
 -- 回復 call_consent：不再收線上會議的同意，開始線上會議只看逐字稿同意。先把網站的 OPENSAID_CALL 關掉、網頁退回舊版，再執行這個檔。
--- 前提：0014_call 已經套用而且還在（start_interview 退回它的版本）。0014 也要回復的話，先執行這個檔，再執行 0014 的。
+-- 前提：0014_call 與 0015_leave 已經套用而且還在（start_interview 退回兩個合起來的版本）。它們也要回復的話，先執行這個檔，再執行 0015 的、最後 0014 的。
 -- check_line、set_speaker 和它們要用的 consented、call_wording 不退：電腦裡沒送出的線上句子會晚到，舊網頁也一樣，沒有同意就不能收、不能改。
 -- 分辨句子是換方式之前還是之後說的（interviews.call_until 與 note_call_until）也一樣留著。
 -- 舊網頁沒有「線上面試」這一項，所以撤回逐字稿同意時一併撤回它（withdraw_call）；重新同意逐字稿不會把它帶回來。再套用 0016 就拿掉，兩項又各自撤回。
@@ -28,7 +28,8 @@ begin
   if p_mode is null or p_mode not in ('room', 'call', 'manual') then raise exception 'bad_mode'; end if;
   if not (iv.leads_interview(p_id) or iv.assigned_interview(p_id)) then raise exception 'not_found'; end if;
   select * into i from iv.interviews where id = p_id;
-  if p_mode <> 'manual' then perform 1 from iv.tenants where id = i.tenant_id for no key update; end if;
+  -- 手動的也要先鎖公司（只是共用）：和要求刪除公司的人分出先後
+  if p_mode <> 'manual' then perform 1 from iv.tenants where id = i.tenant_id for no key update; else perform 1 from iv.tenants where id = i.tenant_id for share; end if;
   select status into v_status from iv.candidates where id = i.candidate_id for share;
   select * into i from iv.interviews where id = p_id for no key update;
   if not found or not (iv.leads_interview(p_id) or iv.assigned_interview(p_id)) then raise exception 'not_found'; end if;
@@ -43,6 +44,7 @@ begin
     end if;
     return i.started_at;
   end if;
+  if iv.leaving(i.tenant_id) then raise exception 'company_leaving'; end if;
   if v_status <> 'active' then raise exception 'candidate_closed'; end if;
   if p_mode <> 'manual' then
     if not iv.consented(i.candidate_id, 'transcript') then raise exception 'no_consent'; end if;

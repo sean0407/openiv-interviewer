@@ -182,6 +182,9 @@ async function world(tag: string) {
   await sys("update iv.memberships set active = false where tenant_id = $1 and account_id = any($2)", [tenant, [me.gone, me.gonelead]]);
   const decision = (await add("decisions", { ...t, candidate_id: c1, decided_by: me.lead, decision: "again", reason: "想再確認排班經驗" }, who("lead"))).id as string;
   await add("closings", { ...t, job_id: job, candidate_id: c1 });
+  // 停止使用：內部表，網站身分碰不到。用取消過的一次，才不會擋住下面的開始面試與下單
+  await add("leavings", { ...t, asked_by: me.admin, due_at: new Date(), canceled_by: me.admin, canceled_at: new Date() });
+  await add("leave_exports", { ...t, account_id: me.admin, expires_at: new Date(), people: [c1], parts: [1] });
   await sys("insert into iv.quota_ledger (tenant_id, kind, amount, interview_id) values ($1, 'use', -1, $2) on conflict (interview_id) do nothing", [tenant, i1]);
   await add("ai_usage", { ...t, day: "2020-01-01", purpose: "resume", micro_usd: 10 });
   // 排程剛跑完，才能下單

@@ -110,7 +110,16 @@ export const MESSAGES: Record<string, string> = {
   auth_taken: "這個授權單號已經是另一筆訂單的，請到綠界後台再確認一次。",
   invoice_state: "這張發票現在的狀態不能這樣處理，請先確認訂單與發票的狀態。",
   invoice_busy: "這張發票剛剛才送出，可能還在處理。請等 5 分鐘再試。",
-  refund_failed: "這次退款沒有成功，場次已經加回來。請稍後再試一次。"
+  refund_failed: "這次退款沒有成功，場次已經加回來。請稍後再試一次。",
+  login_again: "為了安全，這一步要先重新登入。請按「重新登入」，登入後 10 分鐘內完成。這次沒有做任何事。",
+  bad_company_name: "輸入的公司名稱和畫面上的不一樣，沒有完成。請照畫面上的公司名稱再輸入一次。",
+  company_leaving: "公司已經要求刪除資料，不能開始新的面試，也不能購買場次。要繼續使用，請公司管理員先取消刪除。",
+  leave_asked: "已經有人要求刪除公司資料，不用再要求一次。請重新整理看哪一天刪除。",
+  leave_none: "現在沒有等待中的刪除要求，可能剛被另一位管理員取消。請重新整理。",
+  leave_started: "已經開始刪除，不能取消了。",
+  export_expired: "這次匯出已經超過 24 小時，不能再下載。請重新產生一次。",
+  export_changed: "產生之後資料有變動，這幾份接不起來。請重新產生一次。",
+  company_deleted: "這家公司的資料已經刪除，不能恢復或更改。"
 };
 
 export class UserError extends Error {

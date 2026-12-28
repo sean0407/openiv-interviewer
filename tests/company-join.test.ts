@@ -153,7 +153,7 @@ describe("桌面 App 的登入", () => {
     const logged = () => c.sys("select 1 from iv.audit where action like 'candidates.export_%' and target = $1", [candidate]);
     await inApp(c.lead);
     const r = await go();
-    assert.deepEqual([r.ok, await r.json()], [false, { error: MESSAGES.browser_only }]);
+    assert.deepEqual([r.ok, await r.json()], [false, { error: MESSAGES.browser_only, code: "browser_only" }]);
     assert.deepEqual(await logged(), []);
     login(c.lead);
     assert.equal((await go()).status, 200);

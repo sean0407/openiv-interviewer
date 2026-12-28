@@ -105,18 +105,19 @@ function copy(x: Row): string {
   ].join("\n\n")}\n`;
 }
 
-const COLUMNS = ["類別", "時間", "面試", "項目", "人", "分數", "內容"];
+export const COLUMNS = ["類別", "時間", "面試", "項目", "人", "分數", "內容"];
 /** 試算表會當成公式的開頭；看不見的字也算空白。 */
 const FORMULA = /^(?:[\t\r\n]|[\s\p{C}\p{Z}\p{DI}]*[=+\-@＝＋－＠])/u;
 /** 一格最多 30,000 字，留一個字給前面的單引號。照字切，不會把一個字切成兩半。 */
 const MOST = 29_999;
 const cell = (s: string) => `"${(FORMULA.test(s) ? `'${s}` : s).replaceAll('"', '""')}"`;
-function company(x: Row): string {
+/** 一位應徵者的每一列；整家公司的匯出（core/leave.ts）也用這一份。 */
+export function rowsOf(x: Row): string[][] {
   const met = new Map<string, string>(x.interviews.map((i: Row, n: number) => [i.id, `${label(i, n)}，第 ${i.version} 版評分標準）`]));
   const who: Record<string, string> = { candidate: "應徵者", interviewer: "面試官", unknown: "不確定" }, gone = "已離開的成員";
   const score = (n: number | null) => (n === null ? "證據不足" : String(n));
   const byMeeting = (rows: Row[], f: (r: Row) => string[]) => x.interviews.flatMap((i: Row) => rows.filter((r) => r.of === i.id).map(f));
-  const rows: string[][] = [
+  return [
     ...[["公司", x.company], ["職缺", x.job], ["姓名", x.name], ["Email", x.email]].map(([k, v]) => ["基本資料", "", "", k!, "", "", v!]),
     ...(x.resume ? [["履歷", "", "", "", "應徵者", "", x.resume]] : []),
     ...x.consents.map((c: Row) => ["同意", c.at, "", ITEM[c.item]!, "應徵者", "", consent(c)]),
@@ -127,12 +128,15 @@ function company(x: Row): string {
     ...byMeeting(x.ai, (s) => ["AI 評分", s.at, met.get(s.of)!, s.skill, "AI", s.moved ? "引用已變動" : score(s.score), s.moved ? "" : [s.reason, ...s.quotes.map((t: string) => `引用：「${t}」`)].join("\n")]),
     ...x.decisions.map((d: Row) => ["決定", d.at, "", CHOICE[d.decision]!, d.by ?? gone, "", d.reason])
   ];
+}
+/** 變成 CSV。最後一欄是內容，太長就切成好幾列。 */
+export function sheet(columns: string[], rows: string[][]): string {
   const cut = rows.flatMap((r) => {
-    const all = [...r[6]!], out: string[][] = [];
-    for (let at = 0; at === 0 || at < all.length; at += MOST) out.push([...r.slice(0, 6), all.slice(at, at + MOST).join("")]);
+    const all = [...r.at(-1)!], out: string[][] = [];
+    for (let at = 0; at === 0 || at < all.length; at += MOST) out.push([...r.slice(0, -1), all.slice(at, at + MOST).join("")]);
     return out;
   });
-  return `\ufeff${[COLUMNS, ...cut].map((r) => `${r.map(cell).join(",")}\r\n`).join("")}`;
+  return `\ufeff${[columns, ...cut].map((r) => `${r.map(cell).join(",")}\r\n`).join("")}`;
 }
 
 /** 要在一個交易裡叫：丟錯時交易取消，匯出紀錄也不會留下。 */
@@ -144,7 +148,7 @@ export async function exportFile(q: Query, id: unknown, kind: unknown): Promise<
   if (!x) throw new UserError("not_found");
   if (kind === "copy") return { name: `應徵者資料副本-${note!.day}.txt`, type: "text/plain; charset=utf-8", body: copy(x) };
   if (x.locked) throw new UserError("own_scores_first");
-  return { name: `公司留存檔-${note!.day}.csv`, type: "text/csv; charset=utf-8", body: company(x) };
+  return { name: `公司留存檔-${note!.day}.csv`, type: "text/csv; charset=utf-8", body: sheet(COLUMNS, rowsOf(x)) };
 }
 
 // ---- 每天的停用 ----

@@ -1,5 +1,9 @@
 -- 回復 0014_call.sql：開始之後不能換方式，和 db/0002_hiring.sql 一樣。已經換過的場次保留最後的方式，不用改資料。
 set local role iv_owner;
+do $$ begin
+  -- 0015、0016 還在就先回復它們，不然下面會蓋掉它們加的規則
+  if to_regprocedure('iv.leaving(uuid)') is not null or to_regprocedure('iv.invite_call(text)') is not null then raise exception 'later_first'; end if;
+end $$;
 create or replace function iv.start_interview(p_id uuid, p_mode text) returns timestamptz language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare i iv.interviews; v_status text;
 begin

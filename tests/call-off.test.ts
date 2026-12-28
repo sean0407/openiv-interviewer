@@ -94,7 +94,7 @@ test("會查同意的角色都能查現在是第幾版說明：結案排程、�
   assert.deepEqual(funcs.filter((f) => !f.own && (f.others as string[]).length), []);
 });
 
-test("只回復資料庫、網頁是舊版：沒有線上會議同意的句子還是不收、不能改；0014 接著也回復得了，再套用接得上", LIMIT, async () => {
+test("只回復資料庫、網頁是舊版：沒有線上會議同意的句子還是不收、不能改；0015、0014 接著也回復得了，再套用接得上", LIMIT, async () => {
   const db = await localDb(), my = closingKit(() => db);
   try {
     const c = await my.company(), sql = (path: string) => db.tx((q) => script(q, `db/${path}`));
@@ -110,10 +110,14 @@ test("只回復資料庫、網頁是舊版：沒有線上會議同意的句子�
     await sql("rollback/0016_call_consent.sql");
     const guarded = async (when: string) => assert.deepEqual([await old(randomUUID()), await fix(said), await fix(room)], ["no_call_consent", "no_call_consent", "好"], when);
     await guarded("回復 0016 之後");
+    await assert.rejects(sql("rollback/0014_call.sql"), /later_first/, "0015 還在，要先回復它");
+    await sql("rollback/0015_leave.sql");
+    await guarded("再回復 0015 之後");
     await sql("rollback/0014_call.sql");
     await guarded("再回復 0014 之後");
     assert.equal(await start("room"), "already_started");
     await sql("0014_call.sql");
+    await sql("0015_leave.sql");
     for (let i = 0; i < 2; i++) await sql("0016_call_consent.sql");
     await guarded("再套用之後");
     assert.deepEqual([await start("call"), await start("room"), await old(randomUUID(), 60_000)], ["no_call_consent", "好", "好"]);

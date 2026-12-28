@@ -8,9 +8,9 @@ import { after, afterEach, before, beforeEach, test } from "node:test";
 import { as, localDb, type Db, type Query } from "../core/db.ts";
 import { openCompany } from "../core/tenants.ts";
 
-const root = join(import.meta.dirname, ".."), ROUTE = "app/signup/sweep/route.ts", NAMES = ["CRON_SECRET", "JOB_CRON_SECRET", "SIGNUP_CRON_SECRET"] as const;
+const root = join(import.meta.dirname, ".."), ROUTE = "app/signup/sweep/route.ts", NAMES = ["CRON_SECRET", "JOB_CRON_SECRET", "SIGNUP_CRON_SECRET", "LEAVE_CRON_SECRET"] as const;
 const fake = globalThis as unknown as { ivDb?: Promise<Db>; ivJob?: Promise<Db>; ivPay?: Promise<Db> };
-const KEY = { CRON_SECRET: "p".repeat(40), JOB_CRON_SECRET: "j".repeat(40), SIGNUP_CRON_SECRET: "s".repeat(40) };
+const KEY = { CRON_SECRET: "p".repeat(40), JOB_CRON_SECRET: "j".repeat(40), SIGNUP_CRON_SECRET: "s".repeat(40), LEAVE_CRON_SECRET: "l".repeat(40) };
 let on: Db, old: Record<string, string | undefined>, log: typeof console.error, said: string[];
 const sys: Query = (sql, params) => on.tx((q) => q(sql, params));
 
@@ -79,7 +79,7 @@ test("沒設密鑰、密鑰不對、和別的排程用同一把：都是 401，�
     if (none === undefined) delete process.env.SIGNUP_CRON_SECRET; else process.env.SIGNUP_CRON_SECRET = none;
     for (const auth of ["Bearer ", "Bearer undefined", `Bearer ${good}`, `Bearer ${none}`]) assert.equal((await sweep(auth)).status, 401, `${none} ${auth}`);
   }
-  for (const other of ["CRON_SECRET", "JOB_CRON_SECRET"] as const) {
+  for (const other of ["CRON_SECRET", "JOB_CRON_SECRET", "LEAVE_CRON_SECRET"] as const) {
     process.env.SIGNUP_CRON_SECRET = KEY[other];
     assert.equal((await sweep(`Bearer ${KEY[other]}`)).status, 401, `和 ${other} 一樣`);
   }
@@ -90,8 +90,8 @@ test("沒設密鑰、密鑰不對、和別的排程用同一把：都是 401，�
   assert.equal(await there(late), false);
 });
 
-test("三個排程的密鑰互不能代用；別的排程的資料庫連線壞了，這個照跑", async () => {
-  const PATH = { CRON_SECRET: "pay/sweep", JOB_CRON_SECRET: "closing/sweep", SIGNUP_CRON_SECRET: "signup/sweep" } as const;
+test("四個排程的密鑰互不能代用；別的排程的資料庫連線壞了，這個照跑", async () => {
+  const PATH = { CRON_SECRET: "pay/sweep", JOB_CRON_SECRET: "closing/sweep", SIGNUP_CRON_SECRET: "signup/sweep", LEAVE_CRON_SECRET: "leave/sweep" } as const;
   for (const at of NAMES) for (const key of NAMES) assert.equal((await get(PATH[at], `Bearer ${KEY[key]}`)).status, at === key ? 200 : 401, `${PATH[at]} 用 ${key}`);
   const broken: Db = { tx: async () => { throw Object.assign(new Error("lost"), { code: "08006" }); }, end: async () => {} };
   [fake.ivJob, fake.ivPay] = [Promise.resolve(broken), Promise.resolve(broken)];

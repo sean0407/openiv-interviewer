@@ -10,9 +10,9 @@ const hash = (s: string) => createHash("sha256").update(s).digest();
 function allowed(request: Request) {
   const key = process.env.JOB_CRON_SECRET?.trim();
   if (!key) console.error("[closing] JOB_CRON_SECRET is missing");
-  // 和別的排程一樣就等於沒分開：一把外流，兩個都叫得動
-  const own = !!key && ![process.env.CRON_SECRET, process.env.SIGNUP_CRON_SECRET].some((other) => other?.trim() === key);
-  if (key && !own) console.error("[closing] JOB_CRON_SECRET must differ from CRON_SECRET and SIGNUP_CRON_SECRET");
+  // 和別的排程一樣就等於沒分開：一把外流，別的也叫得動
+  const own = !!key && ![process.env.CRON_SECRET, process.env.SIGNUP_CRON_SECRET, process.env.LEAVE_CRON_SECRET].some((other) => other?.trim() === key);
+  if (key && !own) console.error("[closing] JOB_CRON_SECRET must differ from CRON_SECRET, SIGNUP_CRON_SECRET and LEAVE_CRON_SECRET");
   return own && timingSafeEqual(hash(request.headers.get("authorization") ?? ""), hash(`Bearer ${key}`));
 }
 

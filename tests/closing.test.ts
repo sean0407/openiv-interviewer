@@ -81,13 +81,13 @@ describe("誰能做", () => {
     await k.run(r.lead, (q) => q("update iv.candidates set name = name, email = email where id = $1", [r.candidate]));
   });
 
-  test("排程身分只能執行一個函式：讀不到、寫不了任何一張表，也不能登入", LIMIT, async () => {
+  test("排程身分只能執行兩個函式（停用、刪除公司）：讀不到、寫不了任何一張表，也不能登入", LIMIT, async () => {
     const r = await k.ready(), job = jobDb(on);
     for (const { t } of await k.sys("select format('iv.%I', relname) as t from pg_class where relnamespace = 'iv'::regnamespace and relkind in ('r', 'p', 'v', 'm')")) assert.equal(await outcome(job.tx((q) => q(`select 1 from ${t}`))), "forbidden", t);
     await refused(job.tx((q) => q("select iv.delete_candidate($1, '林測試')", [r.candidate])), ["forbidden"]);
     await refused(job.tx((q) => q("select iv.close_candidates(array[$1::uuid], null)", [r.candidate])), ["forbidden"]);
-    const can = await k.sys("select p.proname from pg_proc p where p.pronamespace = 'iv'::regnamespace and p.prorettype <> 'trigger'::regtype and has_function_privilege('iv_job', p.oid, 'execute')");
-    assert.deepEqual(can, [{ proname: "closing_run" }]);
+    const can = await k.sys("select p.proname from pg_proc p where p.pronamespace = 'iv'::regnamespace and p.prorettype <> 'trigger'::regtype and has_function_privilege('iv_job', p.oid, 'execute') order by 1");
+    assert.deepEqual(can, [{ proname: "closing_run" }, { proname: "leave_run" }]);
     assert.deepEqual(await k.sys("select rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin from pg_roles where rolname = 'iv_job'"), [{ rolsuper: false, rolbypassrls: false, rolcreaterole: false, rolcreatedb: false, rolcanlogin: false }]);
     assert.deepEqual(await k.sys("select 1 from pg_auth_members m join pg_roles r on r.oid = m.member where r.rolname in ('iv_job', 'iv_app')"), []);
   });
@@ -584,7 +584,7 @@ test("資料庫：套用、回復、再套用，規則和原來一樣；舊的�
     // 身分是整個資料庫伺服器共用的，不能順手拿掉；留著，但什麼都不能做
     assert.equal((await o.sys("select 1 from pg_roles where rolname = 'iv_job'")).length, 1, "回復後 iv_job 還在");
     assert.equal((await o.sys("select has_schema_privilege('iv_job', 'iv', 'usage') as x"))[0]!.x, false, "沒有 schema 使用權");
-    assert.deepEqual(await o.sys("select p.oid::regprocedure::text as f from pg_proc p where p.pronamespace = 'iv'::regnamespace and has_function_privilege('iv_job', p.oid, 'execute')"), [], "一個函式都不能執行");
+    assert.deepEqual(await o.sys("select p.oid::regprocedure::text as f from pg_proc p where p.pronamespace = 'iv'::regnamespace and p.proname <> 'leave_run' and has_function_privilege('iv_job', p.oid, 'execute')"), [], "只剩 0015 給的那一個");
     assert.deepEqual(await o.sys("select c.relname from pg_class c where c.relnamespace = 'iv'::regnamespace and c.relkind in ('r', 'p', 'v', 'm') and has_table_privilege('iv_job', c.oid, 'select, insert, update, delete')"), []);
     assert.equal((await o.run(off.iv, (q) => q("select 1 from iv.candidates where id = $1", [off.candidate]))).length, 1, "回復後面試官又看得到停用的人（約定寫明的後果）");
     await fresh.tx((q) => script(q, up));

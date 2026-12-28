@@ -66,14 +66,15 @@ end $$;
 drop trigger if exists note_call on iv.consents;
 create trigger note_call after insert on iv.consents for each row when (new.item = 'call') execute function iv.note_call();
 
--- 第一次開始、中途從面對面換過來、同一種方式重送，都要查
+-- 第一次開始、中途從面對面換過來、同一種方式重送，都要查。這是 0014、0015、0016 合起來的最後一版，要在那兩個之後套用
 create or replace function iv.start_interview(p_id uuid, p_mode text) returns timestamptz language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 declare i iv.interviews; v_status text;
 begin
   if p_mode is null or p_mode not in ('room', 'call', 'manual') then raise exception 'bad_mode'; end if;
   if not (iv.leads_interview(p_id) or iv.assigned_interview(p_id)) then raise exception 'not_found'; end if;
   select * into i from iv.interviews where id = p_id;
-  if p_mode <> 'manual' then perform 1 from iv.tenants where id = i.tenant_id for no key update; end if;
+  -- 手動的也要先鎖公司（只是共用）：和要求刪除公司的人分出先後
+  if p_mode <> 'manual' then perform 1 from iv.tenants where id = i.tenant_id for no key update; else perform 1 from iv.tenants where id = i.tenant_id for share; end if;
   select status into v_status from iv.candidates where id = i.candidate_id for share;
   select * into i from iv.interviews where id = p_id for no key update;
   if not found or not (iv.leads_interview(p_id) or iv.assigned_interview(p_id)) then raise exception 'not_found'; end if;
@@ -90,6 +91,7 @@ begin
     if i.mode <> p_mode then update iv.interviews set mode = p_mode where id = p_id; end if;
     return i.started_at;
   end if;
+  if iv.leaving(i.tenant_id) then raise exception 'company_leaving'; end if;
   if v_status <> 'active' then raise exception 'candidate_closed'; end if;
   if p_mode <> 'manual' then
     if not iv.consented(i.candidate_id, 'transcript') then raise exception 'no_consent'; end if;
