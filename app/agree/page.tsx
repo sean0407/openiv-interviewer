@@ -13,6 +13,15 @@ export const metadata: Metadata = { title: "說明與條款" };
 export default async function Agree() {
   const { here, all, inApp, run } = await context(true);
   const { now, mine, company, stop } = await run(standing);
+  // 不同意也走得到的路，和各頁讓不讓人進去的條件一樣。管理的頁面不能在 App 裡用
+  const [led] = stop ? await run((q) => q("select iv.leads_any() as yes")) : [];
+  const roads = [
+    (here.is_admin || led?.yes) && ["/closing", "結案、刪除、登記撤回與下載應徵者資料"],
+    !inApp && ["/devices", "登入的電腦"],
+    !inApp && here.is_admin && ["/pay", "購買紀錄與退款"],
+    !inApp && here.is_admin && ["/leave", "不再使用，要匯出或刪除公司的資料"],
+    !inApp && all.length > 1 && ["/choose", "換另一家公司"]
+  ].filter((x) => x !== false && x !== undefined) as [string, string][];
   const texts = now.state === "ready" ? now : null, asking = stop === "agree_first" && texts !== null;
   // 只列這個人還沒同意的；代表公司的那一份只能在瀏覽器
   const own = asking && mine !== "yes" ? texts.user : null, owed = asking && here.is_admin && company !== "yes", firm = owed && !inApp ? texts.company : null;
@@ -53,10 +62,10 @@ export default async function Agree() {
       {stop && <section className="card stack">
         {asking && <p>不同意就不能使用。我們不會記錄你不同意，帳號與公司的資料也不會變動，下次登入會再問一次。{inApp && "按下去會登出這台電腦。"}</p>}
         {leave(asking ? "不同意，登出" : "登出")}
-        {!inApp && (all.length > 1 || here.is_admin) && <p className={css.links}>
-          {all.length > 1 && <a href="/choose">換另一家公司</a>}
-          {here.is_admin && <a href="/leave">不再使用，要匯出或刪除公司的資料</a>}
-        </p>}
+      </section>}
+      {roads[0] && stop && <section className="card stack" aria-labelledby="roads">
+        <h2 id="roads" className={css.tight}>現在就能做的事</h2>
+        <ul className={css.roads}>{roads.map(([to, name]) => <li key={to}><a href={to}>{name}</a></li>)}</ul>
       </section>}
     </main>
   );

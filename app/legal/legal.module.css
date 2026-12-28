@@ -7,3 +7,4 @@
 .tick > input { flex: none; margin-top: 3px; }
 .tick > span { min-width: 0; }
 .links { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); }
+.roads { display: flex; flex-direction: column; gap: var(--s2); margin: 0; padding: 0; list-style: none; }

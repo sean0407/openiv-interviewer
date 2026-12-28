@@ -29,13 +29,14 @@ function bill({ status, invoice }: Order) {
 }
 
 export default async function Pay() {
-  const { here, who, run, inApp } = await context();
+  const { here, who, run, inApp, stop } = await context(true);
   if (!here.is_admin) notFound();
-  if (inApp) return <BrowserOnly title="購買場次" />;
-  const d = site(), config = d.config;
+  if (inApp) return <BrowserOnly title="購買場次" open />;
+  // 還沒同意說明與條款：只能看紀錄與退款
+  const why = await stop(), d = site(), config = d.config;
   const [all, { left, pending }, to] = [await orders(d, who), await run(quota), await run(billTo)];
   return (
-    <Shell>
+    <Shell open>
       <h1>購買場次</h1>
       <section className="card">
         <h2>剩 {left} 場</h2>
@@ -43,7 +44,9 @@ export default async function Pay() {
       </section>
       <section className="card">
         <h2>選擇方案</h2>
-        {config && !d.sales ? <p>暫停購買。購買紀錄和退款照常，剩下的場次也可以照常使用。</p> : config ? <div className="stack">
+        {why === "legal_missing" ? <p>要先同意 OpenSaid 的說明與條款才能購買。內容還沒準備好，請晚一點再來。購買紀錄和退款照常。</p>
+          : why ? <p>要先同意 OpenSaid 的說明與條款才能購買。購買紀錄和退款照常。<a href="/agree">去看說明與條款</a></p>
+          : config && !d.sales ? <p>暫停購買。購買紀錄和退款照常，剩下的場次也可以照常使用。</p> : config ? <div className="stack">
           {config.mode === "test" && <p className="note ok">這是測試環境，不會真的扣款，也不會開出真的發票。</p>}
           <Buy plans={(Object.keys(PLANS) as (keyof typeof PLANS)[]).map((id) => ({ id, credits: PLANS[id].credits, price: price(PLANS[id].amount) }))} taxId={to.tax_id} buyer={to.name} />
           <ul className={`${css.rules} ${css.small}`}>

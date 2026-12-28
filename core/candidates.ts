@@ -63,6 +63,22 @@ export type Candidate = Listed & {
   requests: Asked[];
 };
 
+/** 每一項最後一次的回答，與每一個連結（只有負責人看得到，面試官拿到空的）。 */
+export async function given(q: Query, id: unknown): Promise<Pick<Candidate, "consents" | "invites">> {
+  const at = [uuid(id)];
+  const said = await q(`select distinct on (s.item) s.item, s.granted, s.at, n.version as notice_version, iv.on_last_notice(s.candidate_id, s.notice_id) and (s.wording is null or s.wording = iv.call_wording()) as current from iv.consents s
+    left join iv.notices n on n.id = s.notice_id where s.candidate_id = $1 order by s.item, s.seq desc`, at);
+  const consent = (item: AnyItem): Consent => {
+    const x = said.find((r) => r.item === item);
+    return { granted: x?.granted ?? null, at: x?.at ?? null, notice_version: x?.notice_version ?? null, current: x?.current ?? false };
+  };
+  return {
+    consents: { transcript: consent("transcript"), ai_score: consent("ai_score"), keep: consent("keep"), call: consent("call") },
+    invites: (await q(`select id, created_at, expires_at, case when revoked_at is not null then 'revoked' when expires_at <= clock_timestamp() then 'expired' else 'active' end as state
+      from iv.invites where candidate_id = $1 order by created_at desc, id`, at)) as Invite[]
+  };
+}
+
 /** 過了最後一天就算停用，不等排程補記（iv.stopped）。 */
 const LISTED = `select c.id, c.name, c.email, case when c.status <> 'active' and iv.stopped(c.id) then 'disabled' else c.status end as status, c.job_id, j.title as job_title, iv.leads(c.job_id) as lead
   from iv.candidates c left join iv.jobs j on j.id = c.job_id`;
@@ -105,12 +121,6 @@ export async function candidate(q: Query, id: unknown): Promise<Candidate> {
   const base = (await q(`${LISTED} where c.id = $1`, at))[0] as Listed | undefined;
   if (!base) throw new UserError("not_found");
   const resume = await stored(q, at[0]!);
-  const said = await q(`select distinct on (s.item) s.item, s.granted, s.at, n.version as notice_version, iv.on_last_notice(s.candidate_id, s.notice_id) and (s.wording is null or s.wording = iv.call_wording()) as current from iv.consents s
-    left join iv.notices n on n.id = s.notice_id where s.candidate_id = $1 order by s.item, s.seq desc`, at);
-  const consent = (item: AnyItem): Consent => {
-    const x = said.find((r) => r.item === item);
-    return { granted: x?.granted ?? null, at: x?.at ?? null, notice_version: x?.notice_version ?? null, current: x?.current ?? false };
-  };
   return {
     ...base,
     resume: {
@@ -118,11 +128,9 @@ export async function candidate(q: Query, id: unknown): Promise<Candidate> {
       follow_ups: (resume?.follow_ups ?? []).map((f) => ({ ask: f.ask, quote: locate(resume!.body, f.quote) })),
       mark: markOf(resume)
     },
-    consents: { transcript: consent("transcript"), ai_score: consent("ai_score"), keep: consent("keep"), call: consent("call") },
+    ...(await given(q, id)),
     interviewers: (await q(`select a.account_id, m.name from iv.assignments a
       left join iv.memberships m on m.tenant_id = a.tenant_id and m.account_id = a.account_id where a.candidate_id = $1 order by m.name, a.account_id`, at)) as Candidate["interviewers"],
-    invites: (await q(`select id, created_at, expires_at, case when revoked_at is not null then 'revoked' when expires_at <= clock_timestamp() then 'expired' else 'active' end as state
-      from iv.invites where candidate_id = $1 order by created_at desc, id`, at)) as Invite[],
     requests: (await q(`select r.id, r.kind, r.body, r.created_at, r.result, coalesce(m.name, r.handled_by::text) as handled_by from iv.requests r
       left join iv.memberships m on m.tenant_id = r.tenant_id and m.account_id = r.handled_by
       where r.candidate_id = $1 order by r.handled_by is not null, r.created_at desc, r.id`, at)) as Asked[]

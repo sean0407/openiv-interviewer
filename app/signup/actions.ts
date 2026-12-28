@@ -34,7 +34,7 @@ export async function apply(f: FormData): Promise<Result> {
 export async function confirm(f: FormData): Promise<Result> {
   const now = await waiting(f);
   if (!now) return { error: say("signup_other") };
-  const r = await enter(await deps(), now.token, f.get("code"));
+  const r = await enter(await deps(), now.token, f.get("code"), now.form.agreed);
   if (!r.ok) return afterEnter(r.code);
   await keep({ done: now.email, ...(r.trial === false && { trial: false as const }) });
   return again();

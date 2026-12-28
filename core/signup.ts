@@ -79,11 +79,15 @@ export async function start(d: Deps, f: Fields): Promise<Started | No> {
 }
 
 /**
- * 輸入驗證碼並開通：check 與 open 是兩個交易。沒有 token → signup_lost；超過 IP 次數 → signup_ip（都不碰資料庫）。
+ * 輸入驗證碼並開通：check 與 open 是兩個交易。沒有 token → signup_lost；說明與條款還沒準備好 → signup_off；agreed（申請時勾的那一版）不是現在這一版 → agree_changed；
+ * 超過 IP 次數 → signup_ip（都不碰資料庫，申請留著，之後同一個驗證碼還能用）。
  * 已經猜對、只是上次開通時斷線的，就算驗證碼過期或次數用完，1 小時內再按一次仍要能開通。
  */
-export async function enter(d: Deps, token: string | null, code: unknown): Promise<{ ok: true; trial?: false } | No> {
+export async function enter(d: Deps, token: string | null, code: unknown, agreed?: unknown): Promise<{ ok: true; trial?: false } | No> {
   if (!token) return no("signup_lost");
+  const now = legal();
+  if (now.state === "missing") return no("signup_off");
+  if (now.state === "ready" && agreed !== now.user.version) return no("agree_changed");
   try {
     if (!(await d.limits.hit("code", d.ip))) return no("signup_ip");
     const typed = raw(code, "bad_code");

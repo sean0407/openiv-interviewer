@@ -58,12 +58,12 @@ export async function signedIn() {
   if (!s.all[0]) redirect("/login?error=not_allowed");
   return s;
 }
-/** inApp：桌面 App 的登入。管理的頁面在 App 裡不能用，看到它就改畫 components/browser-only.tsx。還沒同意說明與條款就轉到 /agree，open 是例外。 */
+/** stop()：還沒同意時是哪個代碼，給 open 的頁面決定要不要放連到別頁的連結。inApp：桌面 App 的登入。管理的頁面在 App 裡不能用，看到它就改畫 components/browser-only.tsx。還沒同意說明與條款就轉到 /agree，open 是例外。 */
 export async function context(open?: Open) {
   const { me, all, here, device } = await signedIn();
   if (!here) redirect("/choose");
   if (open !== true && (await stopped(me, here.tenant_id, open?.interview))) redirect("/agree");
-  return { here, all, inApp: device !== undefined, ...enter({ me, tenant: here.tenant_id }) };
+  return { here, all, inApp: device !== undefined, stop: () => stopped(me, here.tenant_id, undefined), ...enter({ me, tenant: here.tenant_id }) };
 }
 /** 停止使用那一頁：公司停權也進得來，所以不看 my_tenants，只看我管理哪幾家。沒登入是 null。 */
 export const forLeave = cache(async () => {

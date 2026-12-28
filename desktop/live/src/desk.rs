@@ -684,7 +684,8 @@ impl Desk {
                 self.ears.open(self.way, self.want.take(), self.lang);
             }
             // 另一台電腦在收，或中途接手過：這一台停下來，已經說的照樣送；人再按才開始
-            Err(Refused::Code(c)) if elsewhere(&c) => { self.problem = Some(c); self.close(); }
+            // 還沒同意說明與條款也一樣
+            Err(Refused::Code(c)) if elsewhere(&c) || unagreed(&c) => { self.problem = Some(c); self.close(); }
             Err(Refused::Code(c)) if c == "candidate_closed" => self.closed(&interview),
             Err(Refused::Code(c)) if c == "no_call_consent" && self.calling() => { self.no_call(&interview, false); }
             Err(Refused::Code(c)) => {
@@ -707,6 +708,18 @@ impl Desk {
         // 刪了幾句的說明不能蓋掉
         if !matches!(self.problem.as_deref(), Some("no_consent" | "no_call_consent" | "not_found")) { self.problem = Some("revoked".into()); }
         self.close();
+    }
+    /// 送字或再查一次時說還沒同意說明與條款：畫面上這一場馬上停，說原因。什麼都不刪。
+    /// 別場的不管：換了新版時，正在收的這一場可以做完，結束很久的那一場不行
+    fn unagreed(&mut self, interview: &str, code: String) {
+        if self.interview.as_deref() != Some(interview) { return; }
+        // 被登出了、刪了幾句的說明不能蓋掉
+        if !self.revoked && !matches!(self.problem.as_deref(), Some("no_consent" | "no_call_consent" | "not_found")) { self.problem = Some(code); }
+        self.close();
+    }
+    /// 公司對這一場說了別的，就是已經同意了：那句話不再對
+    fn agreed(&mut self, interview: &str) {
+        if self.interview.as_deref() == Some(interview) && self.problem.as_deref().is_some_and(unagreed) { self.problem = None; }
     }
     /// 送字時說已經結案：馬上停。只憑這個不刪，馬上再查一次；問到之前這一場先不送
     fn closed(&mut self, interview: &str) {
@@ -827,8 +840,11 @@ impl Desk {
         self.stale = true;
         let here = self.interview.as_deref() == Some(interview);
         if r.is_ok() && here { self.lost = false; }
-        if r.is_ok() || matches!(&r, Err(Refused::Code(c)) if !matches!(c.as_str(), "not_found" | "candidate_closed") && !elsewhere(c)) { self.sends.clear(interview); }
+        if r.is_ok() || matches!(&r, Err(Refused::Code(c)) if !matches!(c.as_str(), "not_found" | "candidate_closed") && !elsewhere(c) && !unagreed(c)) { self.sends.clear(interview); }
+        match &r { Ok(_) => self.agreed(interview), Err(Refused::Code(c)) if !unagreed(c) => self.agreed(interview), _ => {} }
         match (job, r) {
+            // 字、更正、結束都一樣，要在「改不了」與「不收了」之前
+            (_, Err(Refused::Code(c))) if unagreed(&c) => { self.sends.later(interview, self.now, false); self.unagreed(interview, c); }
             (Job::Save(ids), Ok(Reply::Saved(saved))) => {
                 for i in self.items.iter_mut().filter(|i| saved.contains(&i.line.client_id)) { i.saved = true; }
                 // 少回了幾句：等一下再送，不要一直猛送
@@ -890,6 +906,8 @@ impl Desk {
     }
     /// 固定來查的結果：撤回就刪；說沒有的再問一次；其他都不動
     fn visited(&mut self, interview: &str, r: Result<Reply, Refused>) {
+        // 沒問到，但不用急著再問：送字那邊本來就會再試，下一輪也會再查
+        if matches!(&r, Err(Refused::Code(c)) if unagreed(c)) { return; }
         if !self.asked(interview, &r) {
             if !self.visits.iter().any(|v| v == interview) { self.visits.push(interview.into()); }
             return;
@@ -905,7 +923,14 @@ impl Desk {
     fn checked(&mut self, interview: &str, r: Result<Reply, Refused>) {
         // 別條路已經問清楚了
         let Some(n) = self.doubt.iter().position(|d| d.0 == interview) else { return };
+        if let Err(Refused::Code(c)) = &r && unagreed(c) {
+            // 等於沒問到。已經沒有東西要留（例如滿 7 天刪掉了）就不用再問
+            if self.left().any(|i| i.interview == interview) || self.ends.iter().any(|e| e.interview == interview) { self.checks.later(interview, self.now, false); }
+            else { self.doubt.remove(n); }
+            return self.unagreed(interview, c.clone());
+        }
         if !self.asked(interview, &r) { return; }
+        self.agreed(interview);
         self.stale = true;
         match &r {
             // 查詢不會這樣回；真的回了，就當作還沒問到
@@ -1032,6 +1057,8 @@ fn barred(mic: Access, sound: Access) -> Option<String> {
 }
 /// 這一場還在，只是輪不到這台收
 fn elsewhere(code: &str) -> bool { matches!(code, "other_device" | "taken_over") }
+/// 登入的人或公司還沒同意說明與條款，或文字還沒準備好：說的是人，不是這一場。字與結束都留著，晚一點再試
+fn unagreed(code: &str) -> bool { matches!(code, "agree_first" | "agree_admin" | "legal_missing") }
 fn code(why: &Why) -> &'static str {
     match why { Why::NoPermission => "no_permission", Why::NoDevice => "no_device", Why::NoModel => "no_model", Why::Failed(_) => "hearing_failed" }
 }
