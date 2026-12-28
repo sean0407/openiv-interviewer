@@ -6,4 +6,8 @@
 .wipe { margin-top: var(--s5); border-color: var(--bad); }
 .wipe button { border-color: var(--bad); color: var(--bad); }
 .wipe button:hover:not(:disabled) { background: var(--bad-soft); }
-.parts button { white-space: normal; }
+.files { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20em), 1fr)); gap: var(--s2); }
+.files li { display: grid; gap: var(--s1); align-content: start; }
+.files button { white-space: normal; word-break: keep-all; }
+/* 這一次的檔不能用了：上面的「可以下載」、下面那張表單上次的「已準備好」都不能再留著 */
+.parts:has([data-old]) > p, .parts:has([data-old]) ~ form > [role="status"] { display: none; }

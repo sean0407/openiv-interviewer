@@ -11,6 +11,8 @@ export type Stuck = "pending" | "refund" | "invoice";
 export type View = {
   status: "active" | "suspended"; asked_name: string | null; asked_at: Date | null; due_at: Date | null; stuck: Stuck[]; credits: number; people: number; backup_days: number | null;
   export_id: string | null; export_at: Date | null; export_until: Date | null; export_parts: number | null;
+  /** 匯出的前面幾份是公司，其他是應徵者。 */
+  export_company: number | null;
 };
 export type Swept = { deleted: number; waiting: number; failed: number; done: boolean };
 const text = (v: unknown) => (typeof v === "string" ? v : null);
@@ -40,7 +42,7 @@ export async function signIn(q: Query, email: string, sub: string, leave: boolea
 }
 /** 不是啟用中的管理員，或公司已經開始刪：null。 */
 export async function view(q: Query): Promise<View | null> {
-  const [r] = await q("select status, asked_name, asked_at, due_at, stuck, credits::int, people::int, backup_days, export_id, export_at, export_until, export_parts from iv.leave_view()");
+  const [r] = await q("select status, asked_name, asked_at, due_at, stuck, credits::int, people::int, backup_days, export_id, export_at, export_until, export_parts, export_company from iv.leave_view()");
   return (r as View | undefined) ?? null;
 }
 export async function ask(q: Query, name: unknown, key: string | null = markKey()): Promise<Date> {
@@ -93,12 +95,22 @@ export async function exportPart(q: Query, id: unknown, part: unknown): Promise<
 }
 
 // ---- 到期真的刪 ----
-/** on 的每個交易都已經是 iv_job（core/db.ts 的 jobDb）。一批一個交易；斷掉時做好的都還在，下次接著做。 */
-export async function sweep(on: Db, years: number | null = keepYears()): Promise<Swept> {
-  const sum: Swept = { deleted: 0, waiting: 0, failed: 0, done: false };
-  for (let i = 0; i < 50 && !sum.done; i++) {
-    const [r] = await on.tx((q) => q("select deleted, waiting, failed, more from iv.leave_run(200, $1)", [years]));
-    sum.deleted += r!.deleted; sum.waiting = r!.waiting; sum.failed = r!.failed; sum.done = !r!.more;
+/** 一批最多 25 秒，過了 150 秒就不再開新的一批：加起來最多 175 秒，加上寄錯誤通知的 15 秒，還在排程那個路由的 maxDuration（200 秒）以內。 */
+const BATCH = "25s", ALL = 150_000;
+/** on 的每個交易都已經是 iv_job（core/db.ts 的 jobDb）。一批一個交易；斷掉或時間到時，做好的都還在，下次接著做。 */
+export async function sweep(on: Db, years: number | null = keepYears(), clock: () => number = Date.now): Promise<Swept> {
+  const sum: Swept = { deleted: 0, waiting: 0, failed: 0, done: false }, start = clock();
+  let codes: string[] = [];
+  for (let i = 0; i < 50 && !sum.done && clock() - start < ALL; i++) {
+    const [r] = await on.tx(async (q) => {
+      // 函式自己設不了：太慢的那一家會被資料庫停下來、記下代碼，下一批做別家
+      await q("select set_config('statement_timeout', $1, true)", [BATCH]);
+      return q("select deleted, waiting, failed, more, codes from iv.leave_run(200, $1)", [years]);
+    });
+    sum.deleted += r!.deleted; sum.waiting = r!.waiting; sum.failed = r!.failed; sum.done = !r!.more; codes = r!.codes;
   }
+  // 只有數字與 SQLSTATE：刪不動時要看得出是等鎖、太慢還是別的
+  const line = JSON.stringify({ ...sum, codes });
+  if (sum.done && !sum.failed) console.info("[leave]", line); else console.error("[leave]", line);
   return sum;
 }

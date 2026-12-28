@@ -4,7 +4,7 @@ import type { File } from "./closing.ts";
 
 export const SAFE = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
 const STATUS: Record<string, number> = { signed_out: 401, login_again: 403, forbidden: 403, browser_only: 403, not_found: 404, refused: 400, unavailable: 500 };
-export const no = (code: string) => Response.json({ error: messageOf(code) }, { status: STATUS[code] ?? 409, headers: SAFE });
+export const no = (code: string) => Response.json({ error: messageOf(code), code }, { status: STATUS[code] ?? 409, headers: SAFE });
 
 /** 只收自己網站的頁面送來的（和 core/ask.ts 一樣）。 */
 export function sameSite({ headers }: Request) {

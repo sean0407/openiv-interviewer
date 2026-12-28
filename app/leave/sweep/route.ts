@@ -4,7 +4,7 @@ import { jobDb } from "../../../core/db.ts";
 import { codeOf, messageOf } from "../../../core/errors.ts";
 import { keepYears, sweep } from "../../../core/leave.ts";
 
-export const maxDuration = 180;
+export const maxDuration = 200; // 刪除最多 175 秒（core/leave.ts 的 sweep），錯誤通知最多 15 秒，再留一點
 const say = (body: object, status: number) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 const hash = (s: string) => createHash("sha256").update(s).digest();
 const KNOWN = ["JOB_DATABASE_URL is missing", "LEAVE_KEEP_YEARS is not valid"];
@@ -25,9 +25,8 @@ export async function GET(request: Request): Promise<Response> {
   try {
     const years = keepYears();
     if (years === null) console.warn("[leave] LEAVE_KEEP_YEARS is not set, no payment record is deleted");
-    const got = await sweep(await jobDb(), years), ok = got.done && got.failed === 0;
-    if (!ok) console.error("[leave] not finished", got.failed);
-    return say(got, ok ? 200 : 500);
+    const got = await sweep(await jobDb(), years);
+    return say(got, got.done && got.failed === 0 ? 200 : 500);
   } catch (e) {
     const known = KNOWN.find((m) => m === (e as Error)?.message);
     console.error("[leave] the daily run stopped", known ?? codeOf(e));
