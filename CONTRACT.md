@@ -675,7 +675,7 @@ AI 不替人決定：不排名、不算總分或平均、不預選、不寫「�
 **誰能做**
 - 只有**這家公司啟用中的管理員**，公司停權時也可以。負責人、面試官、離職的管理員、別家的管理員都不行，也看不到有沒有人要求過。
 - 要求刪除、產生匯出檔：**10 分鐘內重新登入過**，並輸入公司名稱（去掉頭尾空白後一字不差，`bad_company_name`）。取消、下載不用重新登入：取消要快；下載只有產生的本人，24 小時就失效。
-- 重新登入記在登入 cookie 的 `at`，只有真的走完 Google 登入才寫；切換公司照抄，不算重新登入。App 的登入一律不行（`browser_only`）。限制：我們只能請 Google 顯示選帳號的畫面，不能保證它再問一次密碼。Google 的文件寫明不支援要求重新驗證（`prompt` 只收 `none`、`consent`、`select_account`）；能看出上次驗證是什麼時候的 `auth_time`，要應用程式發布、通過 Google 驗證並打開設定才拿得到（<https://developers.google.com/identity/siwg/security-bundle>、<https://developers.google.com/identity/openid-connect/reference>，2026-12-29 查）。所以電腦沒鎖、Google 還登入著時，旁人也過得了這一關；擋住誤刪的是輸入公司名稱、7 天內可以取消與每一頁的提醒。
+- 重新登入記在登入 cookie 的 `at`，只有真的走完 Google 登入才寫；切換公司照抄，不算重新登入。App 的登入一律不行（`browser_only`）。限制：我們只能請 Google 顯示選帳號的畫面，不能保證它再問一次密碼。依搜尋工具整理的 Google 官方頁面（**尚未讀原頁核對**，那時的環境連不上），Google 不支援要求重新驗證（`prompt` 只收 `none`、`consent`、`select_account`）；能看出上次驗證是什麼時候的 `auth_time`，要應用程式發布、通過 Google 驗證並打開設定才拿得到（<https://developers.google.com/identity/siwg/security-bundle>、<https://developers.google.com/identity/openid-connect/reference>，2026-12-29 查；要改這裡的做法之前，先讀原頁確認）。所以要當成：電腦沒鎖、Google 還登入著時，旁人也過得了這一關；擋住誤刪的是輸入公司名稱、7 天內可以取消與每一頁的提醒。
 - 停權公司的管理員平常登不進來，只能從 `/login?for=leave` 登入（`iv.leave_sign_in`），進來後只有 `/leave` 能用，其他頁和資料照舊一列都看不到。
 - 管理好幾家的，表單帶是哪一家，資料庫再核對一次。
 
@@ -1215,7 +1215,7 @@ checkMail(env = process.env): void;                                             
 - 資料庫連不上，或 5 秒內沒有回應時，照樣刪掉這個瀏覽器的 cookie，轉到 `/login?error=sign_out_partly`，說這個瀏覽器已經登出、但沒能通知系統，最晚 12 小時失效；不能說成完全登出。App 的登出照舊（作廢不了就丟錯）。
 - 登出前剛按「允許」給 App 的代碼（60 秒內、只能用一次）不受影響：那是本人要讓 App 登入。已經登入的電腦也不受影響，要到「登入的電腦」登出。
 - 還原資料庫時 `login_key` 會全部換新，所以不用另外補做。
-- **上線順序**：先套 0021 再換程式，順序反了大家都進不來。舊版程式不看登出紀錄，切換公司時還會發沒有 `id` 的 cookie，所以換好之後，舊的部署不能再連得到；要退回時先換回舊程式，再執行回復檔。
+- **上線順序**：先套 0021 再換程式，順序反了大家都進不來。0021 只加東西：套用之後、還沒換程式的那段時間，舊版照常登入、登出、切換公司，新舊兩版的 cookie 也互相讀得懂。舊版程式不看登出紀錄，切換公司時還會發沒有 `id` 的 cookie，所以換好之後，舊的部署不能再連得到；要退回時先換回舊程式，再執行回復檔。
 
 ## 範圍
 `db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`core/legal.ts`、`core/legal-text.ts`、`app/agree/`、`app/legal/`、`scripts/`、`components/`、`next.config.mjs`、`proxy.ts`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
