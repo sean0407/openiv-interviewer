@@ -475,6 +475,225 @@ fn a_lost_side_is_not_waited_for_when_the_language_changes() {
     }
 }
 
+/// 這一路說了 25 秒還沒定稿；回傳從第幾秒開始
+fn long_open(w: &mut World, side: interview_audio::Speaker, text: &str) -> f64 {
+    let from = w.t();
+    w.run(25.0);
+    w.side_partial(side, text, from, w.t());
+    w.settle();
+    from
+}
+/// 換好了，接著是新語言的整句
+fn heard_again(w: &mut World, side: interview_audio::Speaker, lang: Lang, from: f64, text: &str, end: f64) {
+    w.hear(Event::Lang { speaker: side, lang, from });
+    w.side_settled(side, text, from, end);
+    w.settle();
+}
+fn who(side: interview_audio::Speaker) -> Speaker { if side == Theirs { Candidate } else { Interviewer } }
+
+#[test]
+fn a_long_sentence_on_one_side_is_replaced_once_whichever_side_changes_first() {
+    for (long, other) in [(Theirs, Mine), (Mine, Theirs)] {
+        for long_first in [true, false] {
+            let mut w = World::call();
+            w.side_says(other, "早就說完的", 3.0);
+            let from = w.t();
+            w.run(22.5);
+            w.side_says(other, "插話", 1.5);
+            w.run(1.0);
+            w.side_partial(long, "很長的一句", from, w.t());
+            w.settle();
+            w.desk.set_lang(Lang::EnUs);
+            w.run(2.0);
+            let end = w.t();
+            w.side_settled(long, "很長的一句舊的", from, end);
+            w.settle();
+            assert_eq!(shown_by(&w), by(&[("早就說完的", who(other)), ("很長的一句舊的", who(long)), ("插話", who(other))]), "畫面照樣馬上看得到");
+            w.run(4.0);
+            for turn in [long_first, !long_first] {
+                assert_eq!(w.stored_texts(), ["早就說完的"], "還可能作廢的先送出去了");
+                if turn { heard_again(&mut w, long, Lang::EnUs, from, "one long sentence", end); }
+                else { heard_again(&mut w, other, Lang::EnUs, from + 22.5, "cut in", from + 24.0); }
+                if turn == long_first {
+                    let want = if turn { [("one long sentence", long), ("插話", other)] } else { [("很長的一句舊的", long), ("cut in", other)] };
+                    assert_eq!(w.shown(), ["早就說完的", want[0].0, want[1].0], "一路換好，不能動到另一路的字");
+                    assert_eq!(w.page.lang, "zh-TW");
+                    w.run(1.0);
+                }
+            }
+            assert_eq!(w.page.lang, "en-US");
+            w.run(15.0);
+            assert_eq!(w.stored_by(), by(&[("早就說完的", who(other)), ("one long sentence", who(long)), ("cut in", who(other))]));
+            w.page_is_true();
+        }
+    }
+}
+
+#[test]
+fn a_long_sentence_is_kept_once_in_the_right_version_when_one_side_fails_and_both_go_back() {
+    for (long, other) in [(Theirs, Mine), (Mine, Theirs)] {
+        // 長句那一路：先換成了、另一路先失敗、自己失敗
+        for how in ["changed", "overtaken", "failed"] {
+            let mut w = World::call();
+            let from = long_open(&mut w, long, "很長的一句");
+            w.desk.set_lang(Lang::EnUs);
+            w.run(2.0);
+            let end = w.t();
+            w.side_settled(long, "很長的一句舊的", from, end);
+            w.run(4.0);
+            match how {
+                "changed" => {
+                    // 英文也還沒定稿，另一路就失敗了：換回來時又從頭重聽
+                    w.hear(Event::Lang { speaker: long, lang: Lang::EnUs, from });
+                    w.side_partial(long, "one long", from, end);
+                    w.settle();
+                    assert_eq!((w.page.lines.len(), saying(&w)), (0, vec![(who(long), "one long")]));
+                    w.hear(Event::LangFailed { speaker: other, lang: Lang::EnUs });
+                }
+                "overtaken" => w.hear(Event::LangFailed { speaker: other, lang: Lang::EnUs }),
+                _ => { w.hear(Event::Lang { speaker: other, lang: Lang::EnUs, from: w.t() }); w.hear(Event::LangFailed { speaker: long, lang: Lang::EnUs }); }
+            }
+            w.settle();
+            assert_eq!(w.mic().langs, [Lang::EnUs, Lang::ZhTw]);
+            w.hear(Event::Lang { speaker: other, lang: Lang::ZhTw, from: w.t() });
+            w.settle();
+            let want = if how == "changed" {
+                w.side_settled(long, "one long sentence", from, end);
+                w.settle();
+                assert_eq!(w.shown(), ["one long sentence"], "畫面照樣馬上看得到");
+                w.run(5.0);
+                assert!(w.stored().is_empty(), "換回來還會重聽，英文那一版不能先送");
+                heard_again(&mut w, long, Lang::ZhTw, from, "很長的一句重聽的", end);
+                "很長的一句重聽的"
+            } else {
+                assert!(w.stored().is_empty(), "還沒有答案就送了");
+                w.hear(Event::Lang { speaker: long, lang: Lang::ZhTw, from: w.t() });
+                w.settle();
+                "很長的一句舊的"
+            };
+            w.run(3.0);
+            assert_eq!(w.stored_by(), by(&[(want, who(long))]), "{how}");
+            assert_eq!((w.shown(), w.page.lang, w.problem()), (vec![want.to_string()], "zh-TW", Some("lang_failed")));
+            w.page_is_true();
+        }
+    }
+}
+
+#[test]
+fn a_long_sentence_on_a_side_lost_during_a_change_is_kept_once() {
+    for (long, other) in [(Theirs, Mine), (Mine, Theirs)] {
+        for (settled, other_first) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut w = World::call();
+            let from = long_open(&mut w, long, "很長的一句");
+            w.desk.set_lang(Lang::EnUs);
+            w.run(2.0);
+            if settled { w.side_settled(long, "很長的一句", from, w.t()); }
+            w.run(4.0);
+            // 另一路的 from 比長句早也不關它的事
+            let done = |w: &mut World| { w.hear(Event::Lang { speaker: other, lang: Lang::EnUs, from: from - 0.5 }); w.settle(); };
+            if other_first { done(&mut w); }
+            w.hear(Event::Lost { speaker: long, why: Why::NoDevice });
+            w.settle();
+            assert_eq!(shown_by(&w), by(&[("很長的一句", who(long))]), "說到一半斷了也要馬上留在畫面上");
+            if !other_first { w.run(1.0); done(&mut w); }
+            assert_eq!(w.page.lang, "en-US");
+            w.run(3.0);
+            assert_eq!(w.stored_by(), by(&[("很長的一句", who(long))]));
+            w.page_is_true();
+        }
+    }
+}
+
+#[test]
+fn a_long_sentence_is_kept_once_when_a_language_is_asked_for_again_before_the_first_is_done() {
+    for (long, other) in [(Theirs, Mine), (Mine, Theirs)] {
+        // 同一種再按一次；還沒換好就切回來；長句那一路換好了才切回來
+        for how in ["same", "back", "back_after_long"] {
+            let mut w = World::call();
+            let from = long_open(&mut w, long, "很長的一句");
+            w.desk.set_lang(Lang::EnUs);
+            w.run(2.0);
+            let end = w.t();
+            w.side_settled(long, "很長的一句舊的", from, end);
+            w.run(4.0);
+            if how == "back_after_long" {
+                w.hear(Event::Lang { speaker: long, lang: Lang::EnUs, from });
+                w.side_partial(long, "one long", from, end);
+                w.settle();
+            }
+            let to = if how == "same" { Lang::EnUs } else { Lang::ZhTw };
+            w.desk.set_lang(to);
+            if how == "back_after_long" { w.side_settled(long, "one long sentence", from, end); }
+            w.settle();
+            assert_eq!(w.shown(), [if how == "back_after_long" { "one long sentence" } else { "很長的一句舊的" }]);
+            w.run(4.0);
+            assert!(w.stored().is_empty(), "{how}：還沒換好就先送了");
+            w.hear(Event::Lang { speaker: other, lang: to, from: w.t() });
+            w.run(1.0);
+            assert!(w.stored().is_empty(), "{how}：長句那一路還沒換好");
+            let want = match how {
+                "same" => { heard_again(&mut w, long, to, from, "one long sentence", end); "one long sentence" }
+                "back" => { w.hear(Event::Lang { speaker: long, lang: to, from: w.t() }); "很長的一句舊的" }
+                _ => { heard_again(&mut w, long, to, from, "很長的一句重聽的", end); "很長的一句重聽的" }
+            };
+            w.run(3.0);
+            assert_eq!(w.stored_by(), by(&[(want, who(long))]), "{how}");
+            assert_eq!((w.shown(), w.page.lang), (vec![want.to_string()], if to == Lang::EnUs { "en-US" } else { "zh-TW" }));
+            w.page_is_true();
+        }
+    }
+}
+
+#[test]
+fn a_long_sentence_settled_before_the_change_is_not_held_by_a_change_that_is_stuck() {
+    for (long, other) in [(Theirs, Mine), (Mine, Theirs)] {
+        let mut w = World::call();
+        let from = long_open(&mut w, long, "很長的一句");
+        w.server().offline = true;
+        w.side_settled(long, "很長的一句", from, w.t());
+        w.settle();
+        w.side_says(other, "剛說的", 0.5);
+        w.desk.set_lang(Lang::EnUs);
+        w.settle();
+        w.server().well();
+        w.until(3.0, "換語言前就定稿的長句送出去", |w| !w.stored().is_empty());
+        // 只有一路換好也一樣還在等：最後 10 秒內的照樣不能送
+        w.hear(Event::Lang { speaker: long, lang: Lang::EnUs, from: w.t() });
+        w.run(14.0);
+        assert_eq!(w.stored_texts(), ["很長的一句"]);
+        w.hear(Event::Lang { speaker: other, lang: Lang::EnUs, from: w.t() });
+        w.run(3.0);
+        assert_eq!(w.stored_by(), by(&[("很長的一句", who(long)), ("剛說的", who(other))]));
+        w.page_is_true();
+    }
+}
+
+#[test]
+fn a_long_sentence_is_sent_once_when_listening_stops_before_the_change_is_done() {
+    for (long, other) in [(Theirs, Mine), (Mine, Theirs)] {
+        // 停止前定稿、停止後才定稿、一直沒定稿
+        for how in ["before", "after", "never"] {
+            for other_done in [false, true] {
+                let mut w = World::call();
+                let from = long_open(&mut w, long, "很長的一句");
+                w.desk.set_lang(Lang::EnUs);
+                w.run(2.0);
+                let last = Event::Final { speaker: long, text: "很長的一句".into(), span: kit::span(from, w.t()) };
+                match how { "before" => w.hear(last), "after" => w.mic().last_words.push(last), _ => {} }
+                if other_done { w.hear(Event::Lang { speaker: other, lang: Lang::EnUs, from: w.t() }); }
+                w.run(4.0);
+                assert!(w.stored().is_empty(), "還沒換好就先送了");
+                w.desk.stop();
+                w.settle();
+                w.run(3.0);
+                assert_eq!((w.page.phase, w.shown()), (Phase::Idle, vec!["很長的一句".to_string()]));
+                assert_eq!(w.stored_by(), by(&[("很長的一句", who(long))]), "{how}");
+                w.page_is_true();
+            }
+        }
+    }
+}
+
 // ───── 中斷：和面對面一樣，而且名字不能變
 
 #[test]
