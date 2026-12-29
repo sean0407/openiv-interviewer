@@ -42,13 +42,15 @@ impl Vault for Nothing {
     fn set(&mut self, _: &str) -> anyhow::Result<()> { Ok(()) }
     fn clear(&mut self) {}
 }
-fn app() -> tauri::App<MockRuntime> {
+fn nothing() -> Parts {
     let n = || Box::new(Nothing);
-    let desk = Desk::new(n(), n(), n(), Arc::new(SystemClock));
     // 連不到的位址：外殼測試不碰網路
+    Parts { desk: Desk::new(n(), n(), n(), Arc::new(SystemClock)), http: Http::new("http://127.0.0.1:9", None), vault: n(), confirm: Box::new(|_| panic!("沒有東西可以捨棄，不該問")) }
+}
+fn app() -> tauri::App<MockRuntime> {
     // 權限也用假的，馬上有答案：真的系統可能很慢，超過 3 秒 App 就照約定說問不到（tests/slow.rs）
     let allowed = Arc::new(Allowed::new(Slow::new(Access::Denied)));
-    make_with(mock_builder(), &HOME.parse().unwrap(), Parts { desk, http: Http::new("http://127.0.0.1:9", None), vault: n(), confirm: Box::new(|_| panic!("沒有東西可以捨棄，不該問")) }, allowed).unwrap()
+    make_with(mock_builder(), &HOME.parse().unwrap(), nothing(), allowed).unwrap()
 }
 fn call(app: &tauri::App<MockRuntime>, cmd: &str, from: &str, args: Value) -> Result<Value, String> {
     let w = app.get_webview_window("main").expect("要有名叫 main 的視窗");
@@ -126,6 +128,13 @@ fn the_page_gets_the_state_and_hears_what_changes() {
 fn the_real_computer_answers_without_asking_anyone() {
     for device in [interview_audio::Device::Microphone, interview_audio::Device::SystemSound] { assert!(matches!(System.access(device), Access::Granted | Access::Denied | Access::NotAsked)); }
     for m in System.microphones() { assert!(!m.id.is_empty() && !m.name.is_empty(), "{} {}", m.id, m.name); }
+    // 正式的 App 接的也是真的電腦。慢的時候先說問不到，晚到的答案下次就拿得到，所以一直問到有
+    let app = make(mock_builder(), &HOME.parse().unwrap(), nothing()).unwrap();
+    let check = loop {
+        match call(&app, "live_check", &format!("{HOME}/interviews"), json!({})) { Ok(c) => break c, Err(e) => assert!(e.contains("permission_unknown"), "{e}") }
+    };
+    for k in ["access", "sound"] { assert!(["granted", "denied", "not_asked"].contains(&check[k].as_str().unwrap_or("")) || (k == "sound" && check[k] == "unknown"), "{k}：{check}"); }
+    assert!(check["microphones"].is_array(), "{check}");
 }
 
 // ───── 登出這台電腦
