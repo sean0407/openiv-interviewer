@@ -50,6 +50,21 @@ async function walk(t: Pages, browser: Browser, engine: "chrome" | "webkit") {
       if (/^https?:/.test(r.url()) && new URL(r.url()).origin !== t.base) elsewhere.push(r.url());
       if (r.headers().referer?.includes("/c/")) leaked.push(r.url());
     });
+    // 檢查比人快：上一頁還在載入、或送出的回應還沒收完就換頁，WebKit 會把被切斷的那個當成網頁的錯誤。所以先等都收完，等不到就是有要求沒有回來。
+    const open = new Set<Request>();
+    page.on("request", (r) => open.add(r));
+    page.on("requestfinished", (r) => open.delete(r));
+    page.on("requestfailed", (r) => open.delete(r));
+    const calm = async () => {
+      for (let i = 0, quiet = 0; quiet < 3; i++) {
+        assert.ok(i < 200, `一直沒有收完：${[...open].map((r) => `${r.method()} ${r.resourceType()}`).join("、")}`);
+        await new Promise((ok) => setTimeout(ok, 50));
+        quiet = open.size ? 0 : quiet + 1;
+      }
+    };
+    const goto = page.goto.bind(page), reload = page.reload.bind(page);
+    page.goto = async (url, o) => { await calm(); return goto(url, o); };
+    page.reload = async (o) => { await calm(); return reload(o); };
     return page;
   };
   /** 不能被收錄、不能把網址帶出去。 */

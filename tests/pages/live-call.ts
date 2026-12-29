@@ -299,7 +299,7 @@ async function call(t: Pages) {
   });
 
   await step("11 收音中失去同意、兩分鐘問不到、電腦聲音開不起來：說清楚；改選面對面，線上會議的紅字與按鈕就不見", async () => {
-    const id = await meet("停下來測試"), page = await open(id), alert = page.getByRole("alert").filter({ hasText: /[一-鿿]/ });
+    const id = await meet("停下來測試"), page = await open(id), alert = page.locator("main").getByRole("alert").filter({ hasText: /[一-鿿]/ }); // 只看頁面自己的：Next 給螢幕閱讀器唸換頁的那一塊也是 alert，偶爾會唸出標題，留著不會消失
     const call = { interview: id, way: "call", sides: null, phase: "idle" };
     for (const [code, has] of [["no_call_consent", /線上會議/], ["no_sound_permission", /電腦/], ["no_sound_device", /電腦/]] as const) {
       await push(page, { ...call, problem: null, dropped: 0 });
