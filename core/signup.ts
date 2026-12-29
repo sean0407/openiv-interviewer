@@ -2,11 +2,12 @@
 // 這裡不碰 next/*：讀 cookie、讀標頭、轉頁都在 app/signup/actions.ts。
 import { createHmac, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
-import { mailbox, tell } from "./alert.ts";
+import { tell } from "./alert.ts";
 import { as, type Db, type Query } from "./db.ts";
 import { codeOf, messageOf, UserError } from "./errors.ts";
 import { markKey } from "./leave.ts";
 import { legal } from "./legal.ts";
+import { mailbox } from "./mail.ts";
 
 export type Mail = { to: string; subject: string; text: string };
 /** 寄信服務。沒寄成功就丟錯。之後選好服務，寫一個新的實作，在 site() 接上。 */

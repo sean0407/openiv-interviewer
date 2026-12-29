@@ -3,8 +3,9 @@
 import { randomUUID } from "node:crypto";
 import { after } from "next/server.js"; // 有副檔名，不經過打包的檢查也載入得到
 import { as, db, type Db, type Query } from "./db.ts";
+import { mailbox, mailService, type Mail } from "./mail.ts";
 
-export type Mail = { to: string; subject: string; text: string };
+export type { Mail };
 /** 寄送服務。沒寄成就丟錯。之後選好服務，寫一個新的實作，在 current() 接上。 */
 export type Sender = { send(m: Mail): Promise<void> };
 /** wait：等寄送或資料庫最久幾毫秒，預設 5 秒。 */
@@ -40,8 +41,6 @@ export function fakeSender(): Sender & { mails: Mail[]; mode: "ok" | "fail" | "h
   };
   return box;
 }
-/** 只收一個信箱；空的、寫錯、不只一個都是 null。 */
-export const mailbox = (v: string | undefined): string | null => { const to = v?.trim() ?? ""; return /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(to) ? to : null; };
 /** 只讀 ALERT_TO，只收一個信箱。wrong 只說變數名稱，不帶值。 */
 export function setup(env: Record<string, string | undefined>): { to: string | null; wrong: string | null } {
   const to = mailbox(env.ALERT_TO);
