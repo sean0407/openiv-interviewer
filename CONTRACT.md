@@ -424,7 +424,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 - 試用每家公司最多一筆，資料庫保證。
 - Email：轉半形、小寫、去掉結尾的點。除了英數符號與它的全形，其他字（例如 `İ`、`ﬁ`、`①`）一律不收，不會自動換成像的英文字母。不收 `+` 標籤（Google 登入拿到的 Email 沒有標籤，會登不進來）、不收中文網域（程式不替使用者轉換，請他改填 `xn--` 開頭的英文寫法）。免費信箱清單寫在 `iv.free_email`，連子網域一起擋；要加網域就開新的 SQL 檔。清單不可能完整。
 - 驗證碼 10 分鐘有效、最多輸入 5 次（猜對的也算）；猜對之後要在申請後 1 小時內開通。只存雜湊，和沒有存的 `token` 一起算。
-- 寄送上限（含重寄）：同一 Email 每小時 5 次、24 小時 10 次（所以同一 Email 一天最多猜 50 次）、同一統編每小時 10 次、全站 24 小時 500 次。知道 Email 的人可以替別人重寄，讓進行中的申請失效、用完那個 Email 或全站的次數，這是已知的取捨，所以網站**一定要做 IP 限制**。
+- 寄送上限（含重寄）：同一 Email 每小時 5 次、24 小時 10 次（所以同一 Email 一天最多猜 50 次）、同一統編每小時 10 次、全站 24 小時 500 次（寄信服務的額度可能更少，見「寄信服務」）。知道 Email 的人可以替別人重寄，讓進行中的申請失效、用完那個 Email 或全站的次數，這是已知的取捨，所以網站**一定要做 IP 限制**。
 - 驗證信的內容不放使用者填的公司名稱與姓名，不然別人可以借我們的信寄垃圾或釣魚內容。
 - 不能登入 Google 的 Email 也驗證得過，開通後卻登不進去：註冊頁要先說明「之後要用這個 Email 以 Google 登入」；已經發生的由管理工具處理。
 - 不洩漏：統編或 Email 註冊過沒有，`signup_start` 與 `signup_check` 的回答都一樣；`tax_id_taken` 只有驗證過 Email 的人看得到。
@@ -1029,7 +1029,7 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 ### 錯誤通知（`core/alert.ts`）
 ```ts
 type Mail = { to: string; subject: string; text: string };
-type Sender = { send(m: Mail): Promise<void> };                 // 沒寄成就丟錯；真的服務之後再接
+type Sender = { send(m: Mail): Promise<void> };                 // 沒寄成就丟錯；真的服務見「寄信服務」
 type Alerts = { to: string | null; sender: Sender | null; on: Db; now: () => number; wait?: number }; // wait：等寄送最久幾毫秒，預設 5 秒
 fakeSender(): Sender & { mails: Mail[]; mode: 'ok' | 'fail' | 'hang' };
 setup(env): { to: string | null; wrong: string | null };          // 只讀 ALERT_TO；寫錯時 to 是 null，wrong 只有變數名稱
@@ -1063,6 +1063,35 @@ idle(): Promise<void>;                                           // 所有還沒
 - `after()` 也不保證：超過 `maxDuration` 或程序被強制停掉就沒了。所以 `ai_failed`、`sweep_stopped` 發生時，另外在平台的記錄印剛好一行 `[ai] ai_failed`、`[pay] sweep_stopped`，只有固定的字，通知寫不進資料庫時也要有；其他代碼原本就有自己的一行。檢查用的是平台的替身，真的平台要做「上線要做」第 3 項才算數。
 - 整個網站掛掉、排程完全沒跑而又沒有人下單時，這裡不會響：要在部署平台或外部另外設一個檢查。
 
+### 寄信服務（`core/mail.ts`）
+驗證信與錯誤通知共用這一份。服務還沒最後定，先照 Resend 寫；網址、欄位、怎樣算成功都只寫在這個檔，換一家只改它。用 `fetch`，不裝套件。檢查在 `tests/mail.test.ts`，不寄信、不連外。
+```ts
+mailService(env = process.env, wait = 4500): { send(m: Mail): Promise<void> } | null; // null：不能寄。送的時候才讀 globalThis.fetch
+mailWrong(env = process.env): string | null;                                           // 哪些變數缺少或寫錯，只有名稱
+checkMail(env = process.env): void;                                                    // instrumentation.ts 啟動時叫一次；有錯就印一行 [mail]
+```
+- **設定**：`MAIL_KEY`（金鑰，只收看得見的英數符號）與 `MAIL_FROM`（一個寄件人：`信箱` 或 `名稱 <信箱>`，名稱不能有換行、控制字元、`<`、`>`、`,`、`;`、`@`、`"`）。前後空白去掉。
+  - 都沒設：和以前一樣，註冊是 `signup_off`，通知只記次數。
+  - 只設一半或寫錯：也是不能寄，啟動時印一行，只有變數名稱、沒有值。之後每次通知不再重複印。
+- **只有正式網站會寄**：`NODE_ENV` 是 `production`，而且 `VERCEL_ENV` 沒設或是 `production`（和收款同一個判斷）。開發、測試與預覽部署都當作沒設，也不印；預覽上註冊是 `signup_off`，不會寄給真的人，也不會用掉額度。開發的假信箱照舊。
+- **接在哪裡**：`core/signup.ts` 的 `site()`（沒有假信箱時）與 `core/alert.ts` 的 `current()`。
+- **要求**：`POST https://api.resend.com/emails`，`Authorization: Bearer <MAIL_KEY>`，JSON 只有 `from`、`to`、`subject`、`text`。主旨有換行或控制字元、收件人不是剛好一個信箱，就不送、當作沒寄成，不自己改成能送的。
+- **算寄出**：只有狀態 200 而且 JSON 的 `id` 是有字的文字。服務收下不代表信到了；被退信這裡不知道，要到服務的後台看。
+- **其他都是沒寄成**：錯誤、看不懂的回覆、轉址（不跟著走，金鑰不會送到別的地方）、連不上、逾時（連讀回覆一起算，時間到真的中斷要求）。一律丟 `Error("mail_failed")`，不帶原因、信箱、內容、金鑰、驗證碼或服務說的話；這個檔送信時什麼都不印，所以要分辨是金鑰、網域還是額度，到服務的後台看。
+- **時限** 4.5 秒，比通知等的 5 秒、註冊等的 10 秒都短：外面放棄時，要求已經結束。
+- **不自己重試**，照兩邊原本的規則：驗證信由使用者按「重寄驗證碼」，通知 5 分鐘後再試。逾時的那一次服務可能其實收下了，所以可能收到兩封：驗證信以最新的一封為準，舊的驗證碼已經失效（還沒按重寄時，收到的那一封照樣能用）；通知多一封、次數重複，不影響資料。
+- **同一家壞掉，通知也寄不出來**：服務中斷、金鑰失效或額度用完時，不會有信告訴你註冊信寄不出去。還看得到的是平台記錄的 `[mail] not sent`、`[alert] not sent`，與 `iv.alerts` 裡沒歸零的次數（營運指令看不到這張表，要用資料庫擁有者查）。恢復後，下一次排程或錯誤會把累計的寄出來。
+- **額度**：免費方案一天約 100 封、每秒約 5 個要求（未核對，選方案時照官網），比我們自己的全站一天 500 封少。先用完時，申請照樣成立，畫面說「驗證信沒有寄出，請按重寄」，但再按也寄不出去，還會用掉那個 Email 的次數；要等額度恢復。當天的通知也寄不出來。
+  - 建議（還沒做，要 Sean 決定）：開放註冊前改用付費方案；要留在免費方案，就用新的 SQL 檔把全站上限降到 80，留約 20 封給通知，超過的人看到的是「請明天再試」。只在程式裡替通知留額度不夠，因為每一台各算各的。
+
+**上線要做**（Sean）
+1. 選定服務與方案，開帳號。不是 Resend 就先改 `core/mail.ts` 與它的檢查。
+2. 選寄信用的網域（建議子網域，例如 `mail.<網域>`），照服務給的內容加 DNS 紀錄（SPF、DKIM；另外加 DMARC），等後台顯示驗證通過。關掉開信與點擊追蹤。
+3. 開一把只能寄信、只限這個網域的金鑰。不經過聊天、不進 git。
+4. 決定 `MAIL_FROM` 與 `ALERT_TO`，和 `MAIL_KEY` 一起只設在正式環境，重新部署；啟動的記錄不能有 `[mail]`。信箱會交給這家服務，信的內容也可能留在它的後台：隱私說明要寫到。
+5. 試通知：趁還沒開放付款，把 `PAY_SALES` 暫時設成 `test`、重新部署，帶 `CRON_SECRET` 叫一次 `/pay/sweep`（這次會回 500），`ALERT_TO` 要收到一封 `pay_config`。改回來再部署。不另做寄測試信的指令：那要把金鑰放到自己的電腦，也試不到正式網站的設定。
+6. 試驗證信：用自己的公司 Email 註冊一次，看信到了、不在垃圾信、寄件人正確。
+
 ### 備份與還原
 總表（哪些決定會倒退、怎麼補、資料從哪裡來）、步驟與時間見 `tests/ops/RESTORE.md`。`tests/ops-restore.test.ts` 查備份與還原；`tests/ops-restore-redo.test.ts` 真的走一次：備份、做完總表每一件事、還原、補做、開放，再用每個人的身分比對，看得到的與算數的同意都不能比出事前多；`tests/ops-restore-decide.test.ts` 查誤操作、紀錄檔壞掉、連錯資料庫；`tests/ops-restore-leave.test.ts` 查刪掉、取消、等待刪除的公司與刪除後收到的錢；`tests/ops-restore-walk.test.ts` 照文件灰底的指令真的走兩遍，文件改了要一起改。真的 Neon 演練在上線前做。
 
@@ -1082,7 +1111,7 @@ idle(): Promise<void>;                                           // 所有還沒
 **上線要做**
 1. 套用 0011，再上新版。替每位營運人員開一個 `NOINHERIT`、只屬於 `iv_ops` 的登入帳號；密碼不經過聊天，也不進網站環境。
 2. 用那個帳號跑 `status`、`stuck`、`log`，再實際停一次 AI 與登記、看到畫面寫暫停、恢復。
-3. 選寄送服務，寫一個 `Sender` 接上，設 `ALERT_TO`；在正式平台上故意讓一個錯誤發生，之後不再送任何要求，確認 `iv.alerts` 有那一筆（背景工作沒有被停掉）、信收得到、內容只有代碼。
+3. 先做完「寄信服務」的「上線要做」。再在正式平台上故意讓一個錯誤發生，之後不再送任何要求，確認 `iv.alerts` 有那一筆（背景工作沒有被停掉）、信收得到、內容只有代碼。
 4. 部署平台另外設網站與 `/pay/sweep` 的存活檢查。
 5. 執行 `scripts/restore.ts install`，開只屬於 `iv_journal` 的登入帳號，排好 `journal`（建議每 5 分鐘）；故意讓它失敗一次，確認有人會知道。
 6. 照 `RESTORE.md` 在 Neon 還原一次，從 `stop` 做到 `open`，記下實際花的時間。
@@ -1144,4 +1173,4 @@ idle(): Promise<void>;                                           // 所有還沒
 
 ## 範圍
 `db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`core/legal.ts`、`core/legal-text.ts`、`app/agree/`、`app/legal/`、`scripts/`、`components/`、`next.config.mjs`、`proxy.ts`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
-`ivw:jobs`→`app/jobs/`、`core/standards.ts`；`ivw:candidates`→`app/candidates/`、`app/c/`、`core/candidates.ts`；`ivw:live`→`app/api/desk/`、`app/interviews/`、`core/live.ts`；`ivw:desktop`→`desktop/`；`ivw:score`→`app/scores/`、`core/scores.ts`；`ivw:decide`→`app/compare/`、`core/decisions.ts`；`ivw:quota`→`core/quota.ts`；`ivw:pay`→`app/pay/`、`core/pay.ts`；`ivw:signup`→`app/signup/`、`core/signup.ts`；`ivw:closing`→`app/closing/`、`core/closing.ts`，以及首頁、應徵者名單與應徵者頁連到它的連結；`ivw:ops`→`scripts/ops.ts`、`scripts/restore*`、`core/alert.ts`（沒有 `app/ops/`）。各自的測試是 `tests/<名稱>*.test.ts` 與 `tests/pages/<名稱>*.ts`，伺服器動作放在各自資料夾的 `actions.ts`。
+`ivw:jobs`→`app/jobs/`、`core/standards.ts`；`ivw:candidates`→`app/candidates/`、`app/c/`、`core/candidates.ts`；`ivw:live`→`app/api/desk/`、`app/interviews/`、`core/live.ts`；`ivw:desktop`→`desktop/`；`ivw:score`→`app/scores/`、`core/scores.ts`；`ivw:decide`→`app/compare/`、`core/decisions.ts`；`ivw:quota`→`core/quota.ts`；`ivw:pay`→`app/pay/`、`core/pay.ts`；`ivw:signup`→`app/signup/`、`core/signup.ts`；`ivw:closing`→`app/closing/`、`core/closing.ts`，以及首頁、應徵者名單與應徵者頁連到它的連結；`ivw:ops`→`scripts/ops.ts`、`scripts/restore*`、`core/alert.ts`、`core/mail.ts`（沒有 `app/ops/`）。各自的測試是 `tests/<名稱>*.test.ts` 與 `tests/pages/<名稱>*.ts`，伺服器動作放在各自資料夾的 `actions.ts`。
