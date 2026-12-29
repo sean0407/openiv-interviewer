@@ -26,7 +26,7 @@ export default async function New() {
           </label>
           <NameField />
           <label>Email<input name="email" type="email" required maxLength={254} autoComplete="off" /></label>
-          <p>姓名請填應徵者的全名。之後請 AI 整理履歷時，會用姓名和 Email 找出要遮蔽的地方。系統不會自動寄信給應徵者。</p>
+          <p>姓名請填應徵者的全名。之後請 AI 整理履歷時，會用姓名和 Email 找出要遮蔽的地方；羅馬拼音的姓名可能遮不掉。系統不會自動寄信給應徵者。</p>
           <button className="main">新增應徵者</button>
         </Form>
       )}

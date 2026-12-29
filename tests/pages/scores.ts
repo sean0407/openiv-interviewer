@@ -12,7 +12,7 @@
 //     交分後            分數不能再改；region「其他面試官」與「AI 參考分數」。分數和理由可以在這兩區裡，也可以在別處的 group「<誰>，能力 N：…」（<誰> 是面試官名字或「AI 參考」），
 //                       兩個地方這裡都一起看（otherSide、aiSide）。別人還沒交的只寫「還沒交分」。AI 那區寫明只供參考、由人決定；
 //                       每個分數旁有 AI 引用的片段（不是整句），沒有證據寫「證據不足」，引用變了寫「引用已變動」；還沒評過時有「請 AI…」按鈕；
-//                       有句子因為私人事項沒送時寫「有 n 句提到私人事項，沒有送給 AI」，請之前、之後都看得到；有「請 AI…」按鈕時要寫「程式可能會漏」；沒有應徵者的話可送時說明原因、沒有按鈕
+//                       有句子因為私人事項沒送時寫「有 n 句提到私人事項，沒有送給 AI」，請之前、之後都看得到；有「請 AI…」按鈕時要寫「兩種都可能漏…不會先讓你看過」；沒有應徵者的話可送時說明原因、沒有按鈕
 //   POST /scores/ask    用 core/ask.ts 的 askRoute，input 是 { interview }；畫面用 useAsk 與 <AskNote>
 import assert from "node:assert/strict";
 import type { Locator, Page } from "playwright";
@@ -104,7 +104,7 @@ async function scores(t: Pages) {
   t.answer("score", twice);
   await boss.goto(url);
   await region(boss, "AI 參考分數").getByText(/有 1 句提到私人事項，沒有送給 AI/).waitFor();
-  assert.match(await region(boss, "AI 參考分數").innerText(), /程式可能會漏/);
+  assert.match(await region(boss, "AI 參考分數").innerText(), /兩種都可能漏：羅馬拼音的姓名、說得含蓄的私事，可能照樣送出。按下後會直接送出，不會先讓你看過。/);
   await button(boss, "請 AI").click();
   await aiSide(boss).getByText("機器寫的祕密理由1").waitFor();
   for (const x of [QUOTES[0]!, again]) assert.equal(await aiSide(boss).getByText(x).count(), 1, `兩段都要顯示：${x}`);

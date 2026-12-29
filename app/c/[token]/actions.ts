@@ -1,6 +1,6 @@
 "use server";
 // 應徵者用自己的連結送出的動作。不看登入，只憑連結；能做什麼由 iv.invite_* 函式決定。
-import { actPublic, type Result } from "../../../core/act.ts";
+import { actPublic, isForm, NOT_FORM, type Result } from "../../../core/act.ts";
 import { answer, ITEMS, submitRequest, visit, type Answer, type Choices } from "../../../core/candidates.ts";
 import { messageOf } from "../../../core/errors.ts";
 
@@ -12,6 +12,7 @@ const WHY = new Map([
 ]);
 /** data 是送出後公司記下的狀態，不管有沒有成功都給，畫面才接得下去；讀不到就沒有。 */
 export async function choose(f: FormData): Promise<Result<Choices>> {
+  if (!isForm(f)) return NOT_FORM;
   const token = f.get("token");
   const all = ITEMS.map((item): Answer => ({ item, granted: f.has(item), seen: String(f.get(`seen_${item}`) ?? "") || null }));
   // 舊分頁沒有線上會議這一項，不能當成不同意
@@ -32,4 +33,4 @@ export async function choose(f: FormData): Promise<Result<Choices>> {
   return { ok: "已記下你的選擇。連結有效時，用同一個連結就能再改。", data: await now() };
 }
 export const request = async (f: FormData): Promise<Result> =>
-  actPublic("已提出。公司回覆後，你會在下面看到。", async (q) => { await submitRequest(q, f.get("token"), f.get("kind"), f.get("body")); });
+  !isForm(f) ? NOT_FORM : actPublic("已提出。公司回覆後，你會在下面看到。", async (q) => { await submitRequest(q, f.get("token"), f.get("kind"), f.get("body")); });
