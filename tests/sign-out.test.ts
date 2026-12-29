@@ -182,16 +182,24 @@ describe("網站", () => {
     const row = (await held()).find((r) => r.id === read(at).id)!;
     assert.ok(Math.abs(row.until.getTime() - exp - HOUR) < 5_000, `${(row.until.getTime() - exp) / 1000} 秒`);
   });
-  check("資料庫卡住沒有回應：最多等 5 秒，cookie 照樣刪掉，說只在這個瀏覽器登出", async () => {
+  check("資料庫卡住沒有回應：最多等 5 秒，cookie 照樣刪掉，說只在這個瀏覽器登出；紀錄剛好一行 sign_out_slow、不寫是誰，之後做完了不再多寫", async () => {
     const { at } = await chosen(), was = fake.ivDb, from = Date.now();
-    fake.ivDb = Promise.resolve({ end: async () => {}, tx: () => new Promise(() => {}) } as Db);
-    let stop: NodeJS.Timeout;
-    try {
-      const said = await Promise.race([leave(at), new Promise((r) => { stop = setTimeout(r, 9_000, "還在等"); })]);
-      assert.equal(said, "redirect /login?error=sign_out_partly");
-      assert.ok(Date.now() - from < 8_000);
-      assert.equal(cookie(), undefined);
-    } finally { clearTimeout(stop!); fake.ivDb = was; }
+    let go = async () => {}, stop: NodeJS.Timeout;
+    fake.ivDb = Promise.resolve({ end: async () => {}, tx: (run) => new Promise((ok, no) => { go = () => on.tx(run).then(ok as never, no); }) } as Db);
+    const slow = await quiet(async () => {
+      try {
+        const said = await Promise.race([leave(at), new Promise((r) => { stop = setTimeout(r, 9_000, "還在等"); })]);
+        assert.equal(said, "redirect /login?error=sign_out_partly");
+        assert.ok(Date.now() - from < 8_000);
+        assert.equal(cookie(), undefined);
+      } finally { clearTimeout(stop!); fake.ivDb = was; }
+    });
+    for (const secret of [read(at).id!, me, at]) assert.ok(!slow.includes(secret), "紀錄裡有登入的資料");
+    assert.deepEqual(await held(), []);
+    // 卡住的那一筆後來做完：記得進去，不再寫紀錄
+    const later = await quiet(async () => { await go(); await new Promise((r) => setTimeout(r, 50)); });
+    assert.deepEqual([(await held()).map((r) => r.id), later], [[read(at).id], ""]);
+    assert.deepEqual(slow.split("\n").filter(Boolean), ["[db] sign_out_slow"]);
   });
   check("資料庫連不上：自己的 cookie 照樣刪掉，轉到 sign_out_partly；複製的那一份真的還能用，所以不能說完全登出；紀錄不寫編號", async () => {
     const down = () => Promise.reject(Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" }));
@@ -206,6 +214,7 @@ describe("網站", () => {
       });
       fake.ivDb = Promise.resolve(on);
       for (const secret of [read(at).id!, me, at]) assert.ok(!log.includes(secret), `${what}：紀錄裡有登入的資料`);
+      assert.doesNotMatch(log, /sign_out_slow/, `${what}：馬上就失敗的不是沒有回應`);
       assert.deepEqual([await held(), await known(at)], [[], IN], what);
     }
     const says = MESSAGES.sign_out_partly ?? "";
