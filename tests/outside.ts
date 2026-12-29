@@ -6,7 +6,7 @@ import { remote } from "../core/db.ts";
 import { address, single } from "../scripts/migrate.ts";
 
 export const MARK = "iv-throwaway";
-const OTHERS = ["DATABASE_URL", "JOB_DATABASE_URL", "PAY_DATABASE_URL", "OPS_DATABASE_URL", "JOURNAL_DATABASE_URL", "RESTORE_DATABASE_URL", "MIGRATE_DATABASE_URL"];
+const OTHERS = ["DATABASE_URL", "JOB_DATABASE_URL", "PAY_DATABASE_URL", "OPS_DATABASE_URL", "JOURNAL_DATABASE_URL", "RESTORE_DATABASE_URL", "MIGRATE_DATABASE_URL", "STAGING_DATABASE_URL"];
 const CODES = ["test_url", "same_server", "connect", "test_owner", "not_empty", "shared_server", "busy"];
 /** 只有主機與埠，其他（帳號、sslmode）怎麼寫都不管。看不懂的是 null。 */
 const serverOf = (raw: string) => { try { const u = new URL(raw); u.search = ""; u.username ||= "x"; u.pathname = "/x"; return address(u.toString())?.server ?? null; } catch { return null; } };

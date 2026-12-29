@@ -252,6 +252,30 @@ test("setup：同一個群組由兩個人各給過一次：不能說做好了，
   } finally { await d.root.unsafe(`revoke iv_app from ${web}`); }
 });
 
+test("setup：同名的登入帳號已經在、群組也對，但不能切換身分（SET FALSE）：說做好了就要四個都切得成", T, async () => {
+  const d = await ready(), one = await done(d), names = LOGINS.map(([n, group]) => [new URL(one.all[n]!).username, group] as const);
+  try {
+    for (const [name, group] of names) {
+      await d.sql.unsafe(`grant ${group} to ${name} with inherit false, set false`);
+      const [m] = await d.root.unsafe("select count(*)::int as n, bool_or(set_option) as can, bool_or(inherit_option) as inherits from pg_auth_members where member = $1::regrole", [name]);
+      assert.deepEqual({ ...m }, { n: 1, can: false, inherits: false }, "這個案例沒有準備好");
+    }
+    // 權限比該有的少，不是多，所以不是 bad_login
+    const two = await done(d), bad: string[] = [];
+    for (const [n, group] of LOGINS) {
+      const sql = to(two.all[n]!);
+      assert.equal((await sql.unsafe("select 1 as ok"))[0]!.ok, 1, `${n} 連不上`);
+      await sql.begin((t) => t.unsafe(`set local role ${group}`)).catch((e: { code?: string }) => bad.push(`${n} 切不成 ${group}（${e.code}）`));
+    }
+    assert.deepEqual(bad, []);
+    // 網站自己的走法也要通
+    await site(two.all, async (on) => {
+      await as({ me: null, tenant: null }, (q) => q("select 1"), on.iv_app);
+      for (const group of ["iv_pay", "iv_job", "iv_ops"]) assert.equal((await on[group]!.tx((q) => q("select current_user::text as now")))[0]!.now, group);
+    });
+  } finally { for (const [name, group] of names) await d.sql.unsafe(`grant ${group} to ${name} with inherit false, set true`); }
+});
+
 /** 從伺服器端看，它的連線都結束了才能比對。 */
 const settled = async (d: At) => { for (let i = 0; (await d.root.unsafe("select 1 from pg_stat_activity where datname = current_database() and usename = 'iv_boss'")).length; i++) { assert.ok(i < 500, "它的連線沒有結束"); await sleep(10); } };
 /** 四個登入都還沒開過的樣子。 */

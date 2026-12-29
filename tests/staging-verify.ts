@@ -19,6 +19,7 @@ import { openPostgres } from "./quota-kit.ts";
 /** 文件灰底的指令：標籤與每一行。文件改了要先改這裡。佔位外面有沒有引號都算一樣。 */
 const STEPS: [string, string[]][] = [
   ["資料庫", ["export MIGRATE_DATABASE_URL=<測試資料庫的直接網址>", "node scripts/migrate.ts", "node scripts/migrate.ts --yes <測試資料庫的主機名>"]],
+  ["雲端", ["export TEST_DATABASE_URL=<另一個專案的直接網址>", "node tests/remote-verify.ts"]],
   ["設定", ["export STAGING_DATABASE_URL=<測試資料庫的直接網址>", "export STAGING_SITE=<測試網站的網址>", "export STAGING_EMAILS=<測試用的 Google 帳號>", "node scripts/staging.ts setup --yes <測試資料庫的主機名> <設定檔>"]],
   ["建置", ["node scripts/staging.ts build"]],
   ["雲端", ["npx vercel deploy --target=preview", "npx vercel alias set <剛部署的網址> <測試網站的主機名>"]],

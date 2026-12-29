@@ -48,7 +48,7 @@ after(async () => {
   await server?.stop();
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
-const NAMES = ["TEST_DATABASE_URL", "DATABASE_URL", "JOB_DATABASE_URL", "PAY_DATABASE_URL", "OPS_DATABASE_URL", "JOURNAL_DATABASE_URL", "RESTORE_DATABASE_URL", "MIGRATE_DATABASE_URL"];
+const NAMES = ["TEST_DATABASE_URL", "DATABASE_URL", "JOB_DATABASE_URL", "PAY_DATABASE_URL", "OPS_DATABASE_URL", "JOURNAL_DATABASE_URL", "RESTORE_DATABASE_URL", "MIGRATE_DATABASE_URL", "STAGING_DATABASE_URL"];
 beforeEach(() => { for (const x of NAMES) delete process.env[x]; });
 
 async function scratch() { const name = `scratch_${++n}`; await root.unsafe(`create database ${name} owner outsider`); return { name, url: at(name), sql: link(at(name)) }; }

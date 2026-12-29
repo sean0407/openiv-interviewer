@@ -72,7 +72,8 @@ async function login(q: Query, name: string, group: string): Promise<string> {
   // 明文送：Neon 不收雜湊過的。只有英數、底線與減號，可以直接放進去；結尾保證大小寫與數字都有
   const pass = `${randomBytes(32).toString("base64url")}Aa1`;
   await q(`${had ? "alter" : "create"} role ${name} login noinherit password '${pass}'`);
-  await q(`grant ${group} to ${name}`);
+  // 明寫：以前設過不能切換身分的，省略時會照舊
+  await q(`grant ${group} to ${name} with inherit false, set true`);
   return pass;
 }
 /** 兩家虛構公司；已經開過就不動。回傳這次有沒有開。 */

@@ -3,7 +3,7 @@
 狀態：只準備好，還沒有建立任何雲端資源。灰底的指令由 `node tests/staging-verify.ts` 在本機照走（本機 Postgres 代替 Neon、`next start` 代替 Vercel）；標了「雲端」的本機走不了。約定以 `CONTRACT.md`「測試環境」為準。
 
 - 只放虛構資料，不接正式資料庫，不用正式的任何一把密鑰。不綁付費方案。
-- 只新增三樣：Neon 專案 `opensaid-staging`、Vercel 專案 `opensaid-staging`、一個 Google OAuth 用戶端。名稱已經有人用就停手，不覆蓋。
+- 只新增三樣（另外有一個跑完測試就刪的 Neon 專案 `opensaid-verify`）：Neon 專案 `opensaid-staging`、Vercel 專案 `opensaid-staging`、一個 Google OAuth 用戶端。名稱已經有人用就停手，不覆蓋。
 - 一律部署成 Vercel 的**預覽**（`VERCEL_ENV=preview`），不是 Production。所以：
 
 | | 測試環境 | 正式 |
@@ -40,6 +40,15 @@
 export MIGRATE_DATABASE_URL='<測試資料庫的直接網址>'
 node scripts/migrate.ts
 node scripts/migrate.ts --yes <測試資料庫的主機名>
+```
+
+### 2 之後、部署之前：在 Neon 上跑隔離與並行測試（雲端）
+
+專案規定部署前一定要跑過。**要用另一個 Neon 專案**（例如 `opensaid-verify`），不能和測試環境或正式的同一個：它會在那台伺服器上開、刪資料庫與 `iv_*` 帳號。給它一個空的資料庫，用擁有者的直接網址。全過而且沒有略過才印 `VERIFY cases=N`；沒看到這一行就不要往下做。跑完把那個專案刪掉。
+
+```sh 雲端
+export TEST_DATABASE_URL='<另一個專案的直接網址>'
+node tests/remote-verify.ts
 ```
 
 ### 3. 開登入帳號、虛構公司與設定檔
