@@ -39,6 +39,26 @@ export const wire = (sql: postgres.Sql<any>): Db => ({
   all: (list) => sql.begin((t) => Promise.all(list.map(async ([text, params]) => [...(await t.unsafe(text, params as any[], params.length ? KEEP : {}))] as Row[]))) as Promise<Row[][]>,
   end: () => sql.end()
 } satisfies Wire as Wire);
+/**
+ * 切身分加一句查詢，整個交易一趟送完：鎖不會在等來回的時候還拿著，和資料庫就在旁邊時一樣。只給「切身分後只做一句」的程式用，做第二句就丟錯。
+ * 好幾句一次送，資料庫自己當成一個交易，有一句不行就全部不算；參數直接寫進句子，只收編號、數字與代碼。
+ */
+export const shot = (sql: postgres.Sql<any>): Db => ({
+  tx: async (run) => {
+    const all: string[] = [];
+    let done = false;
+    return run(async (text, params) => {
+      if (done) throw new Error("shot() 只能有一句");
+      const soon = early(text, params ?? []);
+      if (soon !== null) { all.push(soon); return []; }
+      done = true;
+      all.push(text.replace(/\$(\d+)/g, (_, i) => { const v = String((params ?? [])[Number(i) - 1]); if (!/^[\w-]+$/.test(v)) throw new Error("shot() 只收編號、數字與代碼"); return `'${v}'`; }));
+      const got = (await sql.unsafe(all.join(";\n"))) as unknown as Row[][];
+      return [...(all.length > 1 ? got.at(-1)! : (got as unknown as Row[]))];
+    });
+  },
+  end: () => sql.end()
+});
 /** 資料庫擁有者的查詢，一句一個交易。不是這裡開的（例如本機的 PGlite）就照舊開一個交易。 */
 export const one = (on: Db | (() => Db)): Query => (sql, params) => {
   const db = typeof on === "function" ? on() : on;
