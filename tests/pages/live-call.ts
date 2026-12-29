@@ -196,10 +196,12 @@ async function call(t: Pages) {
     await push(page, { interview: id, phase: "listening", way: "call", sides: { candidate: "ok", interviewer: "ok" } });
     await button(page, "停止收音").waitFor();
     assert.equal(await told.count(), 0, "都正常就不要多話");
+    let last = "";
     for (const side of ["candidate", "interviewer"]) for (const code of ["quiet", "no_permission", "no_device", "no_model", "hearing_failed"]) {
       await push(page, { sides: { candidate: "ok", interviewer: "ok", [side]: code } });
-      await until(`${side} ${code}`, async () => (await told.count()) === 1);
-      const s = await told.innerText();
+      // 等到換成這一種的說法才讀，不然讀到的可能還是上一句。只有 hearing_failed 可以和前一種（no_model）一樣
+      await until(`${side} ${code} 自己的說法`, async () => (await told.count()) === 1 && (code === "hearing_failed" || (await told.innerText()) !== last));
+      const s = last = await told.innerText();
       assert.match(s, side === "candidate" ? /應徵者|電腦的聲音/ : /你/);
       if (side === "candidate" && code !== "quiet") assert.match(s, /電腦的聲音斷了，之後的話分不出是誰說的/);
       assert.match(s, /請/, "要說怎麼辦");

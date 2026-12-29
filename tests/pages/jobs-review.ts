@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import type { Page } from "playwright";
 import type { Pages } from "../../scripts/pages-kit.ts";
-import { button, count, field, group, hold, NAMES, newJob, reply, save, versions } from "../jobs-pages-kit.ts";
+import { button, count, field, group, hold, NAMES, newJob, ready, reply, save, versions } from "../jobs-pages-kit.ts";
 import { strict } from "../pages-strict.ts";
 
 async function run(t: Pages) {
@@ -104,6 +104,7 @@ async function run(t: Pages) {
   // 職缺內容也一樣，兩邊都沒存也只問一次；存好之後就不問
   await page.goto(url);
   answer = false; asked = [];
+  await ready(page);
   await page.getByLabel("職缺內容").fill("還沒存的職缺內容");
   await away();
   await page.waitForTimeout(700);
@@ -127,6 +128,7 @@ async function run(t: Pages) {
   const second = await page.context().newPage();
   second.on("dialog", (d) => void d.accept());
   await second.goto(url);
+  await Promise.all([ready(page), ready(second)]);
   await name(1).fill("第一個人改的");
   await save(t, page, url, "第一個人改的");
   await name(1, second).fill("第二個人打的字");
