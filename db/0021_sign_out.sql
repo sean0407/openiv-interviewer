@@ -18,7 +18,7 @@ begin
   if p_id is null or p_until is null then raise exception 'refused'; end if;
   -- 過期的登入本來就不能用，不必再記。別人正在清的先跳過，兩個人同時登出才不會互相等死
   delete from iv.signed_out where id in (select s.id from iv.signed_out s where s.until <= now() for update skip locked);
-  -- 登入最久 12 小時，多留 1 小時給主機之間的時間差
+  -- 登入最久 12 小時，網站會多給 1 小時（主機之間的時間差），再久的不收
   insert into iv.signed_out (id, until) values (p_id, least(p_until, now() + interval '13 hours')) on conflict (id) do nothing;
 end $$;
 create function iv.is_signed_out(p_id uuid) returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$

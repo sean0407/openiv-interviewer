@@ -176,6 +176,23 @@ describe("網站", () => {
     } finally { await sys("update iv.memberships set active = true where account_id = $1", [other]); }
     assert.deepEqual(await known(at), OUT);
   });
+  check("紀錄留得比登入久 1 小時：資料庫的鐘快一點，也不會在登入到期前就清掉", async () => {
+    const { at } = await chosen(), exp = read(at).exp;
+    assert.equal(await leave(at), "redirect /login");
+    const row = (await held()).find((r) => r.id === read(at).id)!;
+    assert.ok(Math.abs(row.until.getTime() - exp - HOUR) < 5_000, `${(row.until.getTime() - exp) / 1000} 秒`);
+  });
+  check("資料庫卡住沒有回應：最多等 5 秒，cookie 照樣刪掉，說只在這個瀏覽器登出", async () => {
+    const { at } = await chosen(), was = fake.ivDb, from = Date.now();
+    fake.ivDb = Promise.resolve({ end: async () => {}, tx: () => new Promise(() => {}) } as Db);
+    let stop: NodeJS.Timeout;
+    try {
+      const said = await Promise.race([leave(at), new Promise((r) => { stop = setTimeout(r, 9_000, "還在等"); })]);
+      assert.equal(said, "redirect /login?error=sign_out_partly");
+      assert.ok(Date.now() - from < 8_000);
+      assert.equal(cookie(), undefined);
+    } finally { clearTimeout(stop!); fake.ivDb = was; }
+  });
   check("資料庫連不上：自己的 cookie 照樣刪掉，轉到 sign_out_partly；複製的那一份真的還能用，所以不能說完全登出；紀錄不寫編號", async () => {
     const down = () => Promise.reject(Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" }));
     const ways: Record<string, () => Promise<Db>> = {

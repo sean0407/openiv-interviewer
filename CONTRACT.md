@@ -1209,13 +1209,13 @@ checkMail(env = process.env): void;                                             
 ### 瀏覽器登出馬上失效（`db/0021_sign_out.sql`，回復檔 `db/rollback/0021_sign_out.sql`）
 登入放在 cookie 裡，以前登出只是刪掉自己的那一份；先被複製走的，到期（最久 12 小時）之前都還能用。檢查在 `tests/sign-out.test.ts`。
 - 每次登入（Google 與本機測試登入）在 `Session` 放一個隨機編號 `id`（uuid）；切換公司照抄，所以切換前後的 cookie 是同一次登入。App 換來的登入沒有，它看裝置憑證。
-- 登出時叫 `iv.sign_out(id, 到期時間)` 記進 `iv.signed_out`（只有編號與到期時間，不知道是誰的，所以沒有 `tenant_id`、不進稽核）。同一個編號再叫一次不出錯。到期時間最多記到 13 小時後；過期的在下一次有人登出時清掉。網站讀寫不了這張表，只能走 `iv.sign_out` 與 `iv.is_signed_out(id)`（stable）；沒有身分（`iv.me()` 是空的）不能叫 `sign_out`，丟 `forbidden`。
+- 登出時叫 `iv.sign_out(id, 登入到期後 1 小時)` 記進 `iv.signed_out`（只有編號與到期時間，不知道是誰的，所以沒有 `tenant_id`、不進稽核）。同一個編號再叫一次不出錯。到期時間最多記到 13 小時後；過期的在下一次有人登出時清掉。網站讀寫不了這張表，只能走 `iv.sign_out` 與 `iv.is_signed_out(id)`（stable）；沒有身分（`iv.me()` 是空的）不能叫 `sign_out`，丟 `forbidden`。
 - `core/session.ts` 每次都查，登出過的等於沒登入：頁面、表單、「停止使用」那一頁都一樣。只登出這一次的登入，同一個人在別的瀏覽器、別的電腦的照舊。
 - 上線前發的 cookie 沒有 `id`：照常能用，登出時只刪自己的那一份，最晚 12 小時全部換完。`id` 不是 uuid 的整張不認。
-- 資料庫連不上時照樣刪掉這個瀏覽器的 cookie，轉到 `/login?error=sign_out_partly`，說這個瀏覽器已經登出、但沒能通知系統，最晚 12 小時失效；不能說成完全登出。App 的登出照舊（作廢不了就丟錯）。
+- 資料庫連不上，或 5 秒內沒有回應時，照樣刪掉這個瀏覽器的 cookie，轉到 `/login?error=sign_out_partly`，說這個瀏覽器已經登出、但沒能通知系統，最晚 12 小時失效；不能說成完全登出。App 的登出照舊（作廢不了就丟錯）。
 - 登出前剛按「允許」給 App 的代碼（60 秒內、只能用一次）不受影響：那是本人要讓 App 登入。已經登入的電腦也不受影響，要到「登入的電腦」登出。
 - 還原資料庫時 `login_key` 會全部換新，所以不用另外補做。
-- **上線順序**：先套 0021 再換程式，順序反了大家都進不來；要退回時先換回舊程式，再執行回復檔。
+- **上線順序**：先套 0021 再換程式，順序反了大家都進不來。舊版程式不看登出紀錄，切換公司時還會發沒有 `id` 的 cookie，所以換好之後，舊的部署不能再連得到；要退回時先換回舊程式，再執行回復檔。
 
 ## 範圍
 `db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`core/legal.ts`、`core/legal-text.ts`、`app/agree/`、`app/legal/`、`scripts/`、`components/`、`next.config.mjs`、`proxy.ts`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。

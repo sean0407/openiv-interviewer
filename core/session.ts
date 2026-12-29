@@ -29,13 +29,11 @@ export async function finish(): Promise<boolean> {
   if (s?.device) await as(s, (q) => q("update iv.devices set revoked_at = now() where token_hash = $1 and revoked_at is null", [s.device]));
   jar.delete(COOKIE);
   if (!s || s.device || s.id === undefined) return true;
-  try {
-    await as({ me: s.me, tenant: null }, (q) => q("select iv.sign_out($1, $2)", [s.id, new Date(s.exp)]));
-    return true;
-  } catch (e) {
-    codeOf(e); // 記一行錯誤代碼
-    return false;
-  }
+  // 多留 1 小時：資料庫的鐘快一點，紀錄才不會比登入先過期
+  const kept = as({ me: s.me, tenant: null }, (q) => q("select iv.sign_out($1, $2)", [s.id, new Date(s.exp + 3600_000)])).then(() => true, (e) => { codeOf(e); return false; });
+  // 刪 cookie 要等這裡回應才送得到瀏覽器，所以資料庫卡住時不能一直等
+  let stop: NodeJS.Timeout | undefined;
+  return Promise.race([kept, new Promise<boolean>((done) => { stop = setTimeout(done, 5000, false); })]).finally(() => clearTimeout(stop));
 }
 
 /** tax：名單裡有同名的才有，用來分辨是哪一家。 */
