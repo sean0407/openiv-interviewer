@@ -2,6 +2,7 @@
 # 這次的改動要不要在 Mac 上測？把 mac=true 或 mac=false 寫進 $GITHUB_OUTPUT。
 # 改到的全部都在下面的清單裡才不用；拿不準就要。
 # 比的是這個分支和它要併入的分支之間的全部差異，不是最後一次推送。
+# 推送之後才開 PR，或 PR 改了要併入的分支，不會重新判斷：合併前用「Re-run all jobs」。
 # 這支程式與清單由 .github/test-needs-mac.py 檢查。
 
 # Mac 的編譯與測試都不讀的檔案：網站、資料庫、文件。
@@ -73,6 +74,7 @@ compare() {
   git rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}" > /dev/null || runs "沒有這個分支" "$base"
   common=$(git merge-base --all "refs/remotes/origin/$base" HEAD) || runs "沒有共同的起點" "$base"
   [[ $common =~ ^[0-9a-f]+$ ]] || runs "共同的起點不是剛好一個" "$base"
+  printf '和 %q 比：%s..%s\n' "$base" "$common" "$GITHUB_SHA"
   git diff-tree -r -z --raw --full-index --no-renames "$common" HEAD > "$work/changes" || runs "列不出改動"
   while IFS= read -r -d '' meta; do
     IFS= read -r -d '' path || runs "看不懂的改動清單"
@@ -120,4 +122,4 @@ esac
 
 for base in "${bases[@]}"; do compare "$base"; done
 answer=false
-printf '不用 Mac：改到的都和它無關，比的是 %q\n' "${bases[@]}"
+printf '不用 Mac：改到的都和它無關\n'
