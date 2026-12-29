@@ -71,10 +71,11 @@ const Note = ({ said, children }: { said: Said; children?: ReactNode }) =>
   said.error || said.ok ? <div className={`note asking ${said.error ? "bad" : "ok"}`}><p role={said.error ? "alert" : "status"}>{said.error ?? said.ok}</p>{children}</div> : null;
 
 /** key 讓欄位在調整順序時跟著自己的內容走 */
-type Item = Skill & { key: number; open: boolean };
+/** seen：這次打開頁面之後展開過 */
+type Item = Skill & { key: number; open: boolean; seen: boolean };
 const plain = (items: Item[]): Skill[] => items.map(({ name, description, questions, levels }) => ({ name, description, questions, levels }));
 /** 一次放進來的（打開頁面、AI 填入）只展開第一項，才看得完全部有哪些 */
-const items = (skills: Skill[], from = 0): Item[] => skills.map((s, i) => ({ ...s, key: from + i, open: i === 0 }));
+const items = (skills: Skill[], from = 0): Item[] => skills.map((s, i) => ({ ...s, key: from + i, open: i === 0, seen: i === 0 }));
 /** 刪掉的東西原本在哪裡：key 是哪一項能力的題目，null 是整項能力 */
 type Undo = { key: number | null; at: number; say: string; back: () => void };
 /** AI 填入之後留著另一份，兩份可以來回換。ai：畫面上是 AI 那份；other 是沒在畫面上的，原本是空的就沒有 */
@@ -156,11 +157,11 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, noAi }: {
   };
   const add = () => {
     const key = keys.current++;
-    reshape(() => setList((l) => [...l, { key, open: true, name: "", description: "", questions: [""], levels: ["", "", "", "", ""] }]), spot(key, "name", null));
+    reshape(() => setList((l) => [...l, { key, open: true, seen: true, name: "", description: "", questions: [""], levels: ["", "", "", "", ""] }]), spot(key, "name", null));
   };
   const remove = (i: number) => {
     const gone = list[i]!;
-    const back = () => reshape(() => setList((l) => [...l.slice(0, i), { ...gone, open: true }, ...l.slice(i)]), spot(gone.key, "name", null));
+    const back = () => reshape(() => setList((l) => [...l.slice(0, i), { ...gone, open: true, seen: true }, ...l.slice(i)]), spot(gone.key, "name", null));
     reshape(() => {
       setList((l) => l.filter((s) => s.key !== gone.key));
       setUndo({ key: null, at: i, say: `已刪除「${gone.name.trim() || "沒有名稱的能力"}」。`, back });
@@ -206,8 +207,9 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, noAi }: {
       const now = dirty ? await store() : board;
       if (!now) return;
       const odd = now.warnings.length ? `目前有 ${now.warnings.length} 處提到和工作無關的個人事項，建議先改。\n` : "沒有自動提醒不代表沒問題，請確認已經有人看過每一題。\n";
+      const unseen = list.filter((s) => !s.seen).length;
       // 沒填完的一定定不了，不用先問，直接讓伺服器指出是哪一格
-      if (!left && !await asked(`${odd}定案後這一版就不能再改，要調整得開新版本。確定要定案嗎？`)) return;
+      if (!left && !await asked(`${unseen ? `還有 ${unseen} 項這次還沒打開看過。\n` : ""}${odd}定案後這一版就不能再改，要調整得開新版本。確定要定案嗎？`)) return;
       if (latest.current !== text) return say({ error: "剛才內容又有變動，還沒有定案。請看過後再按一次定案。" });
       ask.cancel();
       const r = await send(settleStandard, now.rev);
@@ -230,7 +232,7 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, noAi }: {
   const goTo = () => {
     const [to] = marked;
     if (!to) return;
-    flushSync(() => edit(to.key, () => ({ open: true })));
+    flushSync(() => edit(to.key, () => ({ open: true, seen: true })));
     focus(to.id);
   };
   const field = (i: number, part: Problem["part"], index: number | null, label: ReactNode, value: string, extra?: ReactNode) => {
@@ -256,7 +258,7 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, noAi }: {
   /** 存的時候已經被別人改過：要重新整理才能再改，先讓人把自己寫的帶走 */
   const lost = status.error === messageOf("changed");
   const copy = () => navigator.clipboard.writeText(words(skills)).then(() => setCopied("yes"), () => setCopied("no"));
-  const foldAll = (open: boolean) => setList((l) => l.map((s) => ({ ...s, open })));
+  const foldAll = (open: boolean) => setList((l) => l.map((s) => ({ ...s, open, seen: s.seen || open })));
 
   const shown = ask.busy || ask.ready ? null : filled; // 正在等或正在選的時候，先只講那一件事
 
@@ -286,7 +288,7 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, noAi }: {
             <div role="group" aria-labelledby={`title-${s.key}`} className={css.skill}>
               <div className={css.top}>
                 <h3 id={`title-${s.key}`}>能力 {i + 1}{s.name.trim() && `：${s.name}`}</h3>
-                <button type="button" aria-expanded={s.open} onClick={() => edit(s.key, (x) => ({ open: !x.open }))}>{s.open ? "收合" : "展開"}</button>
+                <button type="button" aria-expanded={s.open} onClick={() => edit(s.key, (x) => ({ open: !x.open, seen: true }))}>{s.open ? "收合" : "展開"}</button>
               </div>
               <div className={css.tools}>
                 {/* 收合時，裡面有什麼要處理在這裡看得到；展開後就看欄位旁邊的 */}

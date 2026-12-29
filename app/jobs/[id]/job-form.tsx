@@ -26,7 +26,7 @@ export function JobForm({ job }: { job: Pick<Job, "id" | "title" | "description"
     <details className={css.fold} open={open} suppressHydrationWarning>
       <summary>
         <h2>職缺內容</h2>
-        <span className={css.some}>{now.description.trim().slice(0, 200)}</span>
+        <span className={css.some} aria-hidden="true">{now.description.trim().slice(0, 200)}</span>
         {dirty && <span className={`chip draft ${css.dirty}`}>還沒儲存</span>}
         <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6" /></svg>
       </summary>
