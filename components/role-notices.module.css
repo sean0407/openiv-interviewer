@@ -1,0 +1,7 @@
+.box h2 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.box ul { display: grid; gap: var(--s3); margin: 0; padding: 0; list-style: none; }
+.box li { overflow-wrap: anywhere; }
+.box ul > li + li { padding-top: var(--s3); border-top: 1px solid var(--line); }
+.box ol { margin: var(--s2) 0 0; padding-left: 1.5em; }
+.when { font-size: var(--fs-sm); }
+.box summary { min-height: 44px; align-content: center; cursor: pointer; }

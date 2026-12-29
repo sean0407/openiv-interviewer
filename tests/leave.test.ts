@@ -69,7 +69,7 @@ describe("誰能做", () => {
       "update iv.tenants set status = 'deleting'", "update iv.tenants set status = 'active'", "select * from iv.leave_run()", `select iv.leave_purge('${x.tenant}', 1)`, `select iv.leave_company('${x.tenant}')`, `select iv.leave_person('${x.tenant}', '${x.meet.candidate}', '${x.admin.me}')`, `select iv.tax_mark('1', '${KEY}')`, `select iv.leave_stuck('${x.tenant}')`])
       assert.equal(await outcome(k.run(x.admin, (q) => q(sql))), "forbidden", sql);
     const can = await k.sys("select p.proname from pg_proc p where p.pronamespace = 'iv'::regnamespace and p.prorettype <> 'trigger'::regtype and has_function_privilege('iv_job', p.oid, 'execute') order by 1");
-    assert.deepEqual(can.map((r) => r.proname), ["closing_run", "leave_run"]);
+    assert.deepEqual(can.map((r) => r.proname), ["closing_run", "leave_run", "role_mail_all", "role_mail_sent"]);
     for (const t of ["leavings", "leave_exports", "tenants", "audit"]) assert.equal(await outcome(k.job().tx((q) => q(`select 1 from iv.${t}`))), "forbidden", t);
   });
 });

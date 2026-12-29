@@ -1238,6 +1238,18 @@ checkMail(env = process.env): void;                                             
 - 還原資料庫時 `login_key` 會全部換新，所以不用另外補做。
 - **上線順序**：先套 0021 再換程式，順序反了，剛登入的人都進不來（還帶著舊 cookie 的人照常）。0021 只加東西：套用之後、還沒換程式的那段時間，舊版照常登入、登出、切換公司，新舊兩版的 cookie 也互相讀得懂。舊版程式不看登出紀錄，切換公司時還會發沒有 `id` 的 cookie，所以換好之後，舊的部署不能再連得到；要退回時先換回舊程式，再執行回復檔。
 
+### 人員變動通知（`db/0023_role_notices.sql`，回復檔 `db/rollback/0023_role_notices.sql`）
+管理員平常看不到應徵者，但可以加一個自己的第二個帳號、設成負責人，就看得到。系統認不出誰是分身，所以不猜：一律留紀錄並通知別人。檢查在 `tests/role-notices.test.ts`、`tests/pages/role-notices.ts`。
+- **什麼時候**：管理員把人加進職缺、把成員改成負責人；設定或取消公司管理員（加入成員時就勾管理員也算）；**移除負責人或把負責人改成面試官，不管是誰做的**（分身當上負責人之後自己趕走原來的，也躲不掉）。動自己的不算（自己開職缺、自己退出）；負責人自己加面試官、移除面試官不算；註冊與營運工具沒有登入身分，各有自己的紀錄。
+- **由資料庫的觸發器做**（`iv.note_role`），和那次變動同一個交易：直接改資料也有，通知寫不進去，變動也不成立。
+- **通知誰**：當時其他啟用中的管理員，加上這個職缺當時的負責人（只看負責人的身分，不看還能不能招募、有沒有停用：先關掉權限、先停用再換人都躲不過，重新啟用後看得到）。動手的人不算，被加的人也不算；被拿掉的負責人或管理員要收到。收件人當時就記在 `iv.role_notice_people`，之後被移出職缺也看得到；停用或離開公司的人照現有規則登不進來，就看不到。
+- **沒有別人可通知**：照樣可以做，紀錄留著（`alone`），畫面照實說「目前沒有別人可通知」。之後加入的管理員與這個職缺的負責人看得到，動手的人與被加的人看不到。
+- **內容**：誰、什麼時候、把誰、哪個職缺、原本和後來的身分。人寫姓名與 Email（姓名改得掉，Email 改不了）。沒有應徵者或面試內容。
+- **看得到、改不掉**：兩張表網站身分完全沒有權限，只能走 `iv.my_role_notices()`、`iv.see_role_notices(編號)`（只記我看過了）、`iv.role_told()`（這個交易通知了幾個人：`null` 不用通知、0 沒有別人）。
+- **畫面**（`core/roles.ts`、`components/role-notices.tsx`）：首頁列出給我的；職缺頁只列這個職缺的；成員頁給管理員。同一個人對同一人、同一職缺的連續動作合成一則，寫次數與最後的身分，展開看得到每一步（最多最近 200 步）的時間與前後身分；洗不掉別則；中間當過負責人或管理員的一定要寫出來，「加入又移除」不能看起來像沒事。按「知道了」才算看過；有新動作就又變回沒看過。
+- **寄信**：做完之後寄（`iv.role_mail_mine()`，只領得到自己公司、自己剛動的），沒寄成或還不能寄的由每天的 `/closing/sweep` 補（`iv.role_mail_all()`，只給 `iv_job`）。同一位收件人一小時最多一封（還在寄的時候也不再寄），一封寫完還沒寄的全部；看過的、超過 3 天的不寄。寄信失敗不影響變動。還沒有寄信服務時只在網站裡看得到。
+- **已知限制**：分身先被設成管理員，也會變成收件人。公司只有一位管理員、這個職缺又沒有別的負責人時，當下沒有人收到。停用、啟用與招募權限本身不通知：重新啟用一個早就停用的管理員或負責人，沒有新的通知（當初設定時有）。姓名是管理員填的，分身可以叫任何名字，要看 Email。還原資料庫之後，還原點之後的通知不會回來。
+
 ## 範圍
 `db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`core/legal.ts`、`core/legal-text.ts`、`app/agree/`、`app/legal/`、`scripts/`、`components/`、`next.config.mjs`、`proxy.ts`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。
 `ivw:jobs`→`app/jobs/`、`core/standards.ts`；`ivw:candidates`→`app/candidates/`、`app/c/`、`core/candidates.ts`；`ivw:live`→`app/api/desk/`、`app/interviews/`、`core/live.ts`；`ivw:desktop`→`desktop/`；`ivw:score`→`app/scores/`、`core/scores.ts`；`ivw:decide`→`app/compare/`、`core/decisions.ts`；`ivw:quota`→`core/quota.ts`；`ivw:pay`→`app/pay/`、`core/pay.ts`；`ivw:signup`→`app/signup/`、`core/signup.ts`；`ivw:closing`→`app/closing/`、`core/closing.ts`，以及首頁、應徵者名單與應徵者頁連到它的連結；`ivw:ops`→`scripts/ops.ts`、`scripts/restore*`、`core/alert.ts`、`core/mail.ts`（沒有 `app/ops/`）。各自的測試是 `tests/<名稱>*.test.ts` 與 `tests/pages/<名稱>*.ts`，伺服器動作放在各自資料夾的 `actions.ts`。
