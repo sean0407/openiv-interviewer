@@ -66,6 +66,11 @@ export function leaveKit(on: () => Db, app?: () => Db) {
     if ((await sys("select to_regclass('iv.tax_claims') is not null as ok"))[0]!.ok) await f.add("tax_claims", { ...t, tax_id: taxId(), reserved: false, closed_at: new Date() });
     // db/0020_ai_running.sql 套用之後才有：正在跑的一次
     if ((await sys("select to_regclass('iv.ai_running') is not null as ok"))[0]!.ok) await run(iv, (q) => q("select iv.ai_start(gen_random_uuid())"));
+    // db/0023_role_notices.sql 套用之後才有：一則人員變動通知與它的收件人
+    if ((await sys("select to_regclass('iv.role_notices') is not null as ok"))[0]!.ok) {
+      const notice = (await f.add("role_notices", { ...t, actor: admin.me, account_id: lead.me, job_id: first, was: "none", now: "lead", alone: false })).id;
+      await f.add("role_notice_people", { ...t, notice_id: notice, account_id: second.me });
+    }
     // 要求過又取消的一次、匯出過一次
     await asks(x); await run(admin, l.cancel); await run(admin, (q) => l.makeExport(q, name));
     return x;

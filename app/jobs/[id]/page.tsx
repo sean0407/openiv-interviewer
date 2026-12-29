@@ -1,10 +1,13 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Form } from "../../../components/form.tsx";
+import { RoleNotices } from "../../../components/role-notices.tsx";
+import { Said, SaidForm } from "../../../components/said.tsx";
 import { Shell } from "../../../components/shell.tsx";
 import { ai, aiStopped } from "../../../core/ai.ts";
 import { UserError } from "../../../core/errors.ts";
 import * as h from "../../../core/hiring.ts";
+import { group, list as moved } from "../../../core/roles.ts";
 import { context } from "../../../core/session.ts";
 import { onJob } from "../../../core/scores.ts";
 import { board as standards } from "../../../core/standards.ts";
@@ -19,9 +22,9 @@ import { Standard } from "./standard.tsx";
 export default async function Job({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const { run, here, who } = await context();
-  const { job, team, people, board, has } = await run(async (q) => {
+  const { job, team, people, board, has, roles } = await run(async (q) => {
     const job = await h.job(q, id);
-    return { job, team: await h.team(q, id), people: await h.people(q), board: await standards(q, id), has: job.lead ? await onJob(q, id) : null };
+    return { job, team: await h.team(q, id), people: await h.people(q), board: await standards(q, id), has: job.lead ? await onJob(q, id) : null, roles: group((await moved(q)).filter((n) => n.job_id === job.id)) };
   })
     .catch((e) => { if (e instanceof UserError) notFound(); throw e; });
   const noAi = ai() === null ? "目前沒有 AI 可用" : job.lead && await aiStopped(who) ? "AI 目前暫停使用" : null;
@@ -31,17 +34,19 @@ export default async function Job({ params }: { params: Promise<{ id: string }> 
   const members = staffs && (
     <section className="card">
       <h2>面試成員</h2>
+      <Said>
       <ul className="people">
         {team.map((t) => (
           <li key={t.account_id}>
             <div className="who"><strong>{t.name}</strong><span>{t.email}</span><span className="meta"><span className="chip">{t.lead ? "負責人" : "面試官"}</span>{!t.active && <span className="chip closed">已停用</span>}</span></div>
-            <Form action={unassign} className="end" label={`移除 ${t.name}`}>
+            <SaidForm action={unassign} className="end" label={`移除 ${t.name}`}>
               <input type="hidden" name="job" value={job.id} /><input type="hidden" name="account" value={t.account_id} />
               <button>移除</button>
-            </Form>
+            </SaidForm>
           </li>
         ))}
       </ul>
+      </Said>
       {free.length > 0 ? (
         <Form action={assign} className="row">
           <input type="hidden" name="job" value={job.id} />
@@ -59,6 +64,7 @@ export default async function Job({ params }: { params: Promise<{ id: string }> 
       {has ? (
         <>
           {step && <Next step={step} />}
+          <RoleNotices groups={roles} />
           <Blocks key={job.id} first={step?.first ?? "about"} parts={{
             about: <section className="card"><JobForm job={{ id: job.id, title: job.title, description: job.description, version: job.version }} /></section>,
             standard: <Standard job={job.id} first={board} noAi={noAi} />,
@@ -78,6 +84,7 @@ export default async function Job({ params }: { params: Promise<{ id: string }> 
         </>
       ) : (
         <>
+          <RoleNotices groups={roles} />
           <section className="card">
             <h2>職缺內容</h2>
             <p className="long">{job.description || "還沒有內容。"}</p>

@@ -7,7 +7,7 @@ import css from "./job.module.css";
 export type Part = "about" | "standard" | "status" | "team";
 type Step = { say: string; go?: readonly [string, string]; first: Part };
 
-export function stepOf(job: Pick<Job, "id" | "description" | "status">, settled: boolean, { people, scored }: { people: boolean; scored: boolean }): Step | null {
+export function stepOf(job: Pick<Job, "id" | "description" | "status">, settled: boolean, { people, active, scored }: { people: boolean; active: boolean; scored: boolean }): Step | null {
   const compare = ["比較應徵者", `/compare/${job.id}`] as const;
   if (job.status === "closed") return scored ? { say: "這個職缺已結案，決定與紀錄還看得到。", go: compare, first: "about" } : null;
   if (scored) return { say: "已經有分數了，可以比較應徵者，再由人決定。", go: compare, first: "about" };
@@ -16,6 +16,7 @@ export function stepOf(job: Pick<Job, "id" | "description" | "status">, settled:
   const add = people ? undefined : ["新增應徵者", "/candidates/new"] as const; // 準備中也能新增，和狀態無關
   if (job.status !== "open") return { say: `開始面試了，就把狀態改成「${STATUS.open}」。`, go: add, first: "status" };
   if (add) return { say: "新增第一位應徵者。", go: add, first: "about" };
+  if (!active) return { say: `沒有進行中的應徵者了。還要找人就新增，不用了就把狀態改成「${STATUS.closed}」。`, go: ["新增應徵者", "/candidates/new"], first: "status" };
   return { say: "安排面試，結束後各自評分。", go: ["安排面試", "/interviews"], first: "about" };
 }
 
