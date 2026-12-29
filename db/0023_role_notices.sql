@@ -113,13 +113,16 @@ language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
 #variable_conflict use_column
 declare v_now timestamptz; v_to text[];
 begin
+  -- 挑到的人可能剛被另一邊領走，這時領到 0 件：再挑一次，不然網站與排程會以為全部寄完了
+  for i in 1..5 loop
   -- 先鎖住收件人，再用新的一句重新看：兩邊同時領，才不會各寄一封給同一位。別人正在領的這次先跳過
   select array_agg(m.tenant_id || ':' || m.account_id) into v_to from (select m.tenant_id, m.account_id from iv.memberships m join iv.tenants t on t.id = m.tenant_id where m.active and t.status = 'active' and (p_tenant is null or m.tenant_id = p_tenant)
     and exists (select 1 from iv.role_notice_people p join iv.role_notices n on n.id = p.notice_id where p.tenant_id = m.tenant_id and p.account_id = m.account_id and p.mailed_at is null and p.seen_at is null
       and n.at > clock_timestamp() - interval '3 days' and (p_actor is null or n.actor = p_actor))
-    and not exists (select 1 from iv.role_notice_people o where o.tenant_id = m.tenant_id and o.account_id = m.account_id
+    and not exists (select 1 from iv.role_notice_people o where o.tenant_id = m.tenant_id and o.account_id = m.account_id and o.mail_tried_at is not null
       and (o.mailed_at > clock_timestamp() - interval '1 hour' or (o.mailed_at is null and o.mail_tried_at > clock_timestamp() - interval '5 minutes')))
     order by (select max(o.mail_tried_at) from iv.role_notice_people o where o.tenant_id = m.tenant_id and o.account_id = m.account_id and o.mailed_at is null) nulls first, m.tenant_id, m.account_id limit least(p_limit, 200) for no key update of m skip locked) m;
+  exit when v_to is null;
   v_now := clock_timestamp();
   return query with took as (update iv.role_notice_people p set mail_tried_at = v_now from iv.role_notices n
       where n.id = p.notice_id and p.tenant_id || ':' || p.account_id = any (v_to) and (p_tenant is null or p.tenant_id = p_tenant)
@@ -131,6 +134,8 @@ begin
       join iv.memberships m on m.tenant_id = k.tenant_id and m.account_id = k.account_id
       join iv.memberships a on a.tenant_id = k.tenant_id and a.account_id = n.actor join iv.memberships w on w.tenant_id = k.tenant_id and w.account_id = n.account_id
       left join iv.jobs j on j.id = n.job_id order by m.email, n.at, n.id;
+  exit when found;
+  end loop;
 end $$;
 -- 網站只領得到自己公司、自己剛通知到的那幾位；全部公司的只給每天的排程（iv_job）
 create function iv.role_mail_mine(p_limit integer default 200) returns table (notice_id uuid, account_id uuid, mail_to text, company text, at timestamptz, actor_name text, actor_email text, name text, email text, job_title text, was text, now text) language sql volatile security definer set search_path = pg_catalog, pg_temp as $$ select * from iv.role_mail(iv.tenant(), iv.me(), p_limit) where iv.member() $$;

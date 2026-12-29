@@ -313,6 +313,16 @@ describe("沒有別人可通知", () => {
     assert.equal((await knows(later)).find((n) => n.account_id === c.x.me)!.seen, false);
   });
 
+  check("按掉一則本來不是寄給他的 alone 通知之後，緊接著寄給他的照樣寄得到", async () => {
+    await quiet();
+    const c = await lonely(), b = await join_(c.a, c.email("b"), true, false);
+    const [n] = await knows(b);
+    assert.equal(n!.alone, true);
+    await see(b, [n!.id]);
+    await put(c.a, c.job, c.y, true);
+    assert.ok((await all()).some((r) => r.account_id === b.me), "按掉通知被當成一小時內寄過信");
+  });
+
   check("alone 的通知只看負責人身分：招募權限被關掉的負責人也看得到", async () => {
     const c = await lonely();
     await put(c.a, c.job, c.y, true);
@@ -857,6 +867,20 @@ describe("寄信：core/roles.ts 的 deliver", () => {
     for (const has of [`甲${pua}公司`, `王${pua}管理`, `林${pua}同事`, `門市${pua}主管`]) assert.ok(text.includes(has), has);
   });
 
+  coreCheck("姓名、職缺名、公司名裡一長串空白（全形或半形）縮成一個：不能把後面的字推到下一行假裝是系統寫的", async () => {
+    await quiet();
+    const c = await basic(), s = post(), wide = "\u3000".repeat(20), thin = " ".repeat(20), mixed = " \u3000\u00a0".repeat(6);
+    await sys("update iv.tenants set name = $2 where id = $1", [c.tenant, `甲${wide}公司`]);
+    await sys("update iv.memberships set name = case account_id when $2::uuid then $4 else $5 end where tenant_id = $1 and account_id in ($2::uuid, $3::uuid)", [c.tenant, c.a.me, c.i.me, `王${thin}管理`, `林${mixed}同事`]);
+    await sys("update iv.jobs set title = $2 where id = $1", [c.job, `門市${wide}${thin}主管`]);
+    await put(c.a, c.job, c.i, true);
+    assert.equal(await deliverAll(s), 2);
+    for (const m of s.mails) {
+      for (const has of ["甲 公司", "王 管理", "林 同事", "門市 主管"]) assert.ok(m.text.includes(has), `${has}：${JSON.stringify(m.text)}`);
+      assert.doesNotMatch(m.text.replaceAll("\n", "|"), /\s{2,}|\u3000/);
+    }
+  });
+
   coreCheck("Email 裡看不見的控制字元也不能照樣寫進信", async () => {
     await quiet();
     const c = await basic(), s = post();
@@ -944,6 +968,84 @@ test("兩邊同時領（真的 Postgres、兩條連線）：不會寄兩次，�
       const got = (await Promise.all(Array.from({ length: 8 }, () => as(NOBODY, take, pg.app)))).flat().map((r) => `${r.notice_id} ${r.account_id}`);
       assert.equal(new Set(got).size, got.length, "重複");
       assert.equal(got.length, (await own("select 1 from iv.role_notice_people")).length, "漏掉");
+    }
+  } finally { await pg.close(); }
+});
+
+// ---- 一次領一位（deliver 的領法），兩邊同時 ----
+/** 一家公司、n 位收件人各有一件還沒寄；a 是動手的人。 */
+async function queue(pg: Awaited<ReturnType<typeof openPostgres>>, n: number) {
+  const tag = randomUUID().slice(0, 8);
+  const { tenant, ids } = await openCompany(pg.owner, `排隊虛構公司${tag}`, [{ email: `a@${tag}.test`, name: "甲", admin: true }, ...Array.from({ length: n }, (_, k) => ({ email: `r${k}@${tag}.test`, name: "收件人", admin: true })), { email: `x@${tag}.test`, name: "丙" }]);
+  const a = { me: ids[0]!, tenant }, x = ids.at(-1)!;
+  await as(a, (q) => q("update iv.memberships set is_admin = true where account_id = $1", [x]), pg.app);
+  return { a, tenant };
+}
+
+test("一次領一位時，挑到的人剛被另一邊領走：要再挑一次，不能回空的（真的 Postgres）", { timeout: 180_000 }, async () => {
+  need();
+  const pg = await openPostgres();
+  try {
+    await pg.owner.tx((q) => q("grant iv_job to iv_login"));
+    await queue(pg, 3);
+    // 只在這個測試資料庫：挑人的那一句掃到第一列時停住等一把鎖，這時它看到的已經是舊的
+    await pg.owner.tx((q) => q(`create function public.test_pause(uuid) returns boolean language plpgsql volatile as $$
+      begin if current_setting('test.pause', true) = 'on' then perform set_config('test.pause', 'off', true); perform pg_advisory_xact_lock(4242); end if; return true; end $$`));
+    await pg.owner.tx(async (q) => {
+      const body = (await q("select pg_get_functiondef('iv.role_mail(uuid,uuid,integer)'::regprocedure) as f"))[0]!.f as string, at = "where m.active and t.status = 'active'";
+      assert.equal(body.split(at).length, 2, "挑人的那一句改寫法了，這個檢查要跟著改");
+      await q("set local role iv_owner");
+      await q(body.replace(at, "where public.test_pause(m.account_id) and m.active and t.status = 'active'"));
+    });
+    const take = async (q: Query) => { await q("set local role iv_job"); return q("select account_id from iv.role_mail_all(1)"); };
+    let release!: () => void, ready!: () => void;
+    const gate = new Promise<void>((r) => { release = r; }), held = new Promise<void>((r) => { ready = r; });
+    const holder = pg.owner.tx(async (q) => { await q("select pg_advisory_xact_lock(4242)"); ready(); await gate; });
+    let late: Promise<Row[]> | undefined, first: Row[] = [];
+    try {
+      await held;
+      late = as(NOBODY, async (q) => { await q("set local test.pause = 'on'"); return take(q); }, pg.app);
+      for (let n = 0; !(await pg.root`select 1 from pg_locks where locktype = 'advisory' and not granted`).length; n++) { assert.ok(n < 300, "第二邊沒有停在挑人的途中"); await new Promise((r) => setTimeout(r, 10)); }
+      first = await as(NOBODY, take, pg.app);
+    } finally { release(); await holder; }
+    const second = await late!;
+    assert.equal(first.length, 1);
+    assert.equal(second.length, 1, "還有兩位沒人領，卻回空的：呼叫的人會以為寄完了");
+    assert.notEqual(second[0]!.account_id, first[0]!.account_id);
+  } finally { await pg.close(); }
+});
+
+test("兩邊並行、每次領一位：拿到空的時沒有漏著沒人領的，每一位剛好領到一次（真的 Postgres）", { timeout: 180_000 }, async () => {
+  need();
+  const pg = await openPostgres();
+  try {
+    await pg.owner.tx((q) => q("grant iv_job to iv_login"));
+    for (let round = 0; round < 8; round++) {
+      const { a, tenant } = await queue(pg, 25);
+      const untried = async () => (await pg.owner.tx((q) => q("select count(distinct account_id)::int as n from iv.role_notice_people where tenant_id = $1 and mail_tried_at is null", [tenant])))[0]!.n as number;
+      const got: string[] = [], wrong: string[] = [];
+      let busy = 0;
+      const side = async (who: Who, take: (q: Query) => Promise<Row[]>) => {
+        for (let k = 0; k < 100; k++) {
+          busy += 1;
+          let rows: Row[];
+          try { rows = await as(who, async (q) => { const r = await take(q); await new Promise((ok) => setTimeout(ok, Math.random() * 3)); return r; }, pg.app); } finally { busy -= 1; }
+          if (rows.length) { got.push(...new Set(rows.map((r) => r.account_id as string))); continue; }
+          // 沒人領的最多只能是別人正拿在手上、還沒提交的那幾位
+          const others = busy, left = await untried();
+          if (left > others) wrong.push(`拿到空的，卻還有 ${left} 位沒領（別人手上最多 ${others} 位）`);
+          return;
+        }
+      };
+      await Promise.all([
+        side(a, (q) => q("select account_id from iv.role_mail_mine(1)")),
+        side(NOBODY, async (q) => { await q("set local role iv_job"); return q("select account_id from iv.role_mail_all(1)"); })
+      ]);
+      assert.deepEqual(wrong, [], `第 ${round} 輪`);
+      assert.equal(new Set(got).size, got.length, "有人被領了兩次");
+      assert.deepEqual([got.length, await untried()], [25, 0], `第 ${round} 輪`);
+      // 下一輪是另一家公司；這一家的當作寄過很久了，排程才不會領到
+      await pg.owner.tx((q) => q("update iv.role_notice_people set mailed_at = now() - interval '2 days', mail_tried_at = now() - interval '2 days'"));
     }
   } finally { await pg.close(); }
 });

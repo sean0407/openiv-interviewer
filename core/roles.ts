@@ -52,8 +52,8 @@ export const change = (n: Pick<Notice, "was" | "now" | "job_id">): string =>
 
 type Mail = { to: string; subject: string; text: string };
 type Due = Omit<Notice, "id" | "actor" | "alone" | "seen" | "job_id" | "account_id"> & { notice_id: string; account_id: string; mail_to: string; company: string };
-/** 姓名、Email、公司、職缺名稱是人填的：換行與看不見的控制字元換成空白，信裡才不會多出一段像是系統寫的話。 */
-const line = (s: string) => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ");
+/** 姓名、Email、公司、職缺名稱是人填的：換行、看不見的控制字元、一長串空白都換成一個空白，信裡才不會多出一段像是系統寫的話。 */
+const line = (s: string) => s.replace(/[\p{Cc}\p{Cf}\p{Z}]+/gu, " ");
 const time = (d: Date) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei", dateStyle: "short", timeStyle: "short" }).format(d);
 /** 只有公司、誰、什麼時候、把誰、職缺與身分。沒有應徵者或面試的內容。 */
 const letter = (to: string, mine: Due[]): Mail => ({
