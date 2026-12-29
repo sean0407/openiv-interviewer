@@ -23,7 +23,7 @@ const One = memo(function One({ line: l, speaker, fix }: { line: Said; speaker: 
     <div data-line={l.client_id} className={`${css.line} ${css[speaker]}`}>
       <div className={css.by}>
         {fix ? (
-          <select aria-label="這句是誰說的" value={speaker} onChange={(e) => fix(l.client_id, e.target.value as Speaker)}>
+          <select aria-label="這句是誰說的" autoComplete="off" value={speaker} onChange={(e) => fix(l.client_id, e.target.value as Speaker)}>
             {Object.entries(SPEAKER).map(([v, name]) => <option key={v} value={v}>{name}</option>)}
           </select>
         ) : <strong>{SPEAKER[speaker]}</strong>}

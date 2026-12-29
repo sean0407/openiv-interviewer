@@ -1,6 +1,7 @@
 // 每個頁面與動作都從 context() 取身分。帳號、公司是否還有效，每次都重新查，停用立刻生效。
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { after } from "next/server.js";
 import { cache } from "react";
 import { as, type Query } from "./db.ts";
 import { codeOf, UserError } from "./errors.ts";
@@ -31,9 +32,10 @@ export async function finish(): Promise<boolean> {
   if (!s || s.device || s.id === undefined) return true;
   // 多留 1 小時：資料庫的鐘快一點，紀錄才不會比登入先過期
   const kept = as({ me: s.me, tenant: null }, (q) => q("select iv.sign_out($1, $2)", [s.id, new Date(s.exp + 3600_000)])).then(() => true, (e) => { codeOf(e); return false; });
+  try { after(kept); } catch { /* 不在要求裡 */ }
   // 刪 cookie 要等這裡回應才送得到瀏覽器，所以資料庫卡住時不能一直等
   let stop: NodeJS.Timeout | undefined;
-  return Promise.race([kept, new Promise<boolean>((done) => { stop = setTimeout(done, 5000, false); })]).finally(() => clearTimeout(stop));
+  return Promise.race([kept, new Promise<boolean>((done) => { stop = setTimeout(() => { console.error("[db] sign_out_slow"); done(false); }, 5000); })]).finally(() => clearTimeout(stop));
 }
 
 /** tax：名單裡有同名的才有，用來分辨是哪一家。 */

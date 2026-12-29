@@ -18,7 +18,7 @@ export function Many({ list }: { list: One[] }) {
         {list.map((p) => (
           <li key={p.id}>
             <div className={css.pick}>
-              <label><input type="checkbox" name="candidate" value={p.id} checked={on.includes(p.id)} onChange={(e) => setOn(e.target.checked ? [...on, p.id] : on.filter((x) => x !== p.id))} />{p.name}</label>
+              <label><input type="checkbox" name="candidate" autoComplete="off" value={p.id} checked={on.includes(p.id)} onChange={(e) => setOn(e.target.checked ? [...on, p.id] : on.filter((x) => x !== p.id))} />{p.name}</label>
               <span>{p.job}</span>
               {p.live.length > 0 && <span>{p.live.length} 場面試正在進行</span>}
               {p.planned > 0 && <span>{p.planned} 場面試排好還沒開始</span>}

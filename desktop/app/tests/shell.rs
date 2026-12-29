@@ -1,9 +1,12 @@
 //! 桌面外殼的安全：用 Tauri 自己的權限檢查（假的視窗，不會跳出來），看網頁叫得動哪些指令、哪些網址算自己人。
 mod kit;
+#[path = "../../live/tests/slow/mod.rs"]
+mod slow;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use opensaid_app::{COMMANDS, Go, Parts, Vault, guard, make, remembered, site};
+use opensaid_app::{COMMANDS, Go, Parts, Vault, guard, make, make_with, remembered, site};
+use opensaid_live::allowed::{Allowed, Source, System};
 use opensaid_live::http::Http;
 use opensaid_live::{Access, Ask, Desk, Ears, Keep, Lang, Net, Refused, Reply, Sound, SystemClock, Way};
 use serde_json::{Value, json};
@@ -12,6 +15,7 @@ use tauri::webview::InvokeRequest;
 use tauri::{Listener, Manager, Url};
 
 use kit::{OLD_FILE, busy, busy_with, me, site_that};
+use slow::Slow;
 
 const HOME: &str = "https://opensaid.example.com";
 /// 沒有麥克風權限、沒有網路、什麼都不存的電腦
@@ -42,7 +46,9 @@ fn app() -> tauri::App<MockRuntime> {
     let n = || Box::new(Nothing);
     let desk = Desk::new(n(), n(), n(), Arc::new(SystemClock));
     // 連不到的位址：外殼測試不碰網路
-    make(mock_builder(), &HOME.parse().unwrap(), Parts { desk, http: Http::new("http://127.0.0.1:9", None), vault: n(), confirm: Box::new(|_| panic!("沒有東西可以捨棄，不該問")) }).unwrap()
+    // 權限也用假的，馬上有答案：真的系統可能很慢，超過 3 秒 App 就照約定說問不到（tests/slow.rs）
+    let allowed = Arc::new(Allowed::new(Slow::new(Access::Denied)));
+    make_with(mock_builder(), &HOME.parse().unwrap(), Parts { desk, http: Http::new("http://127.0.0.1:9", None), vault: n(), confirm: Box::new(|_| panic!("沒有東西可以捨棄，不該問")) }, allowed).unwrap()
 }
 fn call(app: &tauri::App<MockRuntime>, cmd: &str, from: &str, args: Value) -> Result<Value, String> {
     let w = app.get_webview_window("main").expect("要有名叫 main 的視窗");
@@ -108,11 +114,18 @@ fn the_page_gets_the_state_and_hears_what_changes() {
         call(&app, "live_start", &home, args).unwrap();
         assert_eq!(call(&app, "live_state", &home, json!({})).unwrap()["way"], way);
     }
-    // 看權限不會跳出系統視窗；電腦聲音的權限分開說
+    // 電腦聲音的權限分開說
     let check = call(&app, "live_check", &home, json!({})).unwrap();
-    for k in ["access", "sound"] { assert!(["granted", "denied", "not_asked"].contains(&check[k].as_str().unwrap_or("")), "{k}：{check}"); }
+    assert_eq!(check, json!({ "access": "denied", "sound": "denied", "microphones": [{ "id": "m", "name": "假的", "is_default": true }] }));
     // 亂填的參數要拒絕，不能當掉
     for (cmd, args) in [("live_start", json!({ "interview": "../x", "mic": null, "lang": "zh-TW" })), ("live_start", json!({ "interview": id, "mic": null, "lang": "fr" })), ("live_speaking", json!({ "speaker": "boss" })), ("live_start", json!({ "interview": id, "mic": null, "lang": "zh-TW", "way": "phone" }))] { assert!(call(&app, cmd, &home, args.clone()).is_err(), "{cmd} {args}"); }
+}
+
+/// 真的問這台電腦：看權限與麥克風不會跳出系統視窗，都有答案。不管要多久，慢的時候 App 怎麼說在 tests/slow.rs
+#[test]
+fn the_real_computer_answers_without_asking_anyone() {
+    for device in [interview_audio::Device::Microphone, interview_audio::Device::SystemSound] { assert!(matches!(System.access(device), Access::Granted | Access::Denied | Access::NotAsked)); }
+    for m in System.microphones() { assert!(!m.id.is_empty() && !m.name.is_empty(), "{} {}", m.id, m.name); }
 }
 
 // ───── 登出這台電腦

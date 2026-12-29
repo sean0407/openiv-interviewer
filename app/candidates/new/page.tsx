@@ -19,7 +19,7 @@ export default async function New() {
       ) : (
         <Form action={add} className="card stack">
           <label>職缺
-            <select name="job" required defaultValue={mine.length === 1 ? mine[0]!.id : ""}>
+            <select name="job" autoComplete="off" required defaultValue={mine.length === 1 ? mine[0]!.id : ""}>
               {mine.length > 1 && <option value="" disabled>請選擇</option>}
               {mine.map((j) => <option key={j.id} value={j.id}>{j.title}</option>)}
             </select>

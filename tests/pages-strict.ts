@@ -9,17 +9,22 @@ import { ECPAY, nonceOf, wrong } from "./csp-kit.ts";
 export type Meant = { what: RegExp; why: string };
 type Run = (t: Pages) => Promise<void>;
 
-/** 看得到的按鈕和欄位都由網頁程式接手了。之前就動手，打的字會被清掉或插錯位置、按的會沒有反應：那是測試比人快，不是網站壞掉。 */
-export const TAKEN = () => [...document.querySelectorAll("button, input:not([type=hidden]), select, textarea")].every((e) => !e.checkVisibility() || Object.keys(e).some((k) => k.startsWith("__reactFiber")));
+/** 看得到的按鈕和欄位都由網頁程式接手了。檢查比人快得多，所以先等；慢網路的真人也可能那麼早動手，那時打的字會怎樣由 tests/pages/early.ts 檢查，不能當成只有測試才會遇到。site 有給時，已經離開這個網站就不用再等。 */
+export const TAKEN = (site?: string | void) => (site !== undefined && location.origin !== site) || [...document.querySelectorAll("button, input:not([type=hidden]), select, textarea")].every((e) => !e.checkVisibility() || Object.keys(e).some((k) => k.startsWith("__reactFiber")));
+/** 等到接手完。真的等到逾時才說沒有接手；頁面、視窗或瀏覽器中途關掉的，照原本的錯誤說。中途換到別頁就等新的那一頁。 */
+export async function taken(page: Page, base: string, timeout = 15_000) {
+  const site = new URL(base).origin;
+  if (new URL(page.url()).origin !== site) return;
+  await page.waitForFunction(TAKEN, site, { timeout }).catch((e) => {
+    if ((e as Error)?.name !== "TimeoutError" || page.isClosed()) throw e;
+    throw new Error(`網頁程式一直沒有接手：${new URL(page.url()).pathname}`, { cause: e });
+  });
+}
 /** 打開或重新整理這個網站的一頁，都等到接手完才繼續。要看接手之前的樣子，就自己寫 waitUntil。 */
 function patient(page: Page, base: string) {
   const goto = page.goto.bind(page), reload = page.reload.bind(page);
-  const wait = async () => {
-    if (new URL(page.url()).origin !== new URL(base).origin) return;
-    await page.waitForFunction(TAKEN, undefined, { timeout: 15_000 }).catch((e) => { throw new Error(`網頁程式一直沒有接手：${new URL(page.url()).pathname}`, { cause: e }); });
-  };
-  page.goto = async (url, o) => { const res = await goto(url, o); if (!o?.waitUntil) await wait(); return res; };
-  page.reload = async (o) => { const res = await reload(o); if (!o?.waitUntil) await wait(); return res; };
+  page.goto = async (url, o) => { const res = await goto(url, o); if (!o?.waitUntil) await taken(page, base); return res; };
+  page.reload = async (o) => { const res = await reload(o); if (!o?.waitUntil) await taken(page, base); return res; };
 }
 
 /** 看到的寫成「500 POST /closing」「瀏覽器 /closing: …」。t.browser 以外自己開的瀏覽器不在這裡，由那個檔自己看。 */
@@ -44,7 +49,9 @@ export const strict = (run: Run, meant: Meant[] = []): Run => async (t) => {
   t.browser.contexts().forEach(listen);
   t.browser.on("context", listen);
   let failed: unknown;
-  try { await run(t); } catch (e) { failed = e; } finally { t.browser.off("context", listen); }
+  // 登入後落地的那一頁不是用 goto 打開的，也要等
+  const as: Pages["as"] = async (email) => { const page = await t.as(email); await taken(page, t.base); return page; };
+  try { await run({ ...t, as }); } catch (e) { failed = e; } finally { t.browser.off("context", listen); }
   const bad = [...new Set(seen.filter((s) => !meant.some((m) => m.what.test(s))))];
   // 兩種都有時，錯誤往往就是檢查失敗的原因，要一起說
   if (failed) { if (bad.length && failed instanceof Error) failed.message += `\n過程中的錯誤：\n${bad.join("\n")}`; throw failed; }

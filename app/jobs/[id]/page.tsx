@@ -43,7 +43,7 @@ export default async function Job({ params }: { params: Promise<{ id: string }> 
           <h2>狀態</h2>
           <Form action={setStatus} className="row">
             <input type="hidden" name="job" value={job.id} />
-            <label>目前狀態<select name="status" defaultValue={job.status} key={job.status}>{Object.entries(STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+            <label>目前狀態<select name="status" autoComplete="off" defaultValue={job.status} key={job.status}>{Object.entries(STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
             <button>更新狀態</button>
           </Form>
         </section>

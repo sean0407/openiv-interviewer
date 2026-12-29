@@ -81,7 +81,7 @@ export function Write({ id, skills, scores, mark: firstMark }: { id: string; ski
                 </div>
               </details>
               <label>分數
-                <select value={r.score} disabled={handing} aria-invalid={missing || undefined} aria-describedby={`means-${i}`} onChange={(e) => edit(i, { score: e.target.value })}>
+                <select autoComplete="off" value={r.score} disabled={handing} aria-invalid={missing || undefined} aria-describedby={`means-${i}`} onChange={(e) => edit(i, { score: e.target.value })}>
                   <option value="" disabled>請選擇</option>
                   {[1, 2, 3, 4, 5].map((k) => <option key={k} value={k}>{k} 分</option>)}
                   <option value="none">證據不足</option>
