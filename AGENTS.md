@@ -20,6 +20,7 @@
 
 ## 指令
 `npm run seed`（本機假資料）、`npm run dev`（http://127.0.0.1:3210，有測試登入）、`npm test`、`npm run typecheck`、`npm run test:pages`（真瀏覽器流程與 320/375/1366 版面，截圖在 `shots/`，要逐張看）。
+測試環境（Vercel＋Neon）從零到可用、怎麼退回：`docs/STAGING.md`。
 
 <!-- BEGIN:nextjs-agent-rules -->
 
