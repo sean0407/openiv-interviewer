@@ -6,7 +6,7 @@ import { as, db, type Db, type Query } from "./db.ts";
 import { mailbox, mailService, type Mail } from "./mail.ts";
 
 export type { Mail };
-/** 寄送服務。沒寄成就丟錯。之後選好服務，寫一個新的實作，在 current() 接上。 */
+/** 寄送服務。沒寄成就丟錯。真的服務在 mail.ts，由 current() 接上。 */
 export type Sender = { send(m: Mail): Promise<void> };
 /** wait：等寄送或資料庫最久幾毫秒，預設 5 秒。 */
 export type Alerts = { to: string | null; sender: Sender | null; on: Db; now: () => number; wait?: number };
@@ -70,7 +70,7 @@ function current(): Alerts | null {
   if (process.env.NODE_ENV !== "production") return null;
   const { to, wrong } = setup(process.env);
   if (wrong) broken(wrong);
-  return { to, sender: null, on: { tx: async (run) => (await db()).tx(run), end: async () => {} }, now: Date.now };
+  return { to, sender: mailService(), on: { tx: async (run) => (await db()).tx(run), end: async () => {} }, now: Date.now };
 }
 
 const time = (d: Date) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei", dateStyle: "short", timeStyle: "medium" }).format(d);
