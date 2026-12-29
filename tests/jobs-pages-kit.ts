@@ -32,9 +32,12 @@ export const field = (at: Locator, name: string) => at.getByLabel(new RegExp(`^$
 /** 畫面要求再確認就按確定；用瀏覽器 confirm 的由 dialog 事件處理 */
 export const confirm = (page: Page) => button(page.getByRole("dialog"), "確定").click({ timeout: 700 }).catch(() => {});
 export const press = async (page: Page, b: Locator) => { await b.click(); await confirm(page); };
+/** 等網頁程式接手再打字：接手的那一刻會清掉選取，fill() 剛好夾在中間時，新的字會插在舊的前面 */
+export const ready = (page: Page) => page.waitForFunction(() => [...document.querySelectorAll("textarea")].every((e) => Object.keys(e).some((k) => k.startsWith("__reactFiber"))));
 export const count = async (page: Page, n: number) => {
   await group(page, n).waitFor();
   await group(page, n + 1).waitFor({ state: "detached" });
+  await ready(page);
 };
 export const said = (at: Page, role: "status" | "alert") => at.getByRole(role).filter({ hasText: /\S/ }).first();
 export async function newJob(t: Pages, page: Page, title: string) {

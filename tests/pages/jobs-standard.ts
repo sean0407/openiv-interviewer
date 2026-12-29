@@ -2,7 +2,7 @@
 // 畫面要有的名稱寫在 tests/jobs-pages-kit.ts 開頭。
 import assert from "node:assert/strict";
 import type { Pages } from "../../scripts/pages-kit.ts";
-import { button, confirm, count, field, group, LONG, NAMES, newJob, press, reply, said, save, skill, versions } from "../jobs-pages-kit.ts";
+import { button, confirm, count, field, group, LONG, NAMES, newJob, press, ready, reply, said, save, skill, versions } from "../jobs-pages-kit.ts";
 import { strict } from "../pages-strict.ts";
 
 async function run(t: Pages) {
@@ -41,6 +41,7 @@ async function run(t: Pages) {
   await page.getByRole("note").filter({ hasText: "你結婚了嗎" }).first().waitFor();
   await t.look(page, "jobs-standard-warning");
   await page.reload();
+  await count(page, 4);
   assert.equal(await field(group(page, 2), "題目 2").inputValue(), "你結婚了嗎？");
   await field(group(page, 2), "題目 2").fill(skill(1, 2).questions[1]!);
 
@@ -104,6 +105,7 @@ async function run(t: Pages) {
   // ---- 兩個分頁同時改：後存的看到提醒，打的字還在 ----
   const second = await page.context().newPage();
   await second.goto(made);
+  await ready(second);
   await field(group(page, 1), "能力名稱").fill("第一個人改的");
   await save(t, page, made, "第一個人改的");
   await field(group(second, 1), "能力名稱").fill("第二個人打的字");

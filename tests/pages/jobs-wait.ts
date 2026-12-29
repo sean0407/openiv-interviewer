@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import type { Page } from "playwright";
 import type { Pages } from "../../scripts/pages-kit.ts";
-import { button, field, group, hold, NAMES, newJob, press, reply, said, save, versions } from "../jobs-pages-kit.ts";
+import { button, field, group, hold, NAMES, newJob, press, ready, reply, said, save, versions } from "../jobs-pages-kit.ts";
 import { strict } from "../pages-strict.ts";
 
 async function run(t: Pages) {
@@ -128,6 +128,7 @@ async function run(t: Pages) {
   const fourth = await newJob(t, page, "途中改職缺內容");
   const hint = page.getByRole("note").or(page.getByRole("status")).filter({ hasText: "職缺內容" });
   await other.goto(fourth);
+  await ready(other);
   wait = await start();
   await other.getByLabel("職缺內容").fill("改成倉儲管理的工作。");
   await other.getByRole("button", { name: "儲存", exact: true }).click();
