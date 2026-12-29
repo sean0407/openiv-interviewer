@@ -12,7 +12,7 @@ import { mailbox, mailService } from "./mail.ts";
 export type Mail = { to: string; subject: string; text: string };
 /** 寄信服務。沒寄成功就丟錯。真的服務在 mail.ts，由 site() 接上。 */
 export type Mailer = { send: (mail: Mail) => Promise<void> };
-/** 次數限制。hit 記一次，回傳能不能繼續；被擋下的那次不算。之後可以換成部署平台的版本。 */
+/** 次數限制。hit 記一次，回傳能不能繼續；被擋下的那次不算。丟錯就不放行。 */
 export type Limiter = { hit: (what: "start" | "code", ip: string | null) => boolean | Promise<boolean> };
 
 /** mailer 是 null 代表還沒開放註冊；on 是資料庫，不給就用網站的；ip 是 ipOf() 的結果。 */
@@ -61,7 +61,7 @@ async function deliver(mailer: Mailer, mail: Mail, wait: number): Promise<boolea
 }
 
 /**
- * 申請與重寄。順序：沒有 mailer 或說明與條款還沒準備好 → signup_off；沒勾 → agree_tick；勾的不是現在這一版 → agree_changed；超過 IP 次數 → signup_ip（都不碰資料庫）；
+ * 申請與重寄。順序：沒有 mailer 或說明與條款還沒準備好 → signup_off；沒勾 → agree_tick；勾的不是現在這一版 → agree_changed；超過 IP 次數 → signup_ip（除了記次數，都不碰資料庫）；
  * 申請的交易提交之後才寄，只寄到資料庫回傳的 email。單一欄位的原文超過 1,000 字，直接當作那一欄不正確。
  */
 export async function start(d: Deps, f: Fields): Promise<Started | No> {
@@ -81,7 +81,7 @@ export async function start(d: Deps, f: Fields): Promise<Started | No> {
 
 /**
  * 輸入驗證碼並開通：check 與 open 是兩個交易。沒有 token → signup_lost；說明與條款還沒準備好 → signup_off；agreed（申請時勾的那一版）不是現在這一版 → agree_changed；
- * 超過 IP 次數 → signup_ip（都不碰資料庫，申請留著，之後同一個驗證碼還能用）。
+ * 超過 IP 次數 → signup_ip（除了記次數，都不碰資料庫，申請留著，之後同一個驗證碼還能用）。
  * 已經猜對、只是上次開通時斷線的，就算驗證碼過期或次數用完，1 小時內再按一次仍要能開通。
  */
 export async function enter(d: Deps, token: string | null, code: unknown, agreed?: unknown): Promise<{ ok: true; trial?: false } | No> {
@@ -152,7 +152,7 @@ function source(ip: string | null): string {
   return all.slice(6).flatMap((x) => { const n = parseInt(x, 16); return [n >> 8, n & 255]; }).join(".");
 }
 /**
- * 記在記憶體的次數限制：每個 IP 一小時 10 次申請、30 次輸入碼，分開算。認不出 IP 的全部算同一個。IPv6 以 /64 計。
+ * 記在記憶體的次數限制，只給本機開發用：每個 IP 一小時 10 次申請、30 次輸入碼，分開算。認不出 IP 的全部算同一個。IPv6 以 /64 計。
  * store 的鍵只能是加了隨機鹽的雜湊；過了一小時的要清掉，一分鐘最多掃一次，不然來源一多，每次都要全部看過。
  * 最多記 most 筆，同一來源的申請與輸入碼各佔一筆；再多的新來源和認不出 IP 的算同一個：寧可擋到人，也不讓記憶體一直長。
  */
@@ -177,6 +177,20 @@ export function memoryLimits({ now = Date.now, store = new Map(), most = 10_000 
   };
 }
 
+/**
+ * 所有主機共用的次數限制，記在資料庫（db/0022_signup_shared.sql），次數和上面一樣。自己一個交易：後面的申請被拒絕，這次仍然算。
+ * 資料庫只看得到用 AUTH_SECRET 算的比對值，沒有 IP；IPv4 只有 43 億個，沒有密鑰的雜湊一下子就試得出來。沒有密鑰、資料庫連不上都丟錯，不放行。
+ */
+export function sharedLimits({ on, secret = process.env.AUTH_SECRET }: { on?: Db; secret?: string } = {}): Limiter {
+  return {
+    async hit(what, ip) {
+      if (!secret || secret.length < 32) throw new Error("AUTH_SECRET is missing or too short");
+      const key = createHmac("sha256", secret).update(`signup-ip ${what} ${source(ip)}`).digest("base64url");
+      return (await as({ me: null, tenant: null }, (q) => q("select iv.signup_hit($1, $2) as ok", [what, key]), on))[0]!.ok === true;
+    }
+  };
+}
+
 /** 本機假信箱。mode 只給測試用：fail 寄不出去，off 等於沒有設定寄信服務。 */
 export type FakeMail = Mailer & { mails: Mail[]; mode: "ok" | "fail" | "off" };
 export function fakeMail(): FakeMail {
@@ -193,11 +207,11 @@ export type Site = { mailer: Mailer | null; limits: Limiter; box: FakeMail | nul
 const kept = globalThis as unknown as { ivSignup?: { limits: Limiter; box: FakeMail } };
 /**
  * 網站用的那一份，放在 globalThis（next dev 每個路由各載入一次模組）。
- * 只有 NODE_ENV 是 development 而且沒有 DATABASE_URL 才有假信箱（box）；其他情況用寄信服務，不能寄就是 mailer: null。
+ * 只有 NODE_ENV 是 development 而且沒有 DATABASE_URL 才有假信箱（box）與記在記憶體的次數；其他情況用寄信服務（不能寄就是 mailer: null）與共用的次數。
  */
 export function site(env: Record<string, string | undefined> = process.env): Site {
   const { limits, box } = (kept.ivSignup ??= { limits: memoryLimits(), box: fakeMail() });
-  if (env.NODE_ENV !== "development" || env.DATABASE_URL?.trim()) return { mailer: mailService(env), limits, box: null };
+  if (env.NODE_ENV !== "development" || env.DATABASE_URL?.trim()) return { mailer: mailService(env), limits: sharedLimits({ secret: env.AUTH_SECRET }), box: null };
   return { mailer: box.mode === "off" ? null : box, limits, box };
 }
 /** 只給 app/signup/dev/route.dev.ts：清空信箱、mode 改回 ok、次數歸零。 */

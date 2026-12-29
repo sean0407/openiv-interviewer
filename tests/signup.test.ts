@@ -354,10 +354,21 @@ test("取 IP：使用者能自己填的標頭一律不信；只在部署平台�
 
 // ---------- 假信箱、cookie、句子 ----------
 test("假信箱只在本機開發、沒有接真的資料庫時才有；其他環境沒設定就是還沒開放", async () => {
-  for (const env of [{ NODE_ENV: "production" }, { NODE_ENV: "production", DEV_LOGIN: "1", IV_FAKE_AI: "x", IV_FAKE_MAIL: "1" }, { NODE_ENV: "test" }, {}, { NODE_ENV: "development", DATABASE_URL: "postgres://x" }]) {
-    const x = s.site(env);
-    assert.deepEqual([x.mailer, x.box], [null, null], JSON.stringify(env));
-    assert.equal(await x.limits.hit("start", "192.0.2.1"), true);
+  // 不是本機的次數記在共用的資料庫：這裡沒有資料庫可用，要丟錯，不能自己放行
+  const g = globalThis as unknown as { ivDb?: Promise<Db> }, was = [g.ivDb, process.env.AUTH_SECRET] as const, AUTH_SECRET = "s".repeat(32);
+  let asked = 0;
+  g.ivDb = Promise.resolve({ tx: async () => { asked += 1; throw new Error("no database"); }, end: async () => {} });
+  process.env.AUTH_SECRET = AUTH_SECRET;
+  try {
+    for (const env of [{ NODE_ENV: "production" }, { NODE_ENV: "production", DEV_LOGIN: "1", IV_FAKE_AI: "x", IV_FAKE_MAIL: "1" }, { NODE_ENV: "test" }, {}, { NODE_ENV: "development", DATABASE_URL: "postgres://x" }]) {
+      const x = s.site({ ...env, AUTH_SECRET });
+      assert.deepEqual([x.mailer, x.box], [null, null], JSON.stringify(env));
+      await assert.rejects(async () => x.limits.hit("start", "192.0.2.1"), JSON.stringify(env));
+    }
+    assert.equal(asked, 5, "每一次都要問共用的那一份");
+  } finally {
+    g.ivDb = was[0];
+    if (was[1] === undefined) delete process.env.AUTH_SECRET; else process.env.AUTH_SECRET = was[1];
   }
   const env = { NODE_ENV: "development", DATABASE_URL: "" }, dev = s.site(env);
   assert.ok(dev.box && dev.mailer);
