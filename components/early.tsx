@@ -2,6 +2,7 @@
 // 網頁程式接手之前就打的字（CONTRACT.md「網頁程式接手之前就打的字」）。慢網路時畫面先出來，人已經可以動手；
 // React 接手時會把有內容的多行欄位改回伺服器給的字，其他的雖然還看得到，React 卻不知道，下次重畫就清掉。
 // 這個檔載入時先找出已經改過的，之後邊改邊記；接手完再讓 React 照平常的方式收到變更。
+// 先打過字的文字欄位，離開那一格時 onChange 會多來一次，內容相同：React 沒有記它上次的內容。onChange 不能靠「來了就是有變」。
 import { useLayoutEffect, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 
