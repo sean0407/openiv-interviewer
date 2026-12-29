@@ -12,8 +12,9 @@ import type { Line } from "../core/contract.ts";
 import { as, type Db, type Query, type Row, type Who } from "../core/db.ts";
 import { codeOf, MESSAGES } from "../core/errors.ts";
 import type { Staff } from "../core/quota.ts";
-import { fixtures, shop } from "./candidates-kit.ts";
+import { fixtures, rows, sha, shop } from "./candidates-kit.ts";
 import { outside } from "./outside.ts";
+import { batch, one, wire } from "./wire.ts";
 
 const POOL = 24;
 export type Step<T = unknown> = (q: Query) => Promise<T>;
@@ -34,10 +35,6 @@ export const idsOf = (lines: Line[]) => lines.map((l) => l.client_id);
 
 /** jsonb 的處理要和 core/db.ts 的正式連線一樣，不然這裡過了、上線才壞。 */
 const json = { to: 114, from: [114, 3802], serialize: (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v)), parse: (v: string) => JSON.parse(v) as unknown };
-const asDb = (sql: postgres.Sql<any>): Db => ({
-  tx: (run) => sql.begin((t) => run(async (text, params) => [...(await t.unsafe(text, (params ?? []) as any[]))] as Row[])) as Promise<any>,
-  end: () => sql.end()
-});
 
 /** 還沒套用的資料庫提案放在 tests/ops/，檔名和 db/ 的一樣：有就先用它，套用之後把提案拿掉。 */
 export function sqlFile(name: string) {
@@ -102,17 +99,17 @@ export async function openPostgres() {
       await root.unsafe("create database iv owner iv_boss");
     }
     const ownerSql = connect("iv_boss", database, 4), folder = join(process.cwd(), "db");
-    for (const name of readdirSync(folder).filter((f) => /^\d+_.*\.sql$/.test(f)).sort()) await ownerSql.begin((t) => t.unsafe(readFileSync(sqlFile(name), "utf8")));
+    for (const name of readdirSync(folder).filter((f) => /^\d+_.*\.sql$/.test(f)).sort()) await ownerSql.unsafe(readFileSync(sqlFile(name), "utf8")); // 好幾句一次送，資料庫自己當成一個交易，一趟就好
     await ownerSql.unsafe(`create role iv_login login noinherit password '${secret("iv_login")}'`);
     await ownerSql.unsafe("grant iv_app to iv_login");
     // 只為了 candidates-kit 的 shop()：它用同一個連線開公司，也用負責人的身分開職缺
     await (on.another ? ownerSql : root).unsafe("grant iv_app to iv_boss with inherit false, set true");
-    const app = asDb(connect("iv_login", database, POOL));
+    const app = wire(connect("iv_login", database, POOL));
     const waiting = async () => (await root`select 1 from pg_stat_activity where datname = ${database} and wait_event_type = 'Lock'`).length > 0;
 
     /** 另一個程式：自己的一條連線。kill 是從伺服器端切斷，沒提交的都不算。 */
     const program = async () => {
-      const db = asDb(connect("iv_login", database, 1));
+      const db = wire(connect("iv_login", database, 1));
       const pid = (await db.tx((q) => q("select pg_backend_pid() as pid")))[0]!.pid as number;
       return {
         db,
@@ -172,11 +169,11 @@ export async function openPostgres() {
     const login = async (name: string, group: string) => {
       await ownerSql.unsafe(`create role ${name} login noinherit password '${secret(name)}'`);
       await ownerSql.unsafe(`grant ${group} to ${name}`);
-      return { db: asDb(connect(name, database, 4)), url: urlOf(name) };
+      return { db: wire(connect(name, database, 4)), url: urlOf(name) };
     };
     /** 再開一個空的資料庫，擁有者是 iv_boss。回傳真正的名稱。 */
     const another = async (name: string) => { if (on.another) return on.another(); await root.unsafe(`create database ${name} owner iv_boss`); return name; };
-    return { owner: asDb(ownerSql), app, close, program, inTurn, together, login, root, database, link, secret, urlOf, another };
+    return { owner: wire(ownerSql), app, close, program, inTurn, together, login, root, database, link, secret, urlOf, another };
   } catch (e) {
     await close();
     throw e;
@@ -185,13 +182,15 @@ export async function openPostgres() {
 
 /** 一家公司，帳上有 credits 場。面試官三位：iv、onJob、other（other 是別的職缺的負責人）。 */
 export async function company(owner: Db, credits: number) {
-  const sys: Query = (sql, params) => owner.tx((q) => q(sql, params));
+  const sys = one(owner);
   const n = async (sql: string, params: unknown[]) => Number((await sys(sql, params))[0]!.n);
   const f = fixtures(sys), s = await shop(owner), tenant = s.tenant, t = { tenant_id: tenant };
-  const standard = (await f.add("standards", { ...t, job_id: s.job, version: 1 })).id as string, skills: string[] = [];
-  for (let position = 1; position <= 4; position++)
-    skills.push((await f.add("skills", { ...t, standard_id: standard, name: "能力", description: "說明", questions: ["題"], levels: ["1", "2", "3", "4", "5"], position })).id);
-  await sys("update iv.standards set status = 'final' where id = $1", [standard]);
+  const standard = randomUUID(), skills = [1, 2, 3, 4].map(() => randomUUID() as string);
+  await batch(owner, [
+    rows("standards", [{ id: standard, ...t, job_id: s.job, version: 1 }]),
+    rows("skills", skills.map((id, i) => ({ id, ...t, standard_id: standard, name: "能力", description: "說明", questions: ["題"], levels: ["1", "2", "3", "4", "5"], position: i + 1 }))),
+    ["update iv.standards set status = 'final' where id = $1", [standard]]
+  ]);
   const notice = await f.notice(tenant);
   const pay = (kind: "trial" | "purchase" | "refund", amount: number) => f.add("quota_ledger", { ...t, kind, amount });
   if (credits) await pay("trial", credits);
@@ -199,12 +198,14 @@ export async function company(owner: Db, credits: number) {
     ...s, name: (await sys("select name from iv.tenants where id = $1", [tenant]))[0]!.name as string, skills, pay, sys,
     /** 一位應徵者與一場排定的面試。 */
     planned: async (interviewers: Staff[] = [s.iv], consent = true) => {
-      const candidate = await f.candidate(tenant, s.job);
-      await f.link(tenant, candidate, notice);
-      if (consent) await f.consent(tenant, candidate, notice, "transcript");
-      if (consent && (await f.asksCall())) await f.consent(tenant, candidate, notice, "call");
-      for (const p of interviewers) await f.add("assignments", { ...t, candidate_id: candidate, account_id: p.me });
-      const id = (await f.add("interviews", { ...t, candidate_id: candidate, standard_id: standard, mode: "room" })).id as string;
+      const candidate = randomUUID(), id = randomUUID(), agreed = { ...t, candidate_id: candidate, granted: true, notice_id: notice }, call = consent && (await f.asksCall());
+      await batch(owner, [
+        rows("candidates", [{ id: candidate, ...t, job_id: s.job, name: "林測試", email: "lin.test@example.com" }]),
+        rows("invites", [{ ...t, candidate_id: candidate, notice_id: notice, token_hash: sha(randomUUID()) }]),
+        ...(consent ? [rows("consents", [{ ...agreed, item: "transcript" }])] : []), ...(call ? [rows("consents", [{ ...agreed, item: "call", wording: 1 }])] : []),
+        ...(interviewers.length ? [rows("assignments", interviewers.map((p) => ({ ...t, candidate_id: candidate, account_id: p.me })))] : []),
+        rows("interviews", [{ id, ...t, candidate_id: candidate, standard_id: standard, mode: "room" }])
+      ]);
       return { id, candidate };
     },
     /** 另外加一位成員，不屬於任何職缺。 */

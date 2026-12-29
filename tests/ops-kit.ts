@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { Db, Query, Row } from "../core/db.ts";
 import { company, openPostgres, type Company } from "./quota-kit.ts";
 import { taxId } from "./signup-kit.ts";
+import { one } from "./wire.ts";
 
 export type Pg = Awaited<ReturnType<typeof openPostgres>>;
 /** 每個交易先切成 iv_ops，和 core/db.ts 的 opsDb() 一樣。 */
@@ -15,7 +16,7 @@ export async function openOps() {
     const has = (await pg.owner.tx((q) => q("select to_regprocedure('iv.ops_begin(text, text, text, text)') is not null as ok")))[0]!.ok as boolean;
     const sean = await pg.login("ops_sean", "iv_ops"), amy = await pg.login("ops_amy", "iv_ops");
     const need = () => assert.ok(has, "還沒有 db/0011_ops.sql");
-    return { ...pg, need, sean: asOps(sean.db), amy: asOps(amy.db), url: sean.url, sys: ((sql, params) => pg.owner.tx((q) => q(sql, params))) as Query };
+    return { ...pg, need, sean: asOps(sean.db), amy: asOps(amy.db), url: sean.url, sys: one(pg.owner) };
   } catch (e) { await pg.close(); throw e; }
 }
 export type World = Awaited<ReturnType<typeof openOps>>;

@@ -12,6 +12,7 @@ import postgres from "postgres";
 import { as } from "../core/db.ts";
 import { part } from "./ops-kit.ts";
 import { company, openPostgres, settle } from "./quota-kit.ts";
+import { failed } from "./tap.ts";
 
 type Sql = postgres.Sql<any>;
 type Env = Record<string, string | undefined>;
@@ -186,6 +187,12 @@ test("隔離與並行測試都從 openPostgres() 拿連線：沒有自己開的 
   }
 });
 
+test("沒過的每一條一行；超過整條時限的寫明幾秒，別的原因不寫，也不印錯誤的內容", () => {
+  const block = (error: string) => `  ---\n  duration_ms: 1\n  error: '${error}'\n  ...`;
+  const tap = ["# Subtest: 甲", "ok 1 - 甲", block("祕密一"), "not ok 2 - 乙", block("test timed out after 40000ms"), "not ok 3 - 丙", block("祕密二"), "    ok 1 - 丁 # SKIP", "    not ok 2 - 戊", "ok 4 - 己", block("test timed out after 9000ms")].join("\n");
+  assert.deepEqual(failed(tap), ["not ok 2 - 乙（超過時限 40 秒，沒跑完）", "not ok 3 - 丙", "ok 1 - 丁 # SKIP", "not ok 2 - 戊"]);
+});
+
 const verify = (env: Env, ...args: string[]) => new Promise<{ exit: number | null; text: string }>((resolve) => {
   const x = spawn(process.execPath, [join(import.meta.dirname, "remote-verify.ts"), ...args], { cwd: join(import.meta.dirname, ".."), env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env } as unknown as NodeJS.ProcessEnv });
   let text = "";
@@ -201,6 +208,8 @@ test("node tests/remote-verify.ts：真的在外面跑；沒設網址或不能�
   assert.match(bad.text, /not_empty/);
   const had = await work(), was = JSON.parse(await world())[1], r = await verify({ TEST_DATABASE_URL: d.url }, "decisions-parallel", "isolation");
   assert.equal(r.exit, 0, r.text);
+  assert.match(r.text, /^和資料庫來回一趟約 \d+\.\d 毫秒$/m);
+  for (const f of ["decisions-parallel", "isolation"]) assert.match(r.text, new RegExp(`^ok ${f}：過 \\d+、失敗 0、略過 0、取消 0，\\d+\\.\\d 秒$`, "m"));
   assert.ok((await work()) - had >= 2, "沒有真的連到外面");
   for (const x of [none, bad, typo, r]) { assert.doesNotMatch(x.text, /VERIFY cases/); assert.ok(!x.text.includes(PASS)); }
   assert.deepEqual(JSON.parse(await world())[1], was);
