@@ -129,6 +129,11 @@ test("每一份都裝瀏覽器、不准略過、各自上傳截圖", () => {
   assert.equal(new Set(names).size, pages.length, `截圖包名稱重複：${names}`);
   for (const n of names) assert.match(n, /^[\w.-]+$/);
 });
+test("瀏覽器映像和 package-lock.json 的 playwright 同一版，而且固定 digest", () => {
+  const locked = JSON.parse(read("package-lock.json")).packages["node_modules/playwright"].version as string;
+  // digest 對不對離線查不出來：Docker 只認 digest，升級時版本和 digest 要一起換
+  assert.equal(one(part, /mcr\.microsoft\.com\/playwright:v([\d.]+)-\w+@sha256:[0-9a-f]{64}'/), locked);
+});
 test("任何一份沒過，整次就沒過", () => {
   // shell: bash 才有 pipefail，不然 tee 會把失敗吃掉
   assert.match(step("npm run "), /^run: npm run \$\{\{ matrix\.run \}\} \| tee out\.txt\n {8}shell: bash$/m);

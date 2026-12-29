@@ -228,7 +228,7 @@ async function live(t: Pages) {
     const seen = new Set<string>();
     for (const code of PROBLEMS) {
       await push(page, { phase: code === "lang_failed" ? "listening" : "idle", problem: code, dropped: code === "no_consent" ? 2 : 0, revoked: code === "revoked" });
-      const alert = page.getByRole("alert").filter({ hasText: /[一-鿿]/ });
+      const alert = page.locator("main").getByRole("alert").filter({ hasText: /[一-鿿]/ }); // 只看頁面自己的：Next 給螢幕閱讀器唸換頁的那一塊也是 alert，偶爾會唸出標題，留著不會消失
       await until(`${code} 的說明`, async () => { const s = (await alert.allInnerTexts()).join(" "); return s.length > 12 && !seen.has(s); });
       const s = (await alert.allInnerTexts()).join(" ");
       seen.add(s);
