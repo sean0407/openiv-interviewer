@@ -563,6 +563,23 @@ describe("畫面用的整理（core/roles.ts）", () => {
     assert.equal((await sys("select count(*)::int as n from iv.role_notice_people p join iv.role_notices n on n.id = p.notice_id where p.account_id = $1 and n.account_id = $2 and p.seen_at is null", [c.b.me, x.me]))[0]!.n, 0, "200 步以外的沒有算看過");
   });
 
+  coreCheck("同一毫秒的兩步（只差微秒、較早那步的 uuid 較大）：最後一次與送出的編號都是較晚那步，按了整則算看過", async () => {
+    const c = await basic();
+    const step = async (id: string, micro: number, was: string, now: string) => {
+      await sys("insert into iv.role_notices (id, tenant_id, at, actor, account_id, job_id, was, now, alone) values ($1, $2, date_trunc('second', now()) - interval '1 minute' + make_interval(secs => $3::float8 / 1000000), $4, $5, $6, $7, $8, false)", [id, c.tenant, micro, c.a.me, c.i.me, c.job, was, now]);
+      await sys("insert into iv.role_notice_people (tenant_id, notice_id, account_id) values ($1, $2, $3)", [c.tenant, id, c.b.me]);
+    };
+    const earlier = `ffffffff${randomUUID().slice(8)}`, later = `00000000${randomUUID().slice(8)}`;
+    await step(earlier, 100, "none", "interviewer");
+    await step(later, 900, "interviewer", "lead");
+    const [a, b] = await knows(c.b);
+    assert.equal(+a!.at, +b!.at, "這個案例要落在同一毫秒");
+    const [g] = await groups(c.b);
+    assert.deepEqual([g!.last, g!.steps.map((s) => s.id), g!.ids.at(-1)], ["lead", [earlier, later], later]);
+    await ack(c.b, g!.ids.at(-1));
+    assert.equal((await groups(c.b))[0]!.seen, true, "按了知道了，整則還是沒看過");
+  });
+
   coreCheck("see：亂填丟 not_found、什麼都不記；看不到的編號不理", async () => {
     const c = await basic();
     await put(c.a, c.job, c.i, true);

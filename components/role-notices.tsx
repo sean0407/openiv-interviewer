@@ -24,12 +24,12 @@ function One({ g }: { g: Group }) {
     </li>
   );
 }
-const SHOWN = 3;
+const SHOWN = 3, ONCE = 500; // 伺服器一次最多收 1,000 個編號；更多的分次看
 /** 沒有任何通知就沒有這一塊。沒看過的在前面，太多就只攤開幾則，才不會把頁面推到好幾個畫面以外；動到負責人或管理員的一定攤開，後面再多小事也擠不掉；看過的收起來。 */
 export function RoleNotices({ groups, id = "roles" }: { groups: Group[]; id?: string }) {
   if (!groups.length) return null;
   const fresh = groups.filter((g) => !g.seen), old = groups.filter((g) => g.seen);
-  const big = fresh.filter((g) => g.held), open = [...big, ...fresh.filter((g) => !g.held).slice(0, Math.max(0, SHOWN - big.length))], rest = fresh.filter((g) => !open.includes(g));
+  const big = fresh.filter((g) => g.held), now = [...big, ...fresh.filter((g) => !g.held)].slice(0, ONCE), open = now.slice(0, Math.max(SHOWN, big.length)), rest = now.slice(open.length), later = fresh.length - now.length;
   return (
     <section className={`card stack ${css.box}`} aria-labelledby={id}><Said>
       <h2 id={id}>人員變動{fresh.length > 0 && <span className="chip draft">{fresh.length} 則沒看過</span>}</h2>
@@ -37,7 +37,8 @@ export function RoleNotices({ groups, id = "roles" }: { groups: Group[]; id?: st
         <p>職缺成員或公司管理員有變動。不知道這件事的話，請向公司的人確認。</p>
         <ul>{open.map((g) => <One key={g.key} g={g} />)}</ul>
         {rest.length > 0 && <details><summary>還有 {rest.length} 則沒看過</summary><ul>{rest.map((g) => <One key={g.key} g={g} />)}</ul></details>}
-        <SaidForm action={seeRoles}><input type="hidden" name="ids" value={fresh.map((g) => g.ids.at(-1)).join(",")} /><button>知道了{rest.length > 0 && `，${fresh.length} 則都看過了`}</button></SaidForm>
+        {later > 0 && <p>另外還有 {later} 則，這些看過之後會接著出現。</p>}
+        <SaidForm action={seeRoles}><input type="hidden" name="ids" value={now.map((g) => g.ids.at(-1)).join(",")} /><button>知道了{(rest.length > 0 || later > 0) && `，${later > 0 ? "這 " : ""}${now.length} 則都看過了`}</button></SaidForm>
       </>}
       {old.length > 0 && <details><summary>看過的 {old.length} 則</summary><ul>{old.map((g) => <One key={g.key} g={g} />)}</ul></details>}
     </Said></section>

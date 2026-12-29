@@ -17,12 +17,12 @@ export type Group = { key: string; actor: Who; person: Who; job: { id: string; t
 
 export const list = async (q: Query): Promise<Notice[]> => (await q("select * from iv.my_role_notices()")) as Notice[];
 
-/** 新的在前。 */
+/** all 要照資料庫給的順序（新的在前），不要自己再排：時間到這裡只剩毫秒，同一毫秒的兩步會排反。回傳也是新的在前。 */
 export function group(all: Notice[]): Group[] {
   const by = new Map<string, Notice[]>();
-  for (const n of [...all].sort((a, b) => +a.at - +b.at || (a.id < b.id ? -1 : 1))) {
+  for (const n of all) {
     const key = `${n.actor}:${n.account_id}:${n.job_id ?? ""}`;
-    by.set(key, [...(by.get(key) ?? []), n]);
+    by.set(key, [n, ...(by.get(key) ?? [])]);
   }
   return [...by].map(([key, steps]): Group => {
     const n = steps.at(-1)!, top = n.job_id ? "lead" : "admin";
@@ -31,7 +31,7 @@ export function group(all: Notice[]): Group[] {
       job: n.job_id ? { id: n.job_id, title: n.job_title ?? "" } : null, steps, count: Math.max(n.total ?? 0, steps.length), last: n.now,
       held: n.topped || steps.some((s) => s.was === top || s.now === top) ? top : null, alone: steps.some((s) => s.alone), seen: steps.every((s) => s.seen), ids: steps.map((s) => s.id)
     };
-  }).sort((a, b) => +b.steps.at(-1)!.at - +a.steps.at(-1)!.at);
+  });
 }
 
 /** 記下「我看過了」。ids 是畫面上那幾件的編號，之後才發生的不算看過。 */

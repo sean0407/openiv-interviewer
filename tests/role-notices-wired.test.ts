@@ -2,8 +2,13 @@
 // 通知本身的規則在 tests/role-notices.test.ts。全部虛構。寫功能的人不能改這個檔。
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, before, beforeEach, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
 import { as, localDb, type Db, type Query, type Who } from "../core/db.ts";
 import { messageOf } from "../core/errors.ts";
 import * as h from "../core/hiring.ts";
@@ -21,7 +26,16 @@ const STUBS: Record<string, string> = {
 STUBS["next/server.js"] = STUBS["next/server"]!;
 // 說明與條款擋不擋是別的檔在查；寄信服務只在正式環境開，那時占位文字會擋住每個人
 STUBS["./legal.ts"] = "export const blocked = async () => null;";
-registerHooks({ resolve: (name, context, next) => (STUBS[name] ? { url: `data:text/javascript,${encodeURIComponent(STUBS[name])}`, shortCircuit: true } : next(name, context)) });
+registerHooks({
+  resolve: (name, context, next) => (STUBS[name] ? { url: `data:text/javascript,${encodeURIComponent(STUBS[name])}`, shortCircuit: true } : next(name, context)),
+  // 直接畫元件：.tsx 用專案的 TypeScript 轉掉 JSX，樣式檔只要有 class 名稱
+  load: (url, context, next) => {
+    if (url.endsWith(".module.css")) return { format: "module", source: "export default new Proxy({}, { get: (_, k) => k });", shortCircuit: true };
+    if (!url.endsWith(".tsx")) return next(url, context);
+    const source = ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, verbatimModuleSyntax: true } }).outputText;
+    return { format: "module", source, shortCircuit: true };
+  }
+});
 const SECRET = "k".repeat(32), CRON = "cron-secret-for-test-only-".padEnd(40, "c");
 Object.assign(process.env, {
   NODE_ENV: "production", VERCEL_ENV: "production", MAIL_KEY: "re_fake_KEY_0123456789", MAIL_FROM: "面試官 <no-reply@mail.example.com>", AUTH_SECRET: SECRET, JOB_CRON_SECRET: CRON,
@@ -30,6 +44,8 @@ Object.assign(process.env, {
 const load = (path: string) => import(path) as Promise<Record<string, any>>;
 const acts = await load("../app/actions.ts");
 const route = await load("../app/closing/sweep/route.ts");
+const { RoleNotices } = await load("../components/role-notices.tsx");
+const roles = await load("../core/roles.ts");
 
 type Staff = { me: string; tenant: string };
 type Mail = { to: string; subject: string; text: string };
@@ -252,5 +268,78 @@ describe("/closing/sweep 補寄", () => {
       await sys("update iv.role_notice_people set mail_tried_at = mail_tried_at - interval '6 minutes' where tenant_id = $1", [c.tenant]);
     }
     assert.equal((await marks(c.tenant)).mailed, 0);
+  });
+});
+
+// ---- 那一塊畫出來的樣子 ----
+/** 畫出來的 HTML 裡看得到的：按鈕的字、送出去的編號、各區的則數。 */
+function drawn(groups: unknown[]) {
+  const html = renderToStaticMarkup(createElement(RoleNotices, { groups }));
+  const plain = (x: string) => x.replace(/<[^>]*>/g, "");
+  const top = html.split("<details")[0]!;
+  return {
+    html, text: plain(html), button: plain(/<button[^>]*>(.*?)<\/button>/.exec(html)?.[1] ?? ""),
+    ids: /name="ids" value="([^"]*)"/.exec(html)?.[1]?.split(",") ?? [], open: (top.match(/<li>/g) ?? []).length, first: plain(/<li>(.*?)<\/li>/.exec(html)?.[1] ?? "")
+  };
+}
+/** 假的 n 則，前 big 則動到負責人，但排在最後面（最舊）。 */
+const fake_ = (n: number, big = 0) => Array.from({ length: n }, (_, k) => {
+  const important = k >= n - big, id = `id-${k}`, was = "none", now = important ? "lead" : "interviewer";
+  return { key: id, actor: { id: "a", name: "甲", email: "a@x.test" }, person: { id, name: `${important ? "重大" : "小事"}${k}`, email: `${k}@x.test` }, job: { id: "j", title: "店長" },
+    steps: [{ id, at: new Date(), was, now, job_id: "j" }], count: 1, last: now, held: important ? "lead" : null, alone: false, seen: false, ids: [id] };
+});
+describe("畫出來：太多時分次看", () => {
+  for (const [n, button, more] of [[1, "知道了", 0], [3, "知道了", 0], [4, "知道了，4 則都看過了", 0], [500, "知道了，500 則都看過了", 0], [501, "知道了，這 500 則都看過了", 1], [1100, "知道了，這 500 則都看過了", 600]] as const) test(`${n} 則沒看過`, T, async () => {
+    const d = drawn(fake_(n));
+    assert.equal(d.button, button);
+    assert.equal(d.ids.length, Math.min(n, 500));
+    assert.equal(d.open, Math.min(n, 3));
+    assert.ok(d.text.includes(`${n} 則沒看過`));
+    if (more) assert.ok(d.text.includes(`另外還有 ${more} 則`)); else assert.ok(!d.text.includes("另外還有"));
+    assert.equal((d.html.match(/<li>/g) ?? []).length, Math.min(n, 500), "一次只畫這一批");
+  });
+
+  test("重大的排最前、一定在這一批裡", T, async () => {
+    const d = drawn(fake_(1100, 2));
+    assert.ok(d.first.includes("重大1098"), d.first);
+    assert.ok(d.ids.includes("id-1098") && d.ids.includes("id-1099"));
+    assert.equal(d.ids.length, 500);
+  });
+
+  test("姓名與 Email 用 bdi 隔開：特殊字元不會把後面的 Email 倒過來", T, async () => {
+    const g = fake_(1);
+    g[0]!.person.name = "\u202e王";
+    assert.match(drawn(g).html, /<bdi>\u202e王<\/bdi>.*<bdi>0@x\.test<\/bdi>/);
+  });
+
+  test("1,100 則按三次全部清完：每一次真的動作都收下，重大的第一批就清掉", { timeout: 300_000 }, async () => {
+    const c = await firm(), head = randomUUID().slice(0, 8);
+    await sys(`insert into iv.accounts (id, email) select ($1 || '-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid, $1 || '-' || i || '@many.test' from generate_series(1, 1100) i`, [head]);
+    await on.tx(async (q) => {
+      await q("select set_config('app.tenant', $1, true)", [c.tenant]);
+      await q("insert into iv.memberships (tenant_id, account_id, email, name) select $1, id, email, '很多人' from iv.accounts where email like $2", [c.tenant, `${head}-%`]);
+    });
+    // 600 件舊的管理員變動（重大），500 件新的加面試官（小事）
+    await sys(`with n as (insert into iv.role_notices (tenant_id, at, actor, account_id, job_id, was, now, alone)
+        select $1, now() - interval '1 day' + make_interval(secs => k), $2, id, case when k > 600 then $3::uuid end, case when k > 600 then 'none' else 'member' end, case when k > 600 then 'interviewer' else 'admin' end, false
+          from (select id, row_number() over (order by id) as k from iv.accounts where email like $4) x returning id, tenant_id)
+      insert into iv.role_notice_people (tenant_id, notice_id, account_id) select tenant_id, id, $5 from n`, [c.tenant, c.a.me, c.job, `${head}-%`, c.b.me]);
+    const page = async () => drawn(roles.group(await run(c.b, (q) => roles.list(q))));
+    const took: number[] = [];
+    for (const [button, size, more] of [["知道了，這 500 則都看過了", 500, 600], ["知道了，這 500 則都看過了", 500, 100], ["知道了，100 則都看過了", 100, 0]] as const) {
+      const d = await page();
+      assert.deepEqual([d.button, d.ids.length], [button, size]);
+      if (more) assert.ok(d.text.includes(`另外還有 ${more} 則`), `另外還有 ${more} 則`);
+      if (!took.length) assert.ok(!d.text.includes("加入職缺"), "第一批要全是重大的");
+      signIn(c.b);
+      const at = Date.now();
+      assert.deepEqual(await acts.seeRoles(form(c.b, { ids: d.ids.join(",") })), { ok: "已記下。之後有新的變動，會再出現在這裡。" });
+      took.push(Date.now() - at);
+    }
+    console.log(`知道了三次各花 ${took.join("、")} 毫秒`);
+    const done = await page();
+    assert.equal(done.button, "");
+    assert.ok(done.text.includes("看過的 1100 則"));
+    assert.ok(took.every((ms) => ms < 10_000), `按一次要 ${Math.max(...took)} 毫秒`);
   });
 });
