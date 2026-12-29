@@ -6,23 +6,32 @@
 .ai button { flex: none; }
 .ai [aria-disabled="true"] { opacity: .55; cursor: default; }
 .ai p { flex: 1 1 220px; font-size: var(--fs-sm); }
-.tools { display: flex; flex-wrap: wrap; gap: var(--s2); }
-.tools button { padding: 0 var(--s3); }
+button.all.all { align-self: flex-end; }
+.tools { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
+.tools p { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s3); min-width: 0; font-size: var(--fs-sm); color: var(--mute); }
+.tools div { display: flex; flex: none; margin-right: calc(-1 * var(--s2)); }
+.fix { padding: 2px var(--s2); border: 1px solid var(--warn); border-radius: var(--radius); background: color-mix(in srgb, var(--warn) 14%, var(--card)); color: var(--ink); font-weight: 600; }
+.icon { flex: none; width: var(--control); padding: 0; border-color: transparent; color: var(--mute); }
+.icon svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.icon:disabled { opacity: .35; }
 
 .skills { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s5); }
 .slot, .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
+.body { padding-top: var(--s2); }
 .body[hidden] { display: none; }
 .body > button { justify-self: start; }
 .add { align-self: start; }
-.skill { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); border-top: 2px solid var(--edge); padding-top: var(--s3); }
+.skill { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); border-top: 2px solid var(--edge); padding-top: var(--s3); }
 .top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s3); }
 .top h3 { margin: 0; min-width: 0; font-size: var(--fs-lg); line-height: 1.4; font-weight: 600; padding-top: 7px; }
 .top button { flex: none; }
 
 .field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
-.label { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--s3); }
-.label button { flex: none; }
-.field textarea { field-sizing: content; min-height: 5em; }
+.label { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
+.label button { flex: none; margin-right: calc(-1 * var(--s2)); }
+/* 跟內容長高；一行字和單行欄位一樣高。不支援的瀏覽器照 rows 和原本的高度，框裡可以捲 */
+.field textarea { min-height: 5em; }
+@supports (field-sizing: content) { .field textarea { field-sizing: content; min-height: var(--control); padding-block: calc((var(--control) - 1.5em - 2px) / 2); } }
 /* 底部的按鈕固定在畫面上，用鍵盤跳到欄位時不能被它蓋住 */
 html:has(.stuck) { scroll-padding-bottom: 260px; }
 .field [aria-invalid] { border-color: var(--bad); }
@@ -31,7 +40,7 @@ html:has(.stuck) { scroll-padding-bottom: 260px; }
 .hint { font-weight: 600; margin-top: var(--s2); }
 @media (min-width: 721px) {
   .level { grid-template-columns: 7em minmax(0, 1fr); align-items: start; }
-  .level .label { padding-top: var(--s3); }
+  .level .label { min-height: var(--control); }
   .level .why { grid-column: 2; }
 }
 

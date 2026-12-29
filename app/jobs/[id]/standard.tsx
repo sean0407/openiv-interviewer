@@ -1,5 +1,5 @@
 "use client";
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { AskNote, useAsk } from "../../../components/ask.tsx";
 import { Tenant } from "../../../components/form.tsx";
@@ -73,7 +73,8 @@ const Note = ({ said, children }: { said: Said; children?: ReactNode }) =>
 /** key 讓欄位在調整順序時跟著自己的內容走 */
 type Item = Skill & { key: number; open: boolean };
 const plain = (items: Item[]): Skill[] => items.map(({ name, description, questions, levels }) => ({ name, description, questions, levels }));
-const items = (skills: Skill[], from = 0): Item[] => skills.map((s, i) => ({ ...s, key: from + i, open: true }));
+/** 一次放進來的（打開頁面、AI 填入）只展開第一項，才看得完全部有哪些 */
+const items = (skills: Skill[], from = 0): Item[] => skills.map((s, i) => ({ ...s, key: from + i, open: i === 0 }));
 /** 刪掉的東西原本在哪裡：key 是哪一項能力的題目，null 是整項能力 */
 type Undo = { key: number | null; at: number; say: string; back: () => void };
 /** AI 填入之後留著另一份，兩份可以來回換。ai：畫面上是 AI 那份；other 是沒在畫面上的，原本是空的就沒有 */
@@ -82,6 +83,11 @@ type Filled = { ai: boolean; outdated: boolean; other: Item[] | null };
 const words = (skills: Skill[]) => skills.map((s, i) => [
   `能力 ${i + 1}：${s.name.trim()}`, `說明：${s.description.trim()}`, ...s.questions.map((x, k) => `題目 ${k + 1}：${x.trim()}`), ...s.levels.map((x, k) => `${k + 1} 分：${x.trim()}`)
 ].join("\n")).join("\n\n");
+/** 裝飾用的線條圖示，名稱寫在按鈕上 */
+const ICONS = { up: "M8 13V3M3.5 7.5 8 3l4.5 4.5", down: "M8 3v10M3.5 8.5 8 13l4.5-4.5", bin: "M2.5 4.5h11M6 4.5v-2h4v2M4 4.5l.7 9h6.6l.7-9M6.7 7.2v3.6M9.3 7.2v3.6" };
+const Icon = ({ name, icon, ...rest }: { name: string; icon: keyof typeof ICONS } & Omit<ComponentProps<"button">, "name">) => (
+  <button type="button" className={css.icon} aria-label={name} title={name} {...rest}><svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path d={ICONS[icon]} /></svg></button>
+);
 const spot = (key: number, part: Problem["part"], index: number | null) => `skill-${key}-${part}-${index ?? 0}`;
 
 function Editor({ job, board, setBoard, send, once, turn, said, say, noAi }: {
@@ -191,7 +197,8 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, noAi }: {
     setBoard(r.board); setSaved(text); setFilled(null); setUndo(null);
     return r.board;
   };
-  const blanks = skills.flatMap((s) => [s.name, ...s.questions, ...s.levels]).filter((x) => !x.trim()).length;
+  const empty = (s: Skill) => [s.name, ...s.questions, ...s.levels].filter((x) => !x.trim()).length;
+  const blanks = skills.reduce((n, s) => n + empty(s), 0);
   const left = [skills.length < 4 && `還差 ${4 - skills.length} 項能力`, blanks > 0 && `還有 ${blanks} 格沒填`].filter(Boolean).join("，");
   const settle = () => once(async () => {
     setSettling(true); // 定案的必須是畫面上這一份，送出期間先不能改
@@ -255,13 +262,6 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, noAi }: {
 
   return (
     <div className="stack">
-      <ol className={css.steps}>
-        <li>{noAi ? `先有草稿：${noAi}，請按「新增能力」自己填寫。` : "先有草稿：請 AI 依照上面已儲存的內容寫，或自己新增能力。"}</li>
-        <li>逐項看過、改成你們要的樣子。需要 4 到 6 項能力，每項 1 到 5 題。</li>
-        <li>儲存後，明顯問到私事的地方會有提醒。提醒只抓得到一部分，沒有提醒不代表沒問題，定案前請人看過。</li>
-        <li>按「定案」。之後每位面試官都用同一份題目與標準。</li>
-      </ol>
-      <div ref={work} className="stack">
       {/* 用 aria-disabled：真的停用的話，鍵盤焦點會掉回頁首 */}
       {!noAi && (
         <div className={css.ai}>
@@ -269,11 +269,15 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, noAi }: {
           <p>AI 寫的只是草稿，可能有錯。要不要採用、怎麼評分、要不要錄取，都由你們決定。</p>
         </div>
       )}
+      <ol className={css.steps}>
+        <li>{noAi ? `先有草稿：${noAi}，請按「新增能力」自己填寫。` : "先有草稿：請 AI 依照已儲存的職缺內容寫，或自己新增能力。"}</li>
+        <li>逐項看過、改成你們要的樣子。需要 4 到 6 項能力，每項 1 到 5 題。</li>
+        <li>儲存後，明顯問到私事的地方會有提醒。提醒只抓得到一部分，沒有提醒不代表沒問題，定案前請人看過。</li>
+        <li>按「定案」。之後每位面試官都用同一份題目與標準。</li>
+      </ol>
+      <div ref={work} className="stack">
       {list.length > 1 && (
-        <div className={css.tools}>
-          <button type="button" onClick={() => foldAll(false)}>全部收合</button>
-          <button type="button" onClick={() => foldAll(true)}>全部展開</button>
-        </div>
+        <button type="button" className={css.all} onClick={() => foldAll(!list.some((s) => s.open))}>{list.some((s) => s.open) ? "全部收合" : "全部展開"}</button>
       )}
       <div className={css.skills} inert={settling}>
         {list.map((s, i) => (
@@ -285,9 +289,17 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, noAi }: {
                 <button type="button" aria-expanded={s.open} onClick={() => edit(s.key, (x) => ({ open: !x.open }))}>{s.open ? "收合" : "展開"}</button>
               </div>
               <div className={css.tools}>
-                <button type="button" id={`up-${s.key}`} disabled={i === 0} onClick={() => move(i, -1)}>上移</button>
-                <button type="button" id={`down-${s.key}`} disabled={i === list.length - 1} onClick={() => move(i, 1)}>下移</button>
-                <button type="button" onClick={() => remove(i)}>刪除能力</button>
+                {/* 收合時，裡面有什麼要處理在這裡看得到；展開後就看欄位旁邊的 */}
+                <p>
+                  <span>{s.questions.length} 題</span>
+                  {!s.open && empty(s) > 0 && <span>還有 {empty(s)} 格沒填</span>}
+                  {!s.open && marked.some((m) => m.key === s.key) && <span className={css.fix}>有要改的地方</span>}
+                </p>
+                <div>
+                  <Icon name="上移" icon="up" id={`up-${s.key}`} disabled={i === 0} onClick={() => move(i, -1)} />
+                  <Icon name="下移" icon="down" id={`down-${s.key}`} disabled={i === list.length - 1} onClick={() => move(i, 1)} />
+                  <Icon name="刪除能力" icon="bin" onClick={() => remove(i)} />
+                </div>
               </div>
               <div className={css.body} hidden={!s.open}>
                 {field(i, "name", null, "能力名稱", s.name)}
@@ -295,7 +307,7 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, noAi }: {
                 {s.questions.map((x, k) => (
                   <div key={k} className={css.slot}>
                     {undone(s.key, k)}
-                    {field(i, "question", k, `題目 ${k + 1}`, x, s.questions.length > 1 && <button type="button" onClick={() => removeQuestion(s, k)}>刪除題目 {k + 1}</button>)}
+                    {field(i, "question", k, `題目 ${k + 1}`, x, s.questions.length > 1 && <Icon name={`刪除題目 ${k + 1}`} icon="bin" onClick={() => removeQuestion(s, k)} />)}
                   </div>
                 ))}
                 {undone(s.key, s.questions.length)}

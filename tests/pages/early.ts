@@ -12,6 +12,7 @@ import type { Staff } from "../../core/scores.ts";
 import { openCompany } from "../../core/tenants.ts";
 import type { Pages } from "../../scripts/pages-kit.ts";
 import { closingKit } from "../closing-kit.ts";
+import { foldedJob } from "../jobs-pages-kit.ts";
 import { strict, taken } from "../pages-strict.ts";
 import { openJob } from "./candidates.ts";
 
@@ -125,8 +126,10 @@ async function early(t: Pages) {
     }).map((e) => `${e.tagName.toLowerCase()} ${e.name || e.getAttribute("aria-label") || e.labels?.[0]?.textContent}`));
     for (const x of all) loose.add(`${new URL(page.url()).pathname.replace(/[0-9a-f-]{36}/g, "…")} ${x}`);
   };
-  /** 扣住所有程式再打開（或重新整理、上一頁），這時畫面已經出來。 */
-  async function before(page: Page, load: (o: { waitUntil: "domcontentloaded" }) => Promise<unknown>): Promise<Open> {
+  /** 職缺內容可能收著：和人一樣先點開才打得到字，沒有網頁程式也要點得開。開著讓網頁程式接手也不能出錯（<details> 要寫 suppressHydrationWarning）。 */
+  const unfold = async (page: Page) => { if (await foldedJob(page).count()) await foldedJob(page).click(); };
+  /** 扣住所有程式再打開（或重新整理、上一頁），這時畫面已經出來。touch 是 false 就什麼都不碰，收著的也不點開。 */
+  async function before(page: Page, load: (o: { waitUntil: "domcontentloaded" }) => Promise<unknown>, touch = true): Promise<Open> {
     let open = () => {};
     const gate = new Promise<void>((ok) => { open = ok; });
     await page.route("**/*", async (route) => {
@@ -137,6 +140,7 @@ async function early(t: Pages) {
     await load({ waitUntil: "domcontentloaded" });
     await page.locator("h1").waitFor();
     assert.equal(await page.evaluate(() => [...document.querySelectorAll("*")].some((e) => Object.keys(e).some((x) => x.startsWith("__react")))), false, "程式沒有扣住，看不出接手之前的樣子");
+    if (touch) await unfold(page);
     return { page, go: async () => {
       open();
       await taken(page, t.base);
@@ -145,7 +149,7 @@ async function early(t: Pages) {
       await page.unrouteAll({ behavior: "wait" });
     } };
   }
-  const visit = async (ctx: BrowserContext, path: string) => { const page = await tab(ctx); return before(page, (o) => page.goto(t.base + path, o)); };
+  const visit = async (ctx: BrowserContext, path: string, touch = true) => { const page = await tab(ctx); return before(page, (o) => page.goto(t.base + path, o), touch); };
   /** 按一個站內連結，會不會先問。連結自己不會真的走。 */
   const asksFirst = async (p: Page) => {
     const n = warned.get(p)!;
@@ -319,7 +323,7 @@ async function early(t: Pages) {
 
   // ---- 沒動過的：不問、不寫「還沒儲存」、不送任何東西 ----
   for (const [ctx, path] of [[lead, `/jobs/${job}`], [lead, `/jobs/${draft}`], [lead, url], [lead, choose], [lead, "/closing"], [judge, sheet], [visitor, `/c/${token}`]] as const) await part(`沒動過 ${path}`, async () => {
-    const { page, go } = await visit(ctx, path), sent: string[] = [];
+    const { page, go } = await visit(ctx, path, false), sent: string[] = [];
     page.on("request", (r) => { const at = new URL(r.url()).pathname; if (r.method() !== "GET" && !at.startsWith("/__next")) sent.push(`${r.method()} ${at}`); });
     const all = () => page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>("main :is(input:not([type=hidden]), select, textarea)")].map((e) => `${e.value}${e.checked ?? ""}`)), was = await all();
     await go();
@@ -336,6 +340,7 @@ async function early(t: Pages) {
     page.on("dialog", (d) => { if (d.type() === "beforeunload") void d.accept().catch(() => {}); });
     await describe(job, "舊的內容");
     await page.goto(`${t.base}/jobs/${job}`);
+    await unfold(page);
     await type(description(page), "，我打到一半");
     const fresh = `別人剛改的 ${how}`;
     await describe(job, fresh);
