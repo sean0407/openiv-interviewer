@@ -6,6 +6,8 @@
   color-scheme: light dark;
   --bg: light-dark(#f6f7f8, #121417); --card: light-dark(#fff, #1b1e23); --ink: light-dark(#16191d, #f1f3f5);
   --line: light-dark(#d9dde2, #343a42); --edge: light-dark(#8b939d, #7d8793);
+  /* 次要的字：在 --bg 與 --card 上都超過 4.5:1（--edge 只夠畫框線） */
+  --mute: light-dark(#5b636d, #a6afba);
   --main: light-dark(#1d4fc4, #8fb2ff); --on-main: light-dark(#fff, #10131a); --soft: light-dark(#e6edfb, #26324d);
   --ok: light-dark(#1c7c4a, #58c98c); --ok-soft: light-dark(#e2f3e9, #1c3528);
   --bad: light-dark(#c0212f, #ff7d88); --bad-soft: light-dark(#fbe5e7, #431f24); --warn: light-dark(#b87a00, #f2b544);
@@ -60,8 +62,11 @@ textarea { height: auto; padding: var(--s3); resize: vertical; }
 input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: var(--main); }
 button, .button { font-family: inherit; font-size: var(--fs-base); font-weight: 500; line-height: 1.2; color: var(--ink); background: transparent; border: 1px solid var(--edge); border-radius: 999px; min-height: var(--control); padding: 0 var(--s4); display: inline-flex; align-items: center; justify-content: center; text-decoration: none; cursor: pointer; white-space: nowrap; }
 button.main, .button.main { background: var(--main); border-color: var(--main); color: var(--on-main); }
+/* 停止收音：紅底加方塊，和藍色的主要按鈕不只差在顏色。方塊用框線畫，高對比模式才看得到 */
+button.stop { gap: var(--s2); background: var(--bad); border-color: var(--bad); color: var(--on-main); }
+button.stop::before { content: ""; flex: none; border: 5px solid currentColor; border-radius: 1px; }
 button.quiet, .button.quiet { border-color: transparent; justify-content: flex-start; padding: 0 var(--s2); width: 100%; border-radius: var(--radius); white-space: normal; text-align: left; }
-button:hover:not(.main, :disabled), .button.quiet:hover { background: var(--soft); }
+button:hover:not(.main, .stop, :disabled), .button.quiet:hover { background: var(--soft); }
 button:disabled { opacity: .55; cursor: default; }
 [aria-busy="true"] button { opacity: .55; }
 .note { padding: var(--s2) var(--s3); border-left: 4px solid; border-radius: var(--radius); font-size: var(--fs-sm); }

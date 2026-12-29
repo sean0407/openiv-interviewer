@@ -19,6 +19,7 @@
 .room { margin-bottom: calc(-1 * (var(--s6) + env(safe-area-inset-bottom))); }
 .log { display: flex; flex-direction: column; gap: var(--s3); }
 .line { min-width: 0; padding-left: var(--s3); border-left: 3px solid var(--line); }
+.line > p, .partial { font-size: var(--fs-lg); }
 .candidate { border-color: var(--main); }
 .interviewer { border-color: var(--edge); }
 .unknown { border-left-style: dotted; border-color: var(--warn); }
@@ -26,7 +27,10 @@
 .by strong { font-weight: 500; }
 .by select { width: auto; flex: 0 1 auto; border-color: transparent; padding: 0 var(--s2); margin-left: calc(-1 * var(--s2)); font-weight: 500; }
 .by select:hover { border-color: var(--edge); }
-.partial { padding-left: var(--s3); border-left: 3px solid var(--ok); }
+/* 還沒講完、字還會變 */
+.partial { padding-left: var(--s3); border-left: 3px dashed var(--edge); color: var(--mute); }
+.partial strong, .hearing { font-size: var(--fs-sm); font-weight: 500; }
+.hearing { margin-left: var(--s2); white-space: nowrap; }
 
 .foot, .panel { display: flex; flex-direction: column; gap: var(--s2); }
 .foot { position: sticky; bottom: 0; z-index: 1; margin-inline: calc(-1 * var(--s4)); padding: var(--s3) var(--s4) calc(var(--s3) + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--edge); }
@@ -47,6 +51,8 @@
 .who kbd { font: inherit; font-size: var(--fs-xs); opacity: .75; }
 .buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
 .buttons > select { flex: 0 1 100px; width: auto; }
+/* 最窄的畫面：停止收音多了方塊，語言縮一點，三個才放得進一行 */
+@media (max-width: 359px) { .buttons > select { flex-basis: 80px; padding-inline: var(--s2); } }
 .sure { flex: 1 0 100%; display: grid; gap: var(--s2); }
 .setup { display: grid; grid-template-columns: minmax(0, 1fr) 96px; gap: var(--s2); }
 .way { grid-column: 1 / -1; }
