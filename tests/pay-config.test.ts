@@ -59,7 +59,7 @@ async function setup(env: Env) {
   assert.equal(typeof m.paySetup, "function", "沒有 paySetup");
   return m.paySetup(env);
 }
-const READY: Env = { ...LIVE, PAY_DATABASE_URL: "postgres://fake", CRON_SECRET: "fake-cron-secret-0000" };
+const READY: Env = { ...LIVE, PAY_DATABASE_URL: "postgres://fake", CRON_SECRET: "fake-cron-secret-0000-for-tests-only" };
 test("設定寫錯只關掉付款：不丟錯，說得出是哪個變數，不含值", async () => {
   const bad: [Env, RegExp][] = [...KEYS, "ECPAY_SELLER_NAME", "ECPAY_SELLER_TAX_ID", "PAY_DATABASE_URL", "CRON_SECRET"].map((k) => [{ ...READY, [k]: undefined }, new RegExp(k)]);
   bad.push([{ ...READY, CRON_SECRET: "too-short" }, /CRON_SECRET/], [{ ...READY, ECPAY_MODE: "Live" }, /ECPAY_MODE/], [{ ...ENV, NODE_ENV: "production", VERCEL_ENV: "production" }, /ECPAY_MODE/], [{ ...ENV, ECPAY_HASH_IV: SHOP.iv.slice(1) }, /ECPAY_HASH_IV/]);

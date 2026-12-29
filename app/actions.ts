@@ -2,7 +2,7 @@
 // 會改資料的動作。來源檢查由 Next 的 server action 處理；權限由資料庫規則決定。
 import { randomUUID } from "node:crypto";
 import { redirect } from "next/navigation";
-import { act, actInBrowser, type Result } from "../core/act.ts";
+import { act, actInBrowser, isForm, type Result } from "../core/act.ts";
 import { as } from "../core/db.ts";
 import * as h from "../core/hiring.ts";
 import { signInKey } from "../core/leave.ts";
@@ -24,6 +24,7 @@ export const addPerson = async (f: FormData) => actInBrowser("已加入。對方
 export const editPerson = async (f: FormData) => actInBrowser("已儲存。", f, (q) => h.editPerson(q, f.get("account"), f.get("version"), f.has("admin"), f.has("hire"), f.has("active")));
 
 export async function switchCompany(form: FormData) {
+  if (!isForm(form)) redirect("/choose");
   const s = await signedIn();
   const to = s.all.find((t) => t.tenant_id === form.get("tenant"));
   if (!to) redirect("/choose");
@@ -35,7 +36,7 @@ export async function signOut() {
 }
 /** 只在本機開發有效：用假帳號登入。 */
 export async function signInDev(form: FormData) {
-  if (!(await devLogin())) redirect("/login");
+  if (!(await devLogin()) || !isForm(form)) redirect("/login");
   const email = String(form.get("email"));
   if (!email.endsWith(".test")) redirect("/login?error=not_allowed");
   const leave = form.get("for") === "leave", login = leave ? "/login?for=leave&error=" : "/login?error=";

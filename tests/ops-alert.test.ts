@@ -285,13 +285,13 @@ describe("接在哪些地方", () => {
     await b.m.tell("db_error");
     await b.m.tell("db_error");
     b.later(HOUR);
-    process.env.CRON_SECRET = "fake-cron-secret-0000";
+    process.env.CRON_SECRET = "fake-cron-secret-0000-for-tests-only";
     process.env.IV_DATA = "memory://";
     const { db } = await import("../core/db.ts");
     try {
       assert.equal((await GET(new Request("http://localhost/pay/sweep"))).status, 401);
       assert.equal(b.mails.length, 1, "沒有密碼的不能觸發");
-      const r = await GET(new Request("http://localhost/pay/sweep", { headers: { authorization: "Bearer fake-cron-secret-0000" } }));
+      const r = await GET(new Request("http://localhost/pay/sweep", { headers: { authorization: "Bearer fake-cron-secret-0000-for-tests-only" } }));
       assert.equal(b.mails.length, 2);
       assert.doesNotMatch(await r.text(), /alert|db_error/);
     } finally { delete process.env.CRON_SECRET; delete process.env.IV_DATA; await (await db()).end(); }
@@ -301,21 +301,21 @@ describe("接在哪些地方", () => {
     const route = await part<{ GET: (r: Request) => Promise<Response>; maxDuration: number }>("app/pay/sweep/route.ts", "GET"), kept = globalThis as unknown as { ivDb?: Promise<Db> };
     b.sender.mode = "hang";
     b.m.use({ to: TO, sender: b.sender, on: { end: async () => {}, tx: () => new Promise(() => {}) }, now: Date.now });
-    process.env.CRON_SECRET = "fake-cron-secret-0000";
+    process.env.CRON_SECRET = "fake-cron-secret-0000-for-tests-only";
     kept.ivDb = Promise.resolve(w.app);
     try {
       void b.m.tell("db_error");
-      const from = Date.now(), r = await route.GET(new Request("http://localhost/pay/sweep", { headers: { authorization: "Bearer fake-cron-secret-0000" } })), took = Date.now() - from;
+      const from = Date.now(), r = await route.GET(new Request("http://localhost/pay/sweep", { headers: { authorization: "Bearer fake-cron-secret-0000-for-tests-only" } })), took = Date.now() - from;
       assert.ok([200, 500].includes(r.status));
       assert.ok(170_000 + took + 10_000 <= route.maxDuration * 1000, `排程 170 秒加通知 ${Math.round(took / 1000)} 秒，maxDuration 只有 ${route.maxDuration} 秒`);
     } finally { delete process.env.CRON_SECRET; delete kept.ivDb; }
   });
   check("每天的結案排程最後也寄：回覆不變；沒有密碼的不能觸發；結案沒做成也寄；寄不出去時回覆照舊", async (b) => {
     const { GET } = await part<{ GET: (r: Request) => Promise<Response> }>("app/closing/sweep/route.ts", "GET"), kept = globalThis as unknown as { ivJob?: Promise<Db> };
-    const call = async (key = "fake-job-secret-0000") => { const r = await GET(new Request("http://localhost/closing/sweep", { headers: { authorization: `Bearer ${key}` } })); return [r.status, await r.text()]; };
+    const call = async (key = "fake-job-secret-0000-for-tests-only") => { const r = await GET(new Request("http://localhost/closing/sweep", { headers: { authorization: `Bearer ${key}` } })); return [r.status, await r.text()]; };
     /** 一小時內的第二次只記著，等下一次排程。 */
     const wait = async () => { await b.m.tell("db_error"); await b.m.tell("db_error"); b.later(HOUR); return b.mails.length; };
-    process.env.JOB_CRON_SECRET = "fake-job-secret-0000";
+    process.env.JOB_CRON_SECRET = "fake-job-secret-0000-for-tests-only";
     await w.sys("grant iv_job to current_user with inherit false, set true");
     kept.ivJob = Promise.resolve(jobDb(w.owner));
     try {
@@ -360,7 +360,7 @@ describe("接在哪些地方", () => {
     const sweep = async (name: string, key: string) => { const { GET } = await part<{ GET: (r: Request) => Promise<Response> }>(`app/${name}/sweep/route.ts`, "GET"); return (await GET(new Request(`http://localhost/${name}/sweep`, { headers: { authorization: `Bearer ${key}` } }))).status; };
     const { reply } = await part<{ reply: (f: () => Promise<Response>) => Promise<Response> }>("app/api/desk/desk.ts", "reply"), { failed } = await part<{ failed: (e: unknown) => Response }>("core/download.ts", "failed");
     const desk = async (e: unknown) => (await reply(async () => { throw e; })).status;
-    process.env.SIGNUP_CRON_SECRET = "fake-signup-secret"; process.env.JOB_CRON_SECRET = "fake-job-secret";
+    process.env.SIGNUP_CRON_SECRET = "fake-signup-secret-for-tests-only-00"; process.env.JOB_CRON_SECRET = "fake-job-secret-for-tests-only-0000";
     kept.ivDb = Promise.resolve(down);
     const no = Promise.reject(new Error("JOB_DATABASE_URL is missing")); no.catch(() => {});
     kept.ivJob = no;
@@ -370,7 +370,7 @@ describe("接在哪些地方", () => {
       assert.deepEqual([b.mails.length, await b.counts()], [0, {}]);
       let n = 0;
       for (const [name, code, run, status] of [
-        ["清註冊", "db_down", () => sweep("signup", "fake-signup-secret"), 500], ["結案缺設定", "other", () => sweep("closing", "fake-job-secret"), 500],
+        ["清註冊", "db_down", () => sweep("signup", "fake-signup-secret-for-tests-only-00"), 500], ["結案缺設定", "other", () => sweep("closing", "fake-job-secret-for-tests-only-0000"), 500],
         ["App：資料庫錯", "db_error", () => desk(broken("XX000")), 503], ["App：少了權限", "db_error", () => desk(broken("42501", `permission denied ${dirty.join(" ")}`)), 503], ["匯出", "db_error", () => failed(broken("XX000")).status, 500]
       ] as [string, string, () => number | Promise<number>, number][]) {
         b.later(HOUR);
@@ -383,7 +383,7 @@ describe("接在哪些地方", () => {
       // 還在等的，清註冊的排程做成了也會寄出去
       kept.ivDb = Promise.resolve(w.app);
       await b.m.tell("db_error"); b.later(HOUR);
-      assert.deepEqual([await sweep("signup", "fake-signup-secret"), b.mails.length], [200, n + 1]);
+      assert.deepEqual([await sweep("signup", "fake-signup-secret-for-tests-only-00"), b.mails.length], [200, n + 1]);
     } finally { delete kept.ivDb; delete kept.ivJob; for (const [i, name] of ["SIGNUP_CRON_SECRET", "JOB_CRON_SECRET"].entries()) if (was[i] === undefined) delete process.env[name]; else process.env[name] = was[i]; }
   });
 });

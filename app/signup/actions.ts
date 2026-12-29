@@ -2,7 +2,7 @@
 // 公司註冊的動作。讀寫 cookie、取 IP、轉頁在這裡，其他都在 core/signup.ts。
 import { cookies, headers } from "next/headers";
 import { redirect, RedirectType } from "next/navigation";
-import type { Result } from "../../core/act.ts";
+import { isForm, NOT_FORM, type Result } from "../../core/act.ts";
 import { afterEnter, COOKIE, cookieOptions, enter, ipOf, pack, say, site, start, unpack, type Deps, type Kept, type Waiting } from "../../core/signup.ts";
 
 const deps = async (): Promise<Deps> => {
@@ -22,6 +22,7 @@ async function waiting(f: FormData): Promise<Waiting | null> {
 
 /** 填表送出。成功（包括信沒寄出）就轉到 /signup/code。 */
 export async function apply(f: FormData): Promise<Result> {
+  if (!isForm(f)) return NOT_FORM;
   const form = { company: f.get("company"), tax: f.get("tax"), email: f.get("email"), name: f.get("name"), agreed: f.get("agreed") };
   const r = await start(await deps(), form);
   if (!r.ok) return { error: say(r.code) };
@@ -32,6 +33,7 @@ export async function apply(f: FormData): Promise<Result> {
 }
 /** 輸入驗證碼。 */
 export async function confirm(f: FormData): Promise<Result> {
+  if (!isForm(f)) return NOT_FORM;
   const now = await waiting(f);
   if (!now) return { error: say("signup_other") };
   const r = await enter(await deps(), now.token, f.get("code"), now.form.agreed);
@@ -47,6 +49,7 @@ export async function clear(): Promise<Result> {
 }
 /** 用原本填的內容再寄一次。 */
 export async function resend(f: FormData): Promise<Result> {
+  if (!isForm(f)) return NOT_FORM;
   const now = await waiting(f);
   if (!now) return { error: say("signup_other") };
   const r = await start(await deps(), now.form);

@@ -439,6 +439,25 @@ describe("沒有授權單號", () => {
     await w.books(0, [[o, "refunded"]]);
     await refused(w.setAuth(o.t, "777"), "auth_state");
   });
+  // 查明細與退款都用訂單編號，授權單號只拿來核對：綠界給了重複的也只動到那一筆
+  for (const [state, action] of [["已授權", "N"], ["已關帳", "R"]] as const)
+    check(`兩張同金額、差幾分鐘的付款，綠界給了同一個授權單號（${state}）：退哪一張就只退那一張，另一張照常，之後也退得掉`, async (w) => {
+      const a = await w.order(), b = await w.order();
+      b.t.auth = a.t.auth;
+      for (const o of [a, b]) { assert.equal(await w.m.notify(w.d, w.ec.notice(w.ec.pay(o.t))), "1|OK"); w.later(3 * MIN); }
+      assert.deepEqual([(await w.row(a)).auth_no, (await w.row(b)).auth_no], [String(a.t.auth), String(a.t.auth)], "沒有測到重複");
+      for (const o of [a, b]) w.ec.settle(o.t, state);
+      const sent = () => w.ec.calls.filter((c) => c.path === PATH.act).map((c) => [c.action, c.ref]);
+      assert.deepEqual(await w.refund(b.id), { ok: true, status: "refunded" });
+      assert.deepEqual(sent(), [[action, b.t.no]]);
+      await w.books(20, [[a, "paid"], [b, "refunded"]]);
+      w.later(HOUR);
+      await w.sweep();
+      await w.books(20, [[a, "paid"], [b, "refunded"]]);
+      assert.deepEqual(await w.refund(a.id), { ok: true, status: "refunded" });
+      assert.deepEqual(sent(), [[action, b.t.no], [action, a.t.no]]);
+      await w.books(0, [[a, "refunded"], [b, "refunded"]]);
+    });
   check("別張訂單已經有的授權單號不能補，前面補零也一樣；不留紀錄", async (w) => {
     const other = await w.paid(), o = await noAuth(w);
     for (const taken of [String(other.t.auth), `00${other.t.auth}`]) await refused(w.setAuth(o.t, taken), "auth_taken");
