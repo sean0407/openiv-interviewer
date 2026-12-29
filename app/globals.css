@@ -37,8 +37,8 @@ summary { cursor: pointer; display: block; line-height: var(--control); max-widt
 
 main { max-width: 960px; margin: auto; padding: var(--s5) var(--s4) calc(var(--s6) + env(safe-area-inset-bottom)); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
 main.login { max-width: 420px; min-height: 100svh; align-content: safe center; }
-.head { display: flex; justify-content: space-between; align-items: center; gap: var(--s3); }
-.head h1 { min-width: 0; }
+.head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--s3); }
+.head h1 { min-width: 0; } /* 放不下時，右邊的換到下一行 */
 .head > :last-child:not(h1) { flex: none; }
 .card, .list a { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--s4); }
 .list { display: grid; gap: var(--s2); }

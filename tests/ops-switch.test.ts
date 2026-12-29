@@ -55,7 +55,7 @@ describe("停止 AI", () => {
   });
   check("讀不到就當作停止：少一列、沒有權限、連不上、名稱不對；一次都不送", async () => {
     const f = await firm(w);
-    for (const broken of [failing(w.app, /iv\.ai_state/), failing(w.app, /set_config/)]) {
+    for (const broken of [failing(w.app, /iv\.ai_(state|start)/), failing(w.app, /set_config/)]) {
       const m = model(undefined, broken);
       await assert.rejects(m.ask(f.lead), off("stopped"));
       assert.equal(m.calls.length, 0);

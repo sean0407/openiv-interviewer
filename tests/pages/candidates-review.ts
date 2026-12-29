@@ -167,10 +167,10 @@ async function review(t: Pages) {
     await warn.waitFor({ timeout: 3000 });
     await name.fill("林測試");
     await warn.waitFor({ state: "detached", timeout: 3000 });
-    await lead.getByLabel("Email", { exact: true }).fill("lin.test@example.com");
+    await lead.getByLabel("Email", { exact: true }).fill("lin.right@example.com");
     await lead.getByRole("button", { name: /^儲存姓名/ }).click();
     await lead.waitForFunction(() => document.querySelector("h1")!.innerText.trim() === "林測試");
-    assert.deepEqual((await t.db("select name, email from iv.candidates where id = $1", [id]))[0], { name: "林測試", email: "lin.test@example.com" });
+    assert.deepEqual((await t.db("select name, email from iv.candidates where id = $1", [id]))[0], { name: "林測試", email: "lin.right@example.com" });
     await confirm.waitFor({ state: "detached", timeout: 3000 });
     await t.look(lead, "candidates-review-person");
     await lead.goto(`${t.base}/candidates/new`);
