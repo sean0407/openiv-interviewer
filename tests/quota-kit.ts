@@ -44,22 +44,38 @@ export function sqlFile(name: string) {
   const plan = join(process.cwd(), "tests/ops", name);
   return existsSync(plan) ? plan : join(process.cwd(), "db", name);
 }
+const free = () => new Promise<number>((resolve, reject) => {
+  const x = createServer().once("error", reject);
+  x.listen(0, "127.0.0.1", () => { const p = (x.address() as AddressInfo).port; x.close(() => resolve(p)); });
+});
 /** 內建的 Postgres，和 tests/outside.ts 開在外面的回傳一樣的東西。 */
-async function inside() {
+export async function inside(pick = free) {
   const dir = mkdtempSync(join(tmpdir(), "iv-quota-"));
-  const port = await new Promise<number>((resolve, reject) => {
-    const x = createServer().once("error", reject);
-    x.listen(0, "127.0.0.1", () => { const p = (x.address() as AddressInfo).port; x.close(() => resolve(p)); });
-  });
-  const server = new EmbeddedPostgres({
+  let said = "", port = 0, up = false;
+  const make = () => new EmbeddedPostgres({
     databaseDir: join(dir, "data"), port, user: "postgres", password: "test-only", persistent: false, initdbFlags: ["--encoding=UTF8", "--locale=C"],
-    postgresFlags: ["-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories=", "-c", "fsync=off", "-c", "max_connections=80", "-c", "deadlock_timeout=200ms"], onLog: () => {}, onError: () => {}
+    postgresFlags: ["-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories=", "-c", "fsync=off", "-c", "max_connections=80", "-c", "deadlock_timeout=200ms"], onLog: (x) => { if (!up) said += x; }, onError: () => {}
   });
-  const close = async () => { await server.stop(); rmSync(dir, { recursive: true, force: true }); };
+  let server = make();
   try {
     await server.initialise();
-    await server.start();
-  } catch (e) { await close(); throw e; }
+    // 問到空的埠之後、開起來之前，可能被別的程式佔走：換一個再開。別的原因就失敗，並說出 Postgres 講了什麼
+    for (let left = 5; ; left--) {
+      port = await pick();
+      said = "";
+      server = make();
+      const { error } = await settle(server.start().then(() => true, (cause) => { throw new Error(`Postgres 開不起來：${said}`, { cause }); }));
+      if (!error) { up = true; break; }
+      // 已經結束了，讓套件忘記它：不然測試檔結束時套件會等它 5 秒
+      (server as unknown as { process?: unknown }).process = undefined;
+      if (left <= 1 || !said.includes("could not bind")) throw error;
+    }
+  } catch (e) {
+    // 開不起來的已經自己結束了，不能 stop()：它會一直等，整個檔就沒有結果
+    rmSync(dir, { recursive: true, force: true });
+    throw e;
+  }
+  const close = async () => { await server.stop(); rmSync(dir, { recursive: true, force: true }); };
   return { host: "127.0.0.1", port, ssl: false as const, database: "iv", user: "postgres", pass: "postgres", close, secret: (_name: string) => "test-only", urlOf: (name: string) => `postgres://${name}:test-only@127.0.0.1:${port}/iv`, another: null };
 }
 /** 有設 TEST_DATABASE_URL 就開在外面；不能用就失敗，不退回內建的。 */
