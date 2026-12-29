@@ -215,6 +215,8 @@ async function again(on: Db, file: string, j: Journal | null, { stopped, damaged
       if (j) { await refunds(q, j, damaged, problems, done); await gone(q, j, problems, done); }
       await remains(q, kept, !!window, (key ?? "").length >= 32, (was?.detail.problems ?? []) as Redone["problems"], problems);
       for (const x of await q("select company::text as id, kind as state from iv.tax_redo where done_at is null order by at, run")) problems.push({ code: "tax_by_hand", id: x.id, state: x.state });
+      // 還沒重做完，備份裡的舊 Email、陌生人都可能把統編開通走：之前恢復過的也停掉。UPDATE 就好，關起來時一定寫過這一列
+      if (problems.some((x) => x.code === "tax_by_hand")) await q("update iv.ops_switches set stopped = true, changed_at = now(), changed_by = 'restore' where name = 'signup' and not stopped");
       const touched = JSON.stringify(all.filter((x) => ["member", "member_ops", "not_admin"].includes(x.kind)).map((x) => x.id.split(":")[0]));
       for (const t of await q("select t.id::text as id from iv.tenants t where t.status = 'active' and t.id::text in (select jsonb_array_elements_text($1::jsonb)) and not exists (select 1 from iv.memberships m where m.tenant_id = t.id and m.is_admin and m.active) order by 1", [touched])) problems.push({ code: "no_admin", id: t.id });
 
@@ -500,6 +502,8 @@ export async function main(args: string[], say: (line: string) => void, link = c
       case "redo": {
         const r = await redo(on, file, { stopped: new Date(stopped), damaged: damaged === "none" ? null : new Date(damaged), yes, far: flags.has("--stopped-ok"), key: process.env.LEAVE_MARK_KEY?.trim() || null });
         for (const x of listed(r)) say(x);
+        const left = r.problems.filter((x) => x.code === "tax_by_hand").length;
+        if (left) say(`註冊${r.applied ? "已經停掉" : "會停掉"}：還有 ${left} 次統編指令沒有重做，做完之前不能恢復（之前恢復過也一樣）`);
         say(r.applied ? "補做完了" : yes ? `undecided：${SAY.undecided}` : `還沒有做，上面是會做的。${r.todo.length ? "先用 decide 決定，再" : "確定的話，"}同一行加上 --yes <主機名>`);
         return r.problems.length || r.todo.length ? 1 : 0;
       }
