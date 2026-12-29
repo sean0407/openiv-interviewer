@@ -8,11 +8,13 @@ import postgres from "postgres";
 import { remote } from "../core/db.ts";
 import { branch } from "./restore.ts";
 
+export { branch };
+
 const HELP = `用法：node scripts/migrate.ts　　　　　　　看會套用哪些，什麼都不寫
 　　　node scripts/migrate.ts --yes <主機名>　　真的套用
 　　　node scripts/migrate.ts --to <NNNN> [--yes <主機名>]　　只到這個編號的檔為止，還原舊備份時用
 MIGRATE_DATABASE_URL 是資料庫擁有者的直接連線（不是連線池）。主機名是它連到的那一個，自己打一次。`;
-const SAY: Record<string, string> = {
+export const SAY: Record<string, string> = {
   no_url: "沒有設 MIGRATE_DATABASE_URL",
   bad_url: "MIGRATE_DATABASE_URL 不是 Postgres 網址，或關掉了 TLS（sslmode 不能是 disable、allow、prefer）",
   pooler: "這是 Neon 的連線池主機，鎖會失效。請用直接連線的主機（第一段沒有 -pooler）",
@@ -31,7 +33,7 @@ const SAY: Record<string, string> = {
   failed: "這一個檔整個取消，前面的留著，後面的沒有做。改好再執行一次",
   unsure: "提交時斷線，不知道這一個檔有沒有做完，後面的沒有做。再執行一次（不加 --yes）就看得到"
 };
-class No extends Error { file: string; constructor(code: string, file = "") { super(code); this.file = file; } }
+export class No extends Error { file: string; constructor(code: string, file = "") { super(code); this.file = file; } }
 
 /**
  * 看懂一個網址；不能用的是 null。tests/outside.ts 也用。主機只收單一個、照字面寫的：套件看到空的會改用 PGHOST，看到逗號會輪流連好幾台，那樣印出來與比對的就不是真的連到的。
@@ -43,14 +45,14 @@ export function address(raw: string): { host: string; port: number; pooler: bool
   if (u.searchParams.getAll("sslmode").some((x) => ["disable", "allow", "prefer"].includes(x.trim().toLowerCase()))) return null;
   return { host, port, pooler: branch(name) !== name, server: `${["localhost", "127.0.0.1", "[::1]"].includes(name) ? "localhost" : branch(name)}:${port}` };
 }
-/** 一條連線，中途不換：鎖跟著連線走。 */
-export const single = (url: string, port: number) => { const at = remote(url); return postgres(at.url, { ssl: at.ssl, port, max: 1, prepare: false, connect_timeout: 15, max_lifetime: null, onnotice: () => {} }); };
+/** 一條連線，中途不換：鎖跟著連線走。斷線後套件會自己換一條新的，要知道就給 onclose。 */
+export const single = (url: string, port: number, onclose = () => {}) => { const at = remote(url); return postgres(at.url, { ssl: at.ssl, port, max: 1, prepare: false, connect_timeout: 15, max_lifetime: null, onnotice: () => {}, onclose }); };
 
 /** 註解、字串與 $…$ 裡面的不算。 */
 const OUTSIDE = /--[^\n]*|\/\*[\s\S]*?\*\/|\be'(?:[^'\\]|\\[\s\S]|'')*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|(\$(?:[a-z_][a-z0-9_]*)?\$)[\s\S]*?\1/gi;
 const cuts = (sql: string) => sql.replace(OUTSIDE, " ").split(";").some((x) => /^\s*(begin|start\s+transaction|commit|end|rollback|abort|prepare\s+transaction)\b/i.test(x));
 type File = { name: string; text: string; hash: string };
-function read(folder: string): File[] {
+export function read(folder: string): File[] {
   const names = readdirSync(folder, { withFileTypes: true }).filter((f) => !f.isDirectory() && /\.sql$/i.test(f.name)).map((f) => f.name).sort();
   for (const n of names) if (!/^\d{4}_[a-z0-9_]+\.sql$/.test(n)) throw new No("bad_file", n);
   names.forEach((n, i) => { if (Number(n.slice(0, 4)) !== i + 1) throw new No("gap", n); });
@@ -64,9 +66,9 @@ function read(folder: string): File[] {
 
 type Sql = postgres.Sql<any>;
 /** 只有資料庫回的才是 SQLSTATE；斷線沒有（EPIPE 也是五個字）。 */
-const stateOf = (e: unknown) => (e instanceof postgres.PostgresError && /^[0-9A-Z]{5}$/.test(e.code) ? e.code : null);
+export const stateOf = (e: unknown) => (e instanceof postgres.PostgresError && /^[0-9A-Z]{5}$/.test(e.code) ? e.code : null);
 /** 每一樣都查過、拿到鎖，回傳還沒套用的。upto：套用到第幾個檔為止；後面的檔也照樣查。 */
-async function check(sql: Sql, files: File[], upto = files.length): Promise<{ had: number; todo: File[]; pid: number }> {
+export async function check(sql: Sql, files: File[], upto = files.length): Promise<{ had: number; todo: File[]; pid: number }> {
   const [o] = await sql`select session_user = pg_get_userbyid(datdba) as mine, shobj_description(oid, 'pg_database') as mark, pg_backend_pid() as pid from pg_database where datname = current_database()`;
   if (!o!.mine) throw new No("owner");
   if (!(await sql`select pg_try_advisory_lock(hashtext('iv.migrate')) as ok`)[0]!.ok) throw new No("busy");

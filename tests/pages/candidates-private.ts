@@ -9,13 +9,14 @@ import { openJob } from "./candidates.ts";
 
 const JOBS = Array.from({ length: 12 }, (_, i) => `${2010 + i} 年在第 ${i + 1} 家門市（虛構）擔任儲備幹部，負責排班、訂貨、盤點與新人訓練，並把報廢金額降低 ${i + 3}%。`);
 const SUBTLE = "那幾年常跑醫院，體力不如從前。";
-const LONG = ["姓名：林測試　性別：女　年齡：34　婚姻：已婚　駕照：普通小客車", `把盤點誤差從 3% 降到 0.5%。${SUBTLE}會開堆高機。`, ...JOBS, "2020 年因懷孕離職。", "VeryLongEnglishToolNameWithoutAnySpaces".repeat(4)].join("\n");
-const GONE = ["性別", "34", "已婚", "懷孕"];
+const LONG = ["姓名：林測試　性別：女　年齡：67　婚姻：已婚　駕照：普通小客車", `把盤點誤差從 3% 降到 0.5%。${SUBTLE}會開堆高機。`, ...JOBS, "2020 年因懷孕離職。", "VeryLongEnglishToolNameWithoutAnySpaces".repeat(4)].join("\n");
+/** 年齡用時間、日期裡不會出現的數字，tag 也不放數字：頁面上有同意的時間，剛好 34 分就會誤認成漏出來的年齡。 */
+const GONE = ["性別", "67", "已婚", "懷孕"];
 const COUNT = /(?:拿掉|略過|移除|沒有送|不會送)[^。\n]{0,30}?(\d+) ?處|(\d+) ?處[^。\n]{0,40}(?:拿掉|略過|移除|沒有送|不會送)/;
 const GOOD = { ask: "盤點誤差是用什麼做法降下來的？", quote: "把盤點誤差從 3% 降到 0.5%" };
 
 async function privacy(t: Pages) {
-  const f = fixtures(t.db), tag = randomUUID().slice(0, 8), mail = `lead.${tag}@private.test`;
+  const f = fixtures(t.db), tag = randomUUID().slice(0, 8).replace(/\d/g, (d) => "ghijklmnop"[Number(d)]!), mail = `lead.${tag}@private.test`;
   const { tenant, ids } = await openCompany({ tx: (run) => run(t.db), end: async () => {} }, `戊公司 ${tag}`, [{ email: `admin.${tag}@private.test`, name: "戊管理員", admin: true }, { email: mail, name: "戊負責人", hire: true }]);
   const job = await openJob(t, tenant, ids[1]!, `私事 ${tag}`), notice = await f.notice(tenant);
   const make = async (body: string) => {
@@ -46,7 +47,7 @@ async function privacy(t: Pages) {
   assert.equal(await shown.getByText("已拿掉").locator("input, button").count(), 0);
   const order = await shown.innerText();
   assert.ok(order.indexOf(JOBS[11]!) < order.lastIndexOf("已拿掉") && order.lastIndexOf("已拿掉") < order.indexOf("VeryLong"), "標在原本的位置");
-  for (const x of ["34", "已婚", "懷孕"]) assert.ok(!(await words()).includes(x), `畫面說出了拿掉的內容：${x}`);
+  for (const x of ["67", "已婚", "懷孕"]) assert.ok(!(await words()).includes(x), `畫面說出了拿掉的內容：${x}`);
   // 話要誠實：會漏什麼、要人看；不能說成都拿掉了
   assert.match(await words(), /程式[^。]*漏[^。]*健康[^。]*年齡[^。]*外貌[^。]*含蓄[^。]*。[^。]*自己看/);
   assert.doesNotMatch(await words(), /(?:私事|個人事項)[^。，]{0,6}(?:都|全部?|完全)|(?:都|全部?|完全)[^。，]{0,8}(?:私事|個人事項)|保證|不用再看/);
