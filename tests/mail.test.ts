@@ -22,7 +22,7 @@ type Mod = {
 const mod = () => part<Mod>("core/mail.ts", "mailService", "mailWrong", "checkMail");
 const T = { timeout: 20_000 }, root = join(import.meta.dirname, "..");
 const KEY = "re_fake_KEY_0123456789", FROM = "面試官 <no-reply@mail.example.com>", TO = "someone@corp.example.com";
-const SET = { MAIL_KEY: KEY, MAIL_FROM: FROM }, LIVE: Env = { NODE_ENV: "production", ...SET };
+const SET = { MAIL_KEY: KEY, MAIL_FROM: FROM }, PROD = { NODE_ENV: "production", VERCEL_ENV: "production" }, LIVE: Env = { ...PROD, ...SET };
 const MAIL: Mail = { to: TO, subject: "面試官：註冊公司的驗證碼", text: "你的驗證碼是 918273\n\n請用最新的一封。" };
 /** 服務的錯誤常常把整個要求帶出來。 */
 const LEAK = `provider says: ${KEY} ${TO} 918273`, SECRETS = [KEY, TO, "no-reply@mail.example.com", "918273", "provider says"];
@@ -80,7 +80,7 @@ describe("設定", () => {
       assert.ok(m.mailService({ ...LIVE, MAIL_FROM: from }), from);
       assert.equal(m.mailWrong({ ...LIVE, MAIL_FROM: from }), null);
     }
-    for (const none of [{}, { MAIL_KEY: "", MAIL_FROM: " " }]) assert.deepEqual([m.mailService({ NODE_ENV: "production", ...none }), m.mailWrong({ NODE_ENV: "production", ...none })], [null, null]);
+    for (const none of [{}, { MAIL_KEY: "", MAIL_FROM: " " }]) assert.deepEqual([m.mailService({ ...PROD, ...none }), m.mailWrong({ ...PROD, ...none })], [null, null]);
   });
   test("只設一半或寫錯：不寄，啟動時剛好一行，只說變數名稱", T, async () => {
     const m = await mod();
@@ -91,7 +91,7 @@ describe("設定", () => {
         .map((x): [Env, string[]] => [{ ...SET, MAIL_FROM: x }, ["MAIL_FROM"]])
     ];
     for (const [set, names] of cases) {
-      const env = { NODE_ENV: "production", ...set }, what = JSON.stringify(set);
+      const env = { ...PROD, ...set }, what = JSON.stringify(set);
       assert.equal(m.mailService(env), null, what);
       said = [];
       m.checkMail(env);
@@ -105,22 +105,69 @@ describe("設定", () => {
     }
     said = [];
     m.checkMail(LIVE);
-    m.checkMail({ NODE_ENV: "production" });
+    m.checkMail(PROD);
     assert.deepEqual(said, [], "設對或沒設都不說話");
   });
   test("只有正式網站才寄：開發、測試、預覽部署都當作沒設，寫錯也不說話", T, async () => {
     const m = await mod();
     for (const where of [{ NODE_ENV: "development" }, { NODE_ENV: "test" }, { NODE_ENV: undefined }, { VERCEL_ENV: "preview" }, { VERCEL_ENV: "development" }]) {
       for (const set of [SET, { MAIL_KEY: KEY }]) {
-        const env = { NODE_ENV: "production", ...set, ...where };
+        const env = { ...PROD, ...set, ...where };
         m.checkMail(env);
         assert.deepEqual([m.mailService(env), m.mailWrong(env), said], [null, null, []], JSON.stringify(where));
       }
     }
-    assert.ok(m.mailService({ ...LIVE, VERCEL_ENV: "production" }));
+    for (const x of ["Production", "production ", "prod"]) assert.equal(m.mailService({ ...LIVE, VERCEL_ENV: x }), null, `要剛好是 production：${x}`);
+    assert.ok(m.mailService(LIVE));
+  });
+  test("自己電腦上的 next start、別的主機：沒有 VERCEL_ENV 就不寄；設了 MAIL_ 的，啟動時說少了它", T, async () => {
+    const m = await mod();
+    for (const where of [{ VERCEL_ENV: undefined }, { VERCEL_ENV: "" }, { VERCEL_ENV: " " }]) {
+      for (const set of [SET, { MAIL_KEY: KEY }, { MAIL_FROM: FROM }]) {
+        const env = { ...PROD, ...set, ...where }, what = JSON.stringify([where, set]);
+        assert.equal(m.mailService(env), null, `還是會寄：${what}`);
+        said = [];
+        m.checkMail(env);
+        assert.equal(said.length, 1, what);
+        assert.match(said[0]!, /^\[mail\] .*VERCEL_ENV is missing/);
+        hidden("啟動時的記錄", said[0]!);
+      }
+      said = [];
+      m.checkMail({ ...PROD, ...where });
+      assert.deepEqual(said, [], "什麼都沒設就不說話");
+    }
+  });
+  test("金鑰與寄件人前後的空白去掉才送", T, async () => {
+    await (await mod()).mailService({ ...LIVE, MAIL_KEY: `  ${KEY}\t\n`, MAIL_FROM: `  ${FROM} \n` })!.send(MAIL);
+    assert.equal(calls[0]!.headers.get("authorization"), `Bearer ${KEY}`);
+    assert.equal((await calls[0]!.json()).from, FROM);
+  });
+  test("信箱裡有控制字元就是寫錯：ALERT_TO、CLAIM_EMAIL、MAIL_FROM 都一樣，不會等到每次寄都失敗", T, async () => {
+    const m = await mod();
+    for (const c of ["\0", "\x07", "\x1b", "\x7f", "\x85"]) for (const bad of [`ops${c}@example.com`, `ops@exa${c}mple.com`, `ops@example.com${c}`]) {
+      const what = JSON.stringify(bad);
+      assert.deepEqual(alert.setup({ ALERT_TO: bad }), { to: null, wrong: "ALERT_TO is invalid" }, what);
+      assert.equal(s.claimTo({ CLAIM_EMAIL: bad }), null, what);
+      assert.equal(m.mailWrong({ ...LIVE, MAIL_FROM: bad }), "MAIL_FROM is invalid", what);
+    }
+  });
+  test("ALERT_TO 寫錯：網站啟動時就說，剛好一行，不等到第一次通知", T, async () => {
+    const { register } = await import("../instrumentation.ts");
+    for (const bad of ["nobody", "ops\x07@example.com"]) {
+      Object.assign(process.env, LIVE, { NEXT_RUNTIME: "nodejs", ALERT_TO: bad });
+      said = [];
+      await register();
+      assert.deepEqual(said.filter((x) => /ALERT_TO|\[alert\]/.test(x)), ["[alert] ALERT_TO is invalid"]);
+    }
+    for (const fine of ["", "ops@example.com"]) {
+      process.env.ALERT_TO = fine;
+      said = [];
+      await register();
+      assert.deepEqual(said.filter((x) => /ALERT_TO|\[alert\]/.test(x)), []);
+    }
   });
   test("網站啟動時檢查一次", T, async () => {
-    Object.assign(process.env, { NODE_ENV: "production", NEXT_RUNTIME: "nodejs", MAIL_KEY: KEY });
+    Object.assign(process.env, PROD, { NEXT_RUNTIME: "nodejs", MAIL_KEY: KEY });
     const { register } = await import("../instrumentation.ts");
     await register();
     const mine = said.filter((x) => x.startsWith("[mail]"));
@@ -238,7 +285,7 @@ describe("註冊用它", () => {
     assert.deepEqual([calls.length, said], [1, ["[mail] not sent"]]);
   });
   test("沒設、設一半、預覽、測試、接了資料庫的開發：還沒開放；開發的假信箱照舊", T, async () => {
-    for (const env of [{ NODE_ENV: "production" }, { ...LIVE, MAIL_KEY: "" }, { ...LIVE, MAIL_FROM: "nobody" }, { ...LIVE, VERCEL_ENV: "preview" }, { ...LIVE, NODE_ENV: "test" }, { ...LIVE, NODE_ENV: "development", DATABASE_URL: "postgres://x" }]) {
+    for (const env of [PROD, { ...LIVE, VERCEL_ENV: undefined }, { ...LIVE, MAIL_KEY: "" }, { ...LIVE, MAIL_FROM: "nobody" }, { ...LIVE, VERCEL_ENV: "preview" }, { ...LIVE, NODE_ENV: "test" }, { ...LIVE, NODE_ENV: "development", DATABASE_URL: "postgres://x" }]) {
       assert.deepEqual([s.site(env).mailer, s.site(env).box], [null, null], JSON.stringify(env));
       assert.deepEqual(await start(env), { ok: false, code: "signup_off" });
     }
@@ -273,11 +320,11 @@ describe("錯誤通知用它", () => {
     hidden("記錄", said.join("\n"));
   });
   test("沒設、設一半、預覽、測試、沒有 ALERT_TO：不寄，也不每次都說設定寫錯", T, async () => {
-    for (const more of [{ MAIL_KEY: undefined, MAIL_FROM: undefined }, { MAIL_FROM: undefined }, { VERCEL_ENV: "preview" }, { NODE_ENV: "test" }, { ALERT_TO: undefined }]) {
+    for (const more of [{ MAIL_KEY: undefined, MAIL_FROM: undefined }, { MAIL_FROM: undefined }, { VERCEL_ENV: "preview" }, { VERCEL_ENV: undefined }, { NODE_ENV: "test" }, { ALERT_TO: undefined }]) {
       live(more);
       await alert.tell("ai_failed");
       await alert.flush();
-      assert.deepEqual([calls.length, said.filter((x) => /MAIL_/.test(x))], [0, []], JSON.stringify(more));
+      assert.deepEqual([calls.length, said.filter((x) => /MAIL_|VERCEL_ENV/.test(x))], [0, []], JSON.stringify(more));
       delete process.env.VERCEL_ENV;
     }
   });
