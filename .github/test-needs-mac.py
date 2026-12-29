@@ -4,6 +4,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -31,20 +32,61 @@ MAC_JOBS = {"desktop-mac"}
 
 # ANSWER 每一行是一次的答案，最後一行給之後的每一次。
 GH = """#!/usr/bin/env bash
-echo asked >> "$HOME/calls"
+said() { echo "$*" >> "$HOME/calls"; }
+rest=() filter=
+while [ $# != 0 ]; do
+  if [ "$1" = --jq ]; then filter=$2; shift; else rest+=("$1"); fi
+  shift
+done
+# 問的內容要剛好一樣，順序不拘。
+asks() {
+  [ -n "$filter" ] && [ "$(printf '%s\\n' "${rest[@]}" | sort)" = "$(printf '%s\\n' api --method GET "$@" -f per_page=100 | sort)" ] && return
+  said "refused: ${rest[*]}"
+  exit 1
+}
+# 答案放在檔案裡。前面有 `fails` 的，給了答案也算失敗。
+give() {
+  text=$(cat "$HOME/$1" 2> /dev/null || echo "$2")
+  printf %s "${text#fails}" | jq -rc "$filter" && [[ $text != fails* ]]
+  exit
+}
+case " ${rest[*]} " in
+  *"/runs "*)
+    sha=$(printf '%s\\n' "${rest[@]}" | sed -n 's/^head_sha=//p')
+    asks repos/o/r/actions/workflows/test.yml/runs -f "head_sha=$sha" -f event=push -f status=success
+    said "runs $sha"
+    give "runs-$sha" '{"total_count":0,"workflow_runs":[]}' ;;
+  *"/jobs "*)
+    id=$(printf '%s\\n' "${rest[@]}" | sed -nE 's|.*/runs/([0-9]+)/jobs$|\\1|p')
+    asks "repos/o/r/actions/runs/$id/jobs" -f filter=latest
+    said "jobs $id"
+    give "jobs-$id" 'fails{"message":"Not Found"}' ;;
+esac
+said asked
 n=$(grep -c asked "$HOME/calls")
 mapfile -t all <<< "${ANSWER:-}"
 ANSWER=${all[n > ${#all[@]} ? ${#all[@]} - 1 : n - 1]}
+asks repos/o/r/pulls -f state=open -f "head=o:$BRANCH"
 [ "${ANSWER:-}" != fails ] || { echo '{"message":"no"}'; exit 1; }
-[[ " $* " == *" repos/o/r/pulls "* && " $* " == *" state=open "* && " $* " == *" head=o:$BRANCH "* && " $* " == *" per_page=100 "* ]] || exit 1
-while [ "$1" != --jq ]; do shift; done
 [ "${ANSWER:-}" != cut ] || { printf '2\\no/r %s main\\n' "$BRANCH"; exit; }
-printf %s "$ANSWER" | jq -r "$2"
+printf %s "$ANSWER" | jq -rc "$filter"
 """
 
 
 def pulls(*bases, head="work", repo="o/r"):
     return json.dumps([{"head": {"ref": head, "repo": {"full_name": repo}}, "base": {"ref": b}} for b in bases])
+
+
+def a_run(sha, **more):
+    return {"id": 4711, "head_sha": sha, "event": "push", "status": "completed", "conclusion": "success", "path": ".github/workflows/test.yml", "head_repository": {"full_name": "o/r"}} | more
+
+
+def a_job(name, conclusion="success", status="completed"):
+    return {"name": name, "status": status, "conclusion": conclusion}
+
+
+def listing(what, them, more=0):
+    return {"total_count": len(them) + more, what: them}
 
 
 class Decides(unittest.TestCase):
@@ -102,6 +144,7 @@ class Decides(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.said = r.stdout + r.stderr
         self.calls = (self.top / "calls").read_text().splitlines()
+        self.assertFalse([c for c in self.calls if c.startswith("refused")])
         self.assertIn(out.read_text(), ("mac=true\n", "mac=false\n"), self.said)
         return out.read_text() == "mac=true\n"
 
@@ -345,6 +388,148 @@ class Decides(unittest.TestCase):
         self.runs(GITHUB_BASE_REF="main", **fork)
         self.runs(GITHUB_BASE_REF="", **fork)
 
+    def tell(self, name, answer):
+        (self.top / name).write_text(answer if isinstance(answer, str) else json.dumps(answer))
+
+    def merge(self, *parents):
+        """HEAD 換成這幾個上一代，內容和測過的那個一樣。"""
+        self.git("checkout", "-q", "--detach", self.git("commit-tree", f"{self.tested}^{{tree}}", "-m", "x", *(a for p in parents for a in ("-p", p))))
+
+    def merged(self):
+        """一個合併，只因為第二個上一代測過才不用 Mac。它對 main 來說改了 Mac，對 next 來說只改了文件。"""
+        self.old = self.git("rev-parse", "HEAD")
+        self.change(MAC)
+        self.target("next")
+        self.change(LISTED)
+        self.tested = self.git("rev-parse", "HEAD")
+        self.good = [a_job("decide"), *map(a_job, sorted(MAC_JOBS)), a_job("more", "skipped"), a_job("all")]
+        self.tell(f"runs-{self.tested}", listing("workflow_runs", [a_run(self.tested)]))
+        self.tell("jobs-4711", listing("jobs", self.good))
+        self.merge(self.old, self.tested)
+        self.asked = [f"runs {self.tested}", "jobs 4711"]
+        self.relies()
+
+    def relies(self, on=None):
+        """不用 Mac，也不問 PR。"""
+        self.skips()
+        self.assertEqual(self.calls, self.asked)
+        self.assertIn((on or self.tested)[:7], self.said)
+        self.assertIn("4711", self.said)
+
+    def as_before(self, *asked):
+        """由平常的比對決定，兩種結果都要對。"""
+        for base, needed in (("main", True), ("next", False)):
+            self.assertEqual(self.answer(ANSWER=pulls(base)), needed, self.said)
+            self.assertEqual(self.calls, [*asked, "asked"])
+
+    def test_a_merge_with_the_content_of_a_tested_parent(self):
+        self.merged()
+        self.merge(self.tested, self.old)
+        self.relies()
+        self.merge(self.old, self.git("rev-parse", "origin/next"), self.tested)
+        self.relies()
+        # 兩個內容都一樣，只有一個測過。
+        twin = self.git("commit-tree", f"{self.tested}^{{tree}}", "-m", "twin", "-p", self.old)
+        self.tell(f"runs-{twin}", listing("workflow_runs", [a_run(twin)]))
+        (self.top / f"runs-{self.tested}").unlink()
+        for parents in ((self.tested, twin), (twin, self.tested)):
+            self.merge(*parents)
+            self.skips()
+            self.assertIn(twin[:7], self.said)
+            self.assertEqual([c for c in self.calls if c != f"runs {self.tested}"], [f"runs {twin}", "jobs 4711"])
+
+    def test_a_merge_that_changes_something(self):
+        self.merged()
+        here = self.git("rev-parse", "HEAD")
+        self.write(LISTED, (self.dir / LISTED).read_text() + " ")
+        self.git("commit", "-q", "-a", "--amend", "-m", "x")
+        self.as_before()
+        self.git("checkout", "-q", "--detach", here)
+        self.git("update-index", "--chmod=+x", LISTED)
+        self.git("commit", "-q", "--amend", "-m", "x")
+        self.as_before()
+
+    def test_the_same_content_without_a_merge(self):
+        self.merged()
+        self.commit()
+        self.as_before()
+        self.git("checkout", "-q", "--detach", self.tested)
+        self.commit()
+        self.as_before()
+
+    def test_which_runs_count(self):
+        self.merged()
+        for bad in ({"conclusion": "failure"}, {"conclusion": "cancelled"}, {"conclusion": None}, {"status": "in_progress"}, {"status": "in_progress", "conclusion": None},
+                    {"event": "pull_request"}, {"path": ".github/workflows/other.yml"}, {"path": None}, {"head_repository": {"full_name": "other/r"}}, {"head_repository": None},
+                    {"head_sha": self.old}, {"head_sha": self.git("rev-parse", "HEAD")}, {"head_sha": None}, {"id": None}, {"id": "a b"}):
+            with self.subTest(bad):
+                self.tell(f"runs-{self.tested}", listing("workflow_runs", [a_run(self.tested, **bad)]))
+                self.as_before(self.asked[0])
+        self.tell(f"runs-{self.tested}", listing("workflow_runs", []))
+        self.as_before(self.asked[0])
+
+    def test_which_jobs_count(self):
+        self.merged()
+        for j in sorted(MAC_JOBS):
+            rest = [g for g in self.good if g["name"] != j]
+            for bad in ([], [a_job(j, "skipped")], [a_job(j, "cancelled")], [a_job(j, "failure")], [a_job(j, None, "in_progress")], [a_job(j, status="in_progress")],
+                        [a_job(j), a_job(j)], [a_job(j), a_job(j, "skipped")], [a_job(j, "failure"), a_job(j)], [a_job(f"{j} 2")], [a_job(f"not {j}")], [a_job(j.upper())]):
+                with self.subTest(j, bad=bad):
+                    self.tell("jobs-4711", listing("jobs", rest + bad))
+                    self.as_before(*self.asked)
+        # 清單不完整，或數目不對。
+        for more in (1, 100, -1):
+            with self.subTest(more):
+                self.tell("jobs-4711", listing("jobs", self.good, more))
+                self.as_before(*self.asked)
+
+    def test_any_good_run_will_do(self):
+        self.merged()
+        self.tell("jobs-1", listing("jobs", [g | {"conclusion": "skipped"} if g["name"] in MAC_JOBS else g for g in self.good]))
+        for others in ([a_run(self.tested, id=1)], [a_run(self.tested, id=2, conclusion="failure")], [a_run(self.tested, id=1), a_run(self.tested, id=2, event="pull_request")]):
+            for runs in (others + [a_run(self.tested)], [a_run(self.tested)] + others):
+                with self.subTest([r["id"] for r in runs]):
+                    self.tell(f"runs-{self.tested}", listing("workflow_runs", runs))
+                    self.skips()
+                    self.assertNotIn("asked", self.calls)
+                    self.assertNotIn("jobs 2", self.calls)
+                    self.assertIn("4711", self.said)
+        # 每個 Mac 工作都通過過，但沒有一次是全部通過。
+        ids = range(10, 10 + len(MAC_JOBS))
+        for i, j in zip(ids, sorted(MAC_JOBS)):
+            self.tell(f"jobs-{i}", listing("jobs", [g | {"conclusion": "skipped"} if g["name"] == j else g for g in self.good]))
+        self.tell(f"runs-{self.tested}", listing("workflow_runs", [a_run(self.tested, id=i) for i in ids]))
+        self.runs(ANSWER=pulls("main"))
+        self.skips(ANSWER=pulls("next"))
+        self.assertEqual(sorted(self.calls), sorted(["asked", self.asked[0], *(f"jobs {i}" for i in ids)]))
+
+    def test_no_or_an_odd_answer_about_runs(self):
+        self.merged()
+        for name, what, asked in ((f"runs-{self.tested}", "workflow_runs", self.asked[:1]), ("jobs-4711", "jobs", self.asked)):
+            good = (self.top / name).read_text()
+            # `gh` 失敗時，答案再好也不算。
+            for a in ("fails", 'fails{"message":"no"}', "fails" + good, "", "null", "[]", "{}", '"x"', '{"message":"no"}', "[", good[:-3], "<html>",
+                      {"total_count": 1, what: None}, {"total_count": 1, what: "x"}, {"total_count": 1, what: [None]}, {"total_count": 1, what: ["x"]}, {"total_count": 1, what: [{}]}):
+                with self.subTest(what, a=str(a)[:60]):
+                    self.tell(name, a)
+                    self.as_before(*asked)
+            self.tell(name, good)
+            self.relies()
+        for count in (None, {}):
+            self.tell("jobs-4711", listing("jobs", self.good) | {"total_count": count})
+            self.as_before(*self.asked)
+
+    def test_what_comes_before_any_question(self):
+        self.merged()
+        for always in ({"GITHUB_REF": "refs/heads/main", "BRANCH": "main"}, {"DEFAULT_BRANCH": "work"}, {"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_REF": "refs/tags/v1"}, {"GITHUB_SHA": self.tested},
+                       {"GITHUB_EVENT_NAME": "workflow_dispatch"}, {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "main"}):
+            with self.subTest(always):
+                self.runs(**always)
+                self.assertEqual(self.calls, [])
+        (self.dir / ".git/shallow").write_text(self.old + "\n")
+        self.runs()
+        self.assertEqual(self.calls, [])
+
 
 def code(text):
     """去掉 `//` 註解；可能在字串裡的留著。"""
@@ -484,6 +669,20 @@ class Workflow(unittest.TestCase):
 
     def test_main_ends_no_run(self):
         self.assertIn("\n  group: test-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}\n  cancel-in-progress: true\n", self.text)
+
+    def test_the_names_of_the_mac_jobs(self):
+        """工作有 `name` 或 matrix 時，GitHub 給的名字會不一樣。"""
+        macs = re.findall(r"(?ms)^MACS=\((.*?)\)", SCRIPT.read_text())
+        self.assertEqual([sorted(shlex.split(m)) for m in macs], [sorted(MAC_JOBS)], "needs-mac.sh 的 MACS 要和 test.yml 的 Mac 工作一樣")
+        for j in MAC_JOBS:
+            self.assertNotRegex(self.jobs[j], r"(?m)^    (name|strategy):", "needs-mac.sh 用 test.yml 裡的代號找工作：不能有 `name` 或 matrix")
+
+    def test_what_the_jobs_may(self):
+        plain = re.sub(r"(?m)[ \t]*#.*$", "", self.text)
+        found = [(len(i), sorted(l.strip() for l in b.splitlines() if l.strip())) for i, b in re.findall(r"(?m)^( *)permissions:\n((?:\1  .*\n|\n)+)", plain)]
+        self.assertEqual(found, [(0, ["contents: read"]), (4, ["actions: read", "contents: read", "pull-requests: read"])], "只有 `decide` 能查 PR 與測試紀錄，其他都不能多")
+        self.assertEqual(plain.count("permissions"), 2, "只有 `decide` 能查 PR 與測試紀錄，其他都不能多")
+        self.assertIn("\n    permissions:\n", self.jobs["decide"], "只有 `decide` 能查 PR 與測試紀錄，其他都不能多")
 
 
 if __name__ == "__main__":
