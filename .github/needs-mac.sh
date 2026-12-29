@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 這次的改動要不要在 Mac 上測？把 mac=true 或 mac=false 寫進 $GITHUB_OUTPUT。
-# 改到的全部都在下面的清單裡才不用；拿不準就要。
+# 改到的全部都在下面的清單裡，或合併後和測過的完全一樣，才不用；拿不準就要。
 # 比的是這個分支和它要併入的分支之間的全部差異，不是最後一次推送。
 # 推送之後才開 PR，或 PR 改了要併入的分支，不會重新判斷：合併前用「Re-run all jobs」。
 # 這支程式與清單由 .github/test-needs-mac.py 檢查。
@@ -14,6 +14,9 @@ UNRELATED=(
 )
 # 清單裡的檔案若有這些字，Mac 還是要測；現在沒有。
 WORDS=
+
+# test.yml 裡在 Mac 上跑的工作，全部。
+MACS=(desktop-mac)
 
 set -uo pipefail
 export LC_ALL=C
@@ -99,6 +102,33 @@ ask() {
   { [[ $count =~ ^[0-9]{1,2}$ ]] && [ "$count" = "${#pulls[@]}" ]; } || runs "看不懂的 PR 清單"
 }
 
+# 合併後的內容和合併前測過的完全一樣，就不用再測一次。只有查得到那次每個 Mac 工作都
+# 真的成功才算；沒有答案、答案怪怪的，都照平常判斷。
+tested() {
+  local tree parent parents id ids passed
+  read -r -a parents <<< "$(git rev-list --parents -n 1 HEAD)"
+  [ "${#parents[@]}" -ge 3 ] || return 1
+  tree=$(git rev-parse --verify --quiet 'HEAD^{tree}') || return 1
+  for parent in "${parents[@]:1}"; do
+    [ "$(git rev-parse --verify --quiet "$parent^{tree}")" = "$tree" ] || continue
+    ids=$(P=$parent gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs" \
+      -f "head_sha=$parent" -f event=push -f status=success -f per_page=100 \
+      --jq '.workflow_runs[] | select(.head_sha == env.P and .event == "push" and .status == "completed" and .conclusion == "success"
+        and .path == ".github/workflows/test.yml" and .head_repository.full_name == env.GITHUB_REPOSITORY) | .id') || continue
+    for id in $ids; do
+      [[ $id =~ ^[0-9]+$ ]] || continue
+      # shellcheck disable=SC2016 # $all 與 $name 是 jq 的
+      passed=$(M="${MACS[*]}" gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" -f filter=latest -f per_page=100 \
+        --jq '.jobs as $all | .total_count == ($all | length) and (env.M | split(" ") | length > 0 and all(.[]; . as $name
+          | [$all[] | select(.name == $name) | "\(.status) \(.conclusion)"] == ["completed success"]))') || continue
+      [ "$passed" = true ] || continue
+      printf '合併後的內容和 %s 完全一樣，它在第 %s 次執行已在 Mac 上測過\n' "$parent" "$id"
+      return 0
+    done
+  done
+  return 1
+}
+
 [ "${GITHUB_RUN_ATTEMPT:-}" = 1 ] || runs "人工整個重跑"
 [ -n "${DEFAULT_BRANCH:-}" ] || runs "不知道預設分支"
 [ "$(git rev-parse --is-shallow-repository)" = false ] || runs "歷史不完整"
@@ -114,6 +144,7 @@ case ${GITHUB_EVENT_NAME:-} in
     [[ ${GITHUB_REF:-} == refs/heads/?* ]] || runs "不是分支"
     branch=${GITHUB_REF#refs/heads/}
     [ "$branch" != "$DEFAULT_BRANCH" ] || runs "預設分支一律測"
+    if tested; then answer=false; exit; fi
     # PR 常在推送後幾秒才開：最多問一分鐘。
     # 就算和預設分支比起來用不到 Mac，也不能省掉這段等待：它可能要併入別的分支，
     # 在那裡把 Mac 的改動還原，或帶進新的。
