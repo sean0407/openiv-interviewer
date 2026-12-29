@@ -69,7 +69,8 @@ async function csp(t: Pages) {
 
   // ---- 在網頁裡換頁，也不會有違規 ----
   await page.goto(t.base);
-  for (const name of ["應徵者", "面試", "評分", "職缺"]) { await page.getByRole("navigation", { name: "主選單" }).getByRole("link", { name, exact: true }).click(); await page.waitForLoadState("networkidle"); }
+  // 等到標題換了才算換完：只等網路安靜時，首頁可能還在載入，會撞上下面故意弄壞的資料庫功能
+  for (const name of ["應徵者", "面試", "評分", "職缺"]) { await page.getByRole("navigation", { name: "主選單" }).getByRole("link", { name, exact: true }).click(); await page.getByRole("heading", { level: 1, name, exact: true }).waitFor(); await page.waitForLoadState("networkidle"); }
   assert.deepEqual(await seen(page), { hits: [], refused: [] }, "換頁");
 
   // 伺服器出錯的頁面也一樣

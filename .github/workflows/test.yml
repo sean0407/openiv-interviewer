@@ -12,7 +12,7 @@ concurrency:
   group: test-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: true
 jobs:
-  # 要不要用到 Mac：只改網站或文件就不用。「Re-run all jobs」一定會測 Mac，合併前要完整測一次就用它
+  # 要不要用到 Mac：只改網站或文件，或合併後和測過的完全一樣，就不用。「Re-run all jobs」一定會測 Mac，合併前要完整測一次就用它
   decide:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
@@ -20,6 +20,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read # 查這個分支要併入哪裡
+      actions: read # 查合併前那一版測過沒有
     outputs:
       mac: ${{ steps.mac.outputs.mac }}
     steps:
