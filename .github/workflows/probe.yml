@@ -29,6 +29,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install ${{ matrix.where == 'host' && matrix.file == 'candidates-visit' && '--with-deps' || '' }} chromium webkit
-      - run: for i in 1 2 3 4 5 6; do ROUNDS=8 timeout 100 node tests/probe/run.ts . ${{ matrix.file }}.ts || true; done
+      - run: for i in 1 2 3 4 5 6; do ROUNDS=8 timeout 170 node tests/probe/run.ts . ${{ matrix.file }}.ts || true; done
         shell: bash
-        timeout-minutes: 12
+        timeout-minutes: 14

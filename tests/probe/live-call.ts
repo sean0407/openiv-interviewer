@@ -91,7 +91,7 @@ async function call(t: Pages) {
   const NOT_TOLD = /拒絕|不同意|沒有同意|撤回/;
   for (let round = 0; round < Number(process.env.ROUNDS ?? 20); round++) {
   await step("11 收音中失去同意、兩分鐘問不到、電腦聲音開不起來：說清楚；改選面對面，線上會議的紅字與按鈕就不見", async () => {
-    const id = await meet("停下來測試"), page = await open(id, `window.marks = []; addEventListener("change", (e) => marks.push(["change", Math.round(performance.now()), e.target.value]), true); { const f = window.fetch; window.fetch = (...a) => { marks.push(["fetch", Math.round(performance.now()), String(a[0]?.url ?? a[0]).slice(-60)]); return f(...a).then((r) => { marks.push(["got", Math.round(performance.now()), r.status]); return r; }); }; } let sel; setInterval(() => { const x = document.querySelector("label select"); if (x !== sel) { sel = x; marks.push(["select", Math.round(performance.now()), !!x]); } }, 5);`), alert = page.getByRole("alert").filter({ hasText: /[一-鿿]/ });
+    const id = await meet("停下來測試"), page = await open(id), alert = page.locator("main").getByRole("alert").filter({ hasText: /[一-鿿]/ }); // 只看頁面自己的：Next 給螢幕閱讀器唸換頁的那一塊也是 alert，偶爾會唸出標題，留著不會消失
     const call = { interview: id, way: "call", sides: null, phase: "idle" };
     for (const [code, has] of [["no_call_consent", /線上會議/], ["no_sound_permission", /電腦/], ["no_sound_device", /電腦/]] as const) {
       await push(page, { ...call, problem: null, dropped: 0 });
@@ -104,10 +104,11 @@ async function call(t: Pages) {
       if (code === "no_call_consent") { assert.doesNotMatch(await page.locator("main").innerText(), NOT_TOLD); assert.equal(await button(page, "開始收音").count(), 0); await t.look(page, "call-consent-stopped"); }
       if (code === "no_sound_permission") await button(page, "打開系統設定").waitFor();
       await way(page).selectOption("room");
-      await until(`${code} 的紅字不見`, async () => (await alert.count()) === 0).catch(async (e) => { console.log('DBG', code, await alert.evaluateAll((all) => all.map((x) => x.outerHTML.slice(0, 300))), 'way', await way(page).inputValue(), await page.evaluate(() => JSON.stringify({ state: (window as any).app.state, last: { ...localStorage }, marks: (window as any).marks, t: performance.now(), sel: document.querySelectorAll('select').length }))); await way(page).selectOption('call'); await way(page).selectOption('room'); await page.waitForTimeout(500); console.log('DBG again', await alert.count()); throw e; });
+      await until(`${code} 的紅字不見`, async () => (await alert.count()) === 0);
       assert.equal(await button(page, "打開系統設定").count(), 0);
       await button(page, "開始收音").waitFor();
     }
+    if (await page.getByRole('alert').filter({ hasText: /停下來測試/ }).count()) console.log('ANNOUNCED');
     // 刪了幾句的說明不能因為換方式就不見；麥克風的狀況和方式無關，也留著
     await push(page, { ...call, problem: "no_call_consent", dropped: 2 });
     await alert.filter({ hasText: /2 句/ }).waitFor();
@@ -137,7 +138,7 @@ async function call(t: Pages) {
     }
   });
 
-  if (failed.length) break; }
+  }
   console.log('rounds done', failed);
   await t.set("OPENSAID_CALL", undefined);
   assert.deepEqual(failed, []);

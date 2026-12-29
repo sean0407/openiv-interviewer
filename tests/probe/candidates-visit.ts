@@ -45,13 +45,28 @@ async function walk(t: Pages, browser: Browser, engine: "chrome" | "webkit") {
     const cut: string[] = [];
     page.on("requestfailed", (r) => cut.push(`${r.resourceType()} ${r.url().replace(t.base, "").slice(0, 120)} ${r.failure()?.errorText}`));
     // 只說 [object Event] 的是有檔案沒載到，要說得出是哪一個
-    page.on("pageerror", (e) => { console.log("ERR", Date.now() % 1e6, e.message, "|", String(e.stack).slice(0, 700), "|", cut.slice(-6).join("；")); });
-    page.on("requestfailed", (r) => console.log("CUT", Date.now() % 1e6, r.method(), r.resourceType(), r.url().replace(t.base, "").slice(0, 60), r.failure()?.errorText));
+    page.on("pageerror", (e) => console.log("ERR", Date.now() % 1e6, e.message, "|", cut.slice(-6).join("；")));
+    page.on("requestfailed", (r) => console.log("CUT", Date.now() % 1e6, r.method(), r.resourceType(), r.url().replace(t.base, "").slice(0, 60)));
     page.on("pageerror", (e) => errors.push(e.message === "[object Event]" ? `${e.message}，沒載到：${cut.slice(-5).join("；") || "沒有"}` : e.message));
     page.on("request", (r) => {
       if (/^https?:/.test(r.url()) && new URL(r.url()).origin !== t.base) elsewhere.push(r.url());
       if (r.headers().referer?.includes("/c/")) leaked.push(r.url());
     });
+    // 檢查比人快：上一頁還在載入、或送出的回應還沒收完就換頁，WebKit 會把被切斷的那個當成網頁的錯誤。所以先等都收完，等不到就是有要求沒有回來。
+    const open = new Set<Request>();
+    page.on("request", (r) => open.add(r));
+    page.on("requestfinished", (r) => open.delete(r));
+    page.on("requestfailed", (r) => open.delete(r));
+    const calm = async () => {
+      for (let i = 0, quiet = 0; quiet < 3; i++) {
+        assert.ok(i < 200, `一直沒有收完：${[...open].map((r) => `${r.method()} ${r.resourceType()}`).join("、")}`);
+        await new Promise((ok) => setTimeout(ok, 50));
+        quiet = open.size ? 0 : quiet + 1;
+      }
+    };
+    const goto = page.goto.bind(page), reload = page.reload.bind(page);
+    page.goto = async (url, o) => { await calm(); return goto(url, o); };
+    page.reload = async (o) => { await calm(); return reload(o); };
     return page;
   };
   /** 不能被收錄、不能把網址帶出去。 */
