@@ -1,4 +1,4 @@
-// 照 tests/ops/RESTORE.md 灰底的指令，從頭到尾真的走一遍：一般毀損與誤操作各一次，加上紀錄檔壞掉的三種。文件裡的指令改了，這裡就要失敗。
+// 照 tests/ops/RESTORE.md 灰底的指令，從頭到尾真的走一遍：一般毀損與誤操作各一次，還原到舊版的備份檔與 Neon 各一次，加上紀錄檔壞掉的三種。文件裡的指令改了，這裡就要失敗。
 // 指令真的用另一個程序執行、連真的 Postgres、真的等那一分鐘，所以要一分多鐘。Neon 用「還原好但沒有關的資料庫」代替。寫功能的人不能改 tests/ops*。
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -14,6 +14,7 @@ import { as, type Query } from "../core/db.ts";
 import { install } from "../scripts/restore.ts";
 import { backup, restore } from "../scripts/restore-copy.ts";
 import { keyOf, readJournal } from "../scripts/restore-journal.ts";
+import { apply, at, FILES, shutNow, site, until, world } from "./ops-old-kit.ts";
 import { act, firm, openOps, type Firm, type Pg, type World } from "./ops-kit.ts";
 import { openPostgres } from "./quota-kit.ts";
 
@@ -25,15 +26,17 @@ const WANT: [string, ...string[]][] = [
   ["沒寫完", "node scripts/restore.ts journal --resume"],
   ["中間壞", "node scripts/restore.ts journal --restart", "node scripts/restore.ts journal --restart --yes"],
   ["不見", "node scripts/restore.ts journal --new"],
-  ["", "export RESTORE_DATABASE_URL=<舊資料庫的網址>", "node scripts/restore.ts stop", "sleep 60", "node scripts/restore.ts journal"],
-  ["Neon", "export RESTORE_DATABASE_URL=<新資料庫的網址>", "node scripts/restore.ts close --yes <新資料庫的主機名>"],
-  ["備份檔", "export RESTORE_DATABASE_URL=<新資料庫的網址>", "node scripts/restore.ts load <備份資料夾>"],
+  ["", "export RESTORE_DATABASE_URL='<舊資料庫的網址>'", "node scripts/restore.ts stop", "sleep 60", "node scripts/restore.ts journal"],
+  ["Neon", "export RESTORE_DATABASE_URL='<新資料庫的網址>'", "node scripts/restore.ts close --yes <新資料庫的主機名>"],
+  ["空的資料庫", "export MIGRATE_DATABASE_URL='<新資料庫的直接網址>'", "node scripts/migrate.ts --to <備份的版本> --yes <新資料庫的主機名>"],
+  ["備份檔", "export RESTORE_DATABASE_URL='<新資料庫的網址>'", "node scripts/restore.ts load <備份資料夾>"],
+  ["舊版", "export MIGRATE_DATABASE_URL='<新資料庫的直接網址>'", "node scripts/migrate.ts", "node scripts/migrate.ts --yes <新資料庫的主機名>"],
   ["毀損", `${REDO} none`, `${REDO} none --yes <新資料庫的主機名>`],
   ["誤操作", `${REDO} <第 2 步的時間>`, 'node scripts/restore.ts decide no <不要做的項目> --reason <不做的理由代碼>', 'node scripts/restore.ts decide yes <要做的項目> --reason <要做的理由代碼>', 'node scripts/restore.ts decide no <不要做的撤回> --reason <不撤回的理由代碼>', `${REDO} <第 2 步的時間> --yes <新資料庫的主機名>`],
-  ["", "export OPS_DATABASE_URL=<新資料庫的營運網址>", "node scripts/ops.ts log"],
+  ["", "export OPS_DATABASE_URL='<新資料庫的營運網址>'", "node scripts/ops.ts log"],
   ["要人工退款", SETTLE, `${SETTLE} --yes`, `${REDO} <和第 4 步一樣> --yes <新資料庫的主機名>`],
   ["", "node scripts/restore.ts open --yes <新資料庫的主機名>"],
-  ["", "export JOURNAL_DATABASE_URL=<新資料庫記紀錄的網址>", "node scripts/restore.ts journal", "node scripts/ops.ts stuck", 'node scripts/ops.ts ai start --reason <理由代碼> --yes', 'node scripts/ops.ts signup start --reason <理由代碼> --yes']
+  ["", "export JOURNAL_DATABASE_URL='<新資料庫記紀錄的網址>'", "node scripts/restore.ts journal", "node scripts/ops.ts stuck", 'node scripts/ops.ts ai start --reason <理由代碼> --yes', 'node scripts/ops.ts signup start --reason <理由代碼> --yes']
 ];
 test("文件的指令和這裡走過的一樣；多一行、少一行、順序不同都要先改這個檢查", () => {
   assert.deepEqual(BLOCKS.map((b) => [b.tag, ...b.lines]), WANT);
@@ -41,15 +44,15 @@ test("文件的指令和這裡走過的一樣；多一行、少一行、順序�
 
 /** 一個操作的人：自己的環境變數，和看到的東西。put 是要填進 <…> 的；用到才算。 */
 function person(env: Record<string, string>, put: Record<string, () => string | Promise<string>>) {
-  const mine: Record<string, string | undefined> = { ...process.env, OPS_DATABASE_URL: "", RESTORE_DATABASE_URL: "", JOURNAL_DATABASE_URL: "", ...env }, seen: { line: string; exit: number; text: string }[] = [];
+  const mine: Record<string, string | undefined> = { ...process.env, OPS_DATABASE_URL: "", RESTORE_DATABASE_URL: "", JOURNAL_DATABASE_URL: "", MIGRATE_DATABASE_URL: "", ...env }, seen: { line: string; exit: number; text: string }[] = [];
   const fill = async (line: string) => {
     let out = "";
     for (const x of line.split(/(<[^>]+>)/)) { const f = /^<(.+)>$/.exec(x)?.[1]; if (f !== undefined && !Object.hasOwn(put, f)) assert.fail(`文件要填的「${f}」不知道是什麼`); out += f === undefined ? x : await put[f]!(); }
     return out;
   };
   const one = async (line: string) => {
-    const text = await fill(line), set = /^export ([A-Z_]+)=(\S+)$/.exec(text), wait = /^sleep (\d+)$/.exec(text);
-    if (set) { mine[set[1]!] = set[2]!; return; }
+    const text = await fill(line), set = /^export ([A-Z_]+)=(?:'([^']*)'|([^\s'"&;|<>()$`*?#\\]+))$/.exec(text), wait = /^sleep (\d+)$/.exec(text);
+    if (set) { mine[set[1]!] = set[2] ?? set[3]!; return; }
     if (wait) { await sleep(Number(wait[1]) * 1000); return; }
     const [node, ...args] = [...text.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2]!);
     assert.equal(node, "node", `不認得的指令：${line}`);
@@ -81,6 +84,8 @@ function person(env: Record<string, string>, put: Record<string, () => string | 
     walk: async (tags: string[], state?: () => Promise<string>) => { const from = seen.length; for (const b of BLOCKS.filter((x) => tags.includes(x.tag))) for (const l of b.lines) await (state ? repeat(l, state) : one(l)); return seen.slice(from).map((x) => `${x.exit} ${x.line.replace(/^node scripts\//, "").split(" ").slice(0, 2).join(" ")}`); }
   };
 }
+/** Neon 給的連線字串後面有這些；沒加引號，貼進終端機會從 & 切斷。 */
+const pasted = (url: string) => `${url}?sslmode=require&channel_binding=require`;
 const boss = (url: string) => url.replace(/\/\/[^:]+:/, "//iv_boss:");
 async function stage(run: (x: { w: World; f: Firm; to: Pg; home: string; file: string; dir: string; urls: Record<string, string>; put: Record<string, () => string | Promise<string>>; sys: Query }) => Promise<void>) {
   const w = await openOps(), home = mkdtempSync(join(tmpdir(), "iv-walk-"));
@@ -91,8 +96,8 @@ async function stage(run: (x: { w: World; f: Firm; to: Pg; home: string; file: s
     const file = join(home, "journal"), dir = join(home, "copy"), url = (await next.login("ops_sean", "iv_ops")).url;
     const urls = { JOURNAL_FILE: file, JOURNAL_DATABASE_URL: (await w.login("journal_mac", "iv_journal")).url };
     await run({ w, f: await firm(w, 30), to: next, home, file, dir, urls, sys: (sql, params) => next.owner.tx((q) => q(sql, params)), put: {
-      "舊資料庫的網址": () => boss(w.url), "新資料庫的網址": () => boss(url), "新資料庫的營運網址": () => url, "新資料庫的主機名": () => new URL(url).hostname, "備份資料夾": () => dir, "理由代碼": () => "restored",
-      "新資料庫記紀錄的網址": async () => (await next.login("journal_new", "iv_journal")).url
+      "舊資料庫的網址": () => pasted(boss(w.url)), "新資料庫的網址": () => pasted(boss(url)), "新資料庫的營運網址": () => pasted(url), "新資料庫的主機名": () => new URL(url).hostname, "備份資料夾": () => dir, "理由代碼": () => "restored",
+      "新資料庫記紀錄的網址": async () => pasted((await next.login("journal_new", "iv_journal")).url)
     } });
   } finally { await to?.close(); await w.close(); rmSync(home, { recursive: true, force: true }); }
 }
@@ -106,7 +111,7 @@ async function contents(q: Query) {
 const both = (w: World, sys: Query, file: string) => async () => JSON.stringify([await contents(w.sys), await contents(sys), existsSync(file) ? readJournal(file)!.facts.map((x) => [keyOf(x), x.at]).sort() : null, existsSync(file) ? readJournal(file)!.damaged : null]);
 const status = async (q: Query, t: string, id: string) => (await q(`select status from iv.${t} where id = $1`, [id]))[0]?.status as string | undefined;
 /** 開放之後都好了：網站讀得到、兩個開關開著、紀錄接得下去。 */
-async function back(sys: Query, to: Pg, f: Firm, file: string) {
+async function back(sys: Query, to: Pick<Pg, "app">, f: Firm, file: string) {
   assert.ok((await as(f.lead, (q) => q("select 1 from iv.candidates"), to.app)).length);
   assert.deepEqual((await sys("select name, stopped from iv.ops_switches order by name")).map((r) => [r.name, r.stopped]), [["ai", false], ["signup", false]]);
   assert.equal(readJournal(file)!.damaged, false);
@@ -173,4 +178,33 @@ describe("照文件走一遍", { concurrency: true }, () => {
     assert.ok(!kept.includes(`deleted:${gone.candidate}`) && !kept.includes(`withdrawn:${slip.candidate}:transcript`) && kept.includes(`closed:${legit.candidate}`));
     assert.ok(existsSync(file));
   }));
+
+  // 備份或那一刻是 0016，之後原本的資料庫與程式都更新過
+  for (const way of ["備份檔", "Neon"] as const) test(`還原到的比程式舊，用${way === "Neon" ? " Neon 的時間點" : "備份檔"}還原：照文件${way === "Neon" ? "" : "先套用到備份的版本、"}關好、更新、補做，之後的刪除與結案都補上`, T, async () => {
+    const w = await openOps(), home = mkdtempSync(join(tmpdir(), "iv-walk-"));
+    try {
+      const file = join(home, "journal"), dir = join(home, "copy"), was = await at(w, home, "0016"), to = await site(w), f = await firm(world(w, was), 30);
+      const [gone, done, stay] = [await f.planned(), await f.planned(), await f.planned()];
+      await backup(was.owner, dir);
+      const up = await apply(was, ["--yes", was.host]); assert.equal(up.exit, 0, up.text);
+      await was.owner.tx(install);
+      for (const [name, group] of [["journal_mac", "iv_journal"], ["pay_login", "iv_pay"], ["job_login", "iv_job"]] as const) await w.login(name, group);
+      const shut: string[] = [], put = {
+        "舊資料庫的網址": () => pasted(was.urls("iv_boss")), "新資料庫的網址": () => pasted(to.urls("iv_boss")), "新資料庫的直接網址": () => pasted(to.urls("iv_boss")), "新資料庫的營運網址": () => pasted(to.urls("ops_sean")), "新資料庫記紀錄的網址": () => pasted(to.urls("journal_mac")), "備份資料夾": () => dir, "理由代碼": () => "restored",
+        "備份的版本": () => (JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")) as { version: string }).version, "第 1 步的時間": () => stopTime(me)(),
+        // 每一次要打主機名之前，除了第一次關它，都要是關著的
+        "新資料庫的主機名": async () => { if (me.seen.some((x) => x.exit === 0 && /restore\.ts (load|close)/.test(x.line))) { await shutNow(to, me.last().line); shut.push(me.last().line); } return to.host; }
+      }, me: ReturnType<typeof person> = person({ JOURNAL_FILE: file, JOURNAL_DATABASE_URL: was.urls("journal_mac") }, put);
+      assert.deepEqual(await me.walk(["不見"]), ["0 restore.ts journal"], me.last().text);
+      await as(f.lead, (q) => closeCandidates(q, [gone.candidate, done.candidate], []), was.app); await as(f.lead, (q) => deleteCandidate(q, gone.candidate, "林測試"), was.app);
+      // Neon 的那一刻：還是 0016，而且是開著的
+      if (way === "Neon") { const old = await apply(to, ["--yes", to.host], until(home, "0016")); assert.equal(old.exit, 0, old.text); await restore(to.owner, dir, async () => {}); assert.equal((await as(f.lead, (q) => q("select 1 from iv.candidates"), to.app)).length, 3); }
+      const exits = (await me.walk(["", ...(way === "Neon" ? ["Neon"] : ["空的資料庫", "備份檔"]), "舊版", "毀損"]));
+      assert.deepEqual(exits, ["0 restore.ts stop", "0 restore.ts journal", ...(way === "Neon" ? ["0 restore.ts close"] : ["0 migrate.ts --to", "0 restore.ts load"]), "0 migrate.ts", "0 migrate.ts --yes", "0 restore.ts redo", "0 restore.ts redo", "0 ops.ts log", "0 restore.ts open", "0 restore.ts journal", "0 ops.ts stuck", "0 ops.ts ai", "0 ops.ts signup"], me.seen.map((x) => `${x.exit} ${x.line}\n${x.text}`).join("\n"));
+      assert.equal(shut.length, 3, "更新、補做、開放之前都要看過是關著的");
+      assert.deepEqual((await to.sys("select name from public.migrations order by 1")).map((r) => r.name), FILES);
+      assert.deepEqual([await status(to.sys, "candidates", gone.candidate), await status(to.sys, "candidates", done.candidate), await status(to.sys, "candidates", stay.candidate)], [undefined, "closed", "active"]);
+      await back(to.sys, to, f, file);
+    } finally { await w.close(); rmSync(home, { recursive: true, force: true }); }
+  });
 });

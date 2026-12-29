@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { Socket } from "node:net";
+import { createServer, Socket, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -325,6 +325,69 @@ test("指令打錯：結束碼 2，不連線", T, async () => {
   assert.match(none.stdout + none.stderr, /沒有做（no_url）/);
   assert.equal(see.status, 0, see.stderr);
   for (const s of SECRET) assert.ok(!(none.stdout + none.stderr + see.stdout + see.stderr).includes(s), s);
+});
+
+test("--to：只到那個檔為止；不加 --yes 只看；再做一次沒有東西要做；之後不加 --to 接著套完", T, async () => {
+  const d = await empty(), dir = folder(SMALL), was = await all(d.sql);
+  const see = await run(d.url, ["--to", "0002"], dir);
+  assert.equal(see.exit, 0, see.text);
+  assert.deepEqual([A, B, C].map((x) => see.text.includes(x)), [true, true, false], see.text);
+  assert.equal(await all(d.sql), was, "只是看，卻寫了東西");
+  const go = await run(d.url, ["--to", "0002", ...GO], dir);
+  assert.equal(go.exit, 0, go.text);
+  assert.deepEqual([await applied(d.sql), await truth(d.sql, "--to")], [[A, B], [A, B]]);
+  // 已經剛好到那裡：沒有東西要做，不是錯
+  const there = await all(d.sql);
+  for (const args of [["--to", "0002"], ["--to", "0002", ...GO]]) { const r = await run(d.url, args, dir); assert.equal(r.exit, 0, r.text); assert.ok(!r.text.includes(C), r.text); }
+  assert.equal(await all(d.sql), there);
+  await refused("wrong_host", d.sql, d.url, dir, ["--to", "0003", "--yes", "localhost"]);
+  const rest = await run(d.url, GO, dir);
+  assert.equal(rest.exit, 0, rest.text);
+  assert.deepEqual([await applied(d.sql), await truth(d.sql, "接著做"), (await d.sql.unsafe("select n from iv.b")).length], [[A, B, C], [A, B, C], 1]);
+});
+
+test("--to 的編號不對：沒有這個檔、不是四位數、資料庫已經比它新，都是 bad_to，一個都不套用", T, async () => {
+  const d = await empty(), dir = folder(SMALL);
+  const wrong = async (to: string) => { for (const args of [["--to", to], ["--to", to, ...GO]]) await refused("bad_to", d.sql, d.url, dir, args); };
+  for (const to of ["0004", "0000", "2", "02", "00002", "abcd", "0002_b", B, "2.00", "+002"]) await wrong(to);
+  assert.equal((await run(d.url, ["--to", "0002", ...GO], dir)).exit, 0);
+  for (const to of ["0001", "0004", "2"]) await wrong(to);
+  assert.deepEqual(await truth(d.sql, "--to"), [A, B]);
+});
+
+test("--to 後面的檔也照樣查：不連號、檔名不對、自己切交易、改過套用好的，一個都不套用", T, async () => {
+  const d = await empty(), to = ["--to", "0002"], bad = { [C]: "create table iv.c (n int);\ncommit;\n" };
+  for (const args of [to, [...to, ...GO]]) {
+    await refused("bad_file", d.sql, d.url, folder({ ...SMALL, ...bad }), args);
+    await refused("bad_file", d.sql, d.url, folder({ ...SMALL, "notes.sql": "select 1;" }), args);
+    await refused("gap", d.sql, d.url, folder({ [A]: SMALL[A]!, [B]: SMALL[B]!, "0004_d.sql": "select 1;" }), args);
+  }
+  assert.equal((await run(d.url, ["--to", "0001", ...GO], folder(SMALL))).exit, 0);
+  await refused("changed", d.sql, d.url, folder({ ...SMALL, [A]: `${SMALL[A]}-- 多一行註解\n` }), [...to, ...GO]);
+  await refused("bad_file", d.sql, d.url, folder({ ...SMALL, ...bad }), [...to, ...GO]);
+  assert.deepEqual(await truth(d.sql, "--to"), [A]);
+});
+
+test("--to 打錯：結束碼 2，不連線，說明裡有 --to", T, async () => {
+  const dir = folder(SMALL);
+  let came = 0;
+  // 只會說不行的伺服器（Postgres 的錯誤訊息格式）；直接斷線的話，套件會一直重連
+  const no = Buffer.from("SFATAL\0C28P01\0Mno\0\0"), size = Buffer.alloc(4);
+  size.writeInt32BE(no.length + 4);
+  const server = createServer((c) => { came++; c.on("error", () => {}); c.once("data", () => c.end(Buffer.concat([Buffer.from("E"), size, no]))); });
+  await new Promise<void>((r) => { server.listen(0, HOST, r); });
+  try {
+    const url = `postgres://iv_boss:test-only@${HOST}:${(server.address() as AddressInfo).port}/x`;
+    for (const args of [["--to"], ["--to", "--yes", HOST], ["--to", "0002", "--yes"], ["--to", "0002", "0003"], ["--to", "0002", "--to", "0002"], ["--to", "0002", ...GO, "more"], ["--to", "0002", ...GO, ...GO], ["--to=0002"], ["0002"]]) {
+      const r = await run(url, args, dir);
+      assert.equal(r.exit, 2, `${args.join(" ")}：${r.text}`);
+      assert.match(r.text, /--to <NNNN>/, "說明沒有 --to");
+    }
+    assert.equal(came, 0, "指令打錯還是連線了");
+    // 對的就會連：這個檢查才有意義
+    assert.match((await run(url, ["--to", "0002"], dir)).text, /沒有做（connect）/);
+    assert.ok(came > 0);
+  } finally { server.close(); }
 });
 
 test("真的 db/*.sql：套用後和手動照順序套用的一模一樣；網站的帳號碰不到紀錄", { timeout: 60_000 }, async () => {

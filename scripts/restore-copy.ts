@@ -5,10 +5,16 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Db, Query } from "../core/db.ts";
 
-export type Manifest = { at: string; shape: string; tables: Record<string, { rows: number; hash: string }> };
+/** version：備份時套用到 db/ 的第幾號；沒有套用紀錄是 null，更舊的備份沒有這一欄。 */
+export type Manifest = { at: string; version?: string | null; shape: string; tables: Record<string, { rows: number; hash: string }> };
 const name = (s: string) => { if (!/^[a-z_]+$/.test(s)) throw new Error("bad name"); return s; };
 const hash = (rows: string[]) => createHash("sha256").update(JSON.stringify(rows)).digest("hex");
 const tables = async (q: Query) => (await q("select relname::text as t from pg_class where relnamespace = 'iv'::regnamespace and relkind = 'r' order by 1")).map((r) => name(r.t));
+/** 套用過哪些 db/ 的檔（scripts/migrate.ts 記的）；不是用它套用的是 null。 */
+export const applied = async (q: Query) => (await q("select to_regclass('public.migrations') is not null as ok"))[0]!.ok ? (await q("select name from public.migrations order by name")).map((r) => r.name as string) : null;
+const version = async (q: Query) => (await applied(q))?.at(-1)?.slice(0, 4) ?? null;
+/** 備份資料夾裡的字不能照印。 */
+const known = (v: unknown) => (typeof v === "string" && /^\d{4}$/.test(v) ? `${v} 那一版` : "不知道哪一版");
 /** 讀和寫都固定用同一種寫法，換一台機器也一樣。 */
 const plain = async (q: Query) => { for (const s of ["timezone to 'UTC'", "datestyle to 'ISO, YMD'", "intervalstyle to 'postgres'", "extra_float_digits to 1", "statement_timeout to 0"]) await q(`set local ${s}`); };
 const read = async (q: Query, t: string) => (await q(`select t::text as x from iv.${name(t)} t order by 1`)).map((r) => r.x as string);
@@ -33,7 +39,7 @@ export async function backup(on: Db, dir: string): Promise<Manifest> {
   return on.tx(async (q) => {
     await q("set transaction isolation level repeatable read, read only");
     await plain(q);
-    const m: Manifest = { at: (await q("select now() as at"))[0]!.at.toISOString(), shape: await shape(q), tables: {} };
+    const m: Manifest = { at: (await q("select now() as at"))[0]!.at.toISOString(), version: await version(q), shape: await shape(q), tables: {} };
     for (const t of await tables(q)) {
       const rows = await read(q, t);
       m.tables[t] = { rows: rows.length, hash: hash(rows) };
@@ -56,7 +62,7 @@ export async function restore(on: Db, dir: string, shut: (q: Query) => Promise<v
   await on.tx(async (q) => {
     await plain(q);
     const all = await tables(q);
-    if ((await shape(q)) !== m.shape || all.join() !== Object.keys(m.tables).join()) throw new Error("the schema differs from the backup");
+    if ((await shape(q)) !== m.shape || all.join() !== Object.keys(m.tables).join()) throw new Error(`the schema differs from the backup（備份是${known(m.version)}，資料庫是${known(await version(q))}）`);
     for (const t of all) if (!["pay_state", "ops_switches"].includes(t) && (await q(`select 1 from iv.${t} limit 1`)).length) throw new Error(`the database is not empty: ${t}`);
     // 觸發器會改時間、扣場、記稽核，還原時不能再跑一次；外鍵與其他限制照樣檢查
     for (const t of all) await q(`alter table iv.${t} disable trigger user`);

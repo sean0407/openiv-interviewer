@@ -1,8 +1,9 @@
 // 還原之後：先關起來、補做備份之後的決定、確認過才開放。步驟與總表見 tests/ops/RESTORE.md。
 // 只在營運人員自己的電腦執行，網站不能引用。印出來的只有代碼、編號、時間與筆數。
+import { readdirSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { remote, type Db, type Query } from "../core/db.ts";
-import { backup, restore } from "./restore-copy.ts";
+import { applied, backup, restore } from "./restore-copy.ts";
 import { bookOf, GONE, journal, keyOf, LEAVE, lock as hold, money, MONEY, readJournal, SETUP, SETUP_HASH, split, writable, writeRestored, type Fact, type Gap, type How, type Journal, type Mark } from "./restore-journal.ts";
 
 /** decide 與 open 的理由，和 restore.sql 的 log_reason_check 一樣。 */
@@ -55,6 +56,7 @@ export const SAY: Record<string, string> = {
   bad_damaged: "開始壞的時間不能晚於網站停止的時間", restored_late: "還原到的時間晚於開始壞的時間，壞掉的也一起還原了。要還原到更早",
   stopped_far: "最後一次紀錄和 --stopped 差超過一次補記的間隔，先核對時間有沒有打錯。真的是這樣才加 --stopped-ok",
   wrong_host: "打的主機名和實際連到的不一樣，什麼都沒做。先看上面印的是不是你要的那一個",
+  schema_old: "這個資料庫是舊版，還有 db/ 的檔沒有套用，什麼都沒做。先用 scripts/migrate.ts 更新（不會打開），再執行一次",
   no_redo: "還沒有補做，或決定之後還沒有再補做，不能開放", has_problems: "還有問題沒有確認，不能開放。確認過才加 --confirm --reason",
   bad_reason: "理由只能用固定的代碼，不能寫文字；有哪些看說明", bad_time: "時間要含日期、時間與時區，而且不能是未來",
   old_install: "資料庫裡裝的紀錄工具和這一版程式不一樣，可能會漏記，所以什麼都沒記。用這一版再執行一次 node scripts/restore.ts install，再 journal，漏掉的會補上", not_installed: "還沒有 install", wrong_login: "連線帳號的權限不對"
@@ -64,20 +66,38 @@ const LOGINS = "iv_app, iv_pay, iv_job";
 const CLOSED = "select not (has_schema_privilege('iv_app', 'iv', 'usage') or has_schema_privilege('iv_pay', 'iv', 'usage') or has_schema_privilege('iv_job', 'iv', 'usage')) as yes";
 
 export const install = async (q: Query): Promise<void> => { await q(SETUP); await q(`comment on schema iv_restore is '${SETUP_HASH}'`); };
+/**
+ * 不管資料庫多舊都裝得上（從 0011 起）：關起來不能因為它舊就失敗。函式先不檢查用到的東西，再照平常的方式裝一次；裝得成才算裝好，不然 journal 照樣說 old_install。
+ * 錯要在資料庫裡接住：連線那一邊有查詢失敗過，整筆交易就會取消。
+ */
+async function loose(q: Query): Promise<boolean> {
+  await q("set local check_function_bodies = off");
+  await q(SETUP);
+  await q("comment on schema iv_restore is null");
+  await q("set local check_function_bodies = on");
+  await q(`do $iv_loose$ begin execute $iv_setup$${SETUP}$iv_setup$; comment on schema iv_restore is '${SETUP_HASH}';
+    exception when undefined_column or undefined_table or undefined_function or undefined_object then null; end $iv_loose$`);
+  return (await q("select obj_description(to_regnamespace('iv_restore'), 'pg_namespace') as v"))[0]!.v === SETUP_HASH;
+}
+/** 補做與開放之前：資料庫要和程式同一版。db/ 有檔沒套用，或紀錄函式用到的東西不齊，都是舊的。順便把還原回來的舊紀錄函式換新。 */
+async function current(q: Query): Promise<void> {
+  const had = await applied(q), files = readdirSync(new URL("../db", import.meta.url)).filter((f) => f.endsWith(".sql"));
+  if ((had && files.some((f) => !had.includes(f))) || !(await loose(q))) fail("schema_old");
+}
 const note = (q: Query, action: string, detail: object = {}, reason: string | null = null) => q("insert into iv_restore.log (action, detail, reason) values ($1, $2::jsonb, $3)", [action, JSON.stringify(detail), reason]);
 
 /** 關起來：網站、收款與排程的帳號什麼都讀不到，誰把網址換過來都一樣。兩個停止開關也一起停。營運指令照常可以用。 */
 export const shut = (q: Query) => lock(q, "close");
 /** 停掉出事的那一個：一樣關起來，但還可以再記最後一次。已經在還原的不能改成這一種。 */
 export async function halt(q: Query): Promise<string> {
-  await install(q);
+  await loose(q);
   if ((await q(CLOSED))[0]!.yes && (await latest(q)) !== "stop") fail("site_closed");
   await lock(q, "stop");
   return (await q("select iv_restore.utc(clock_timestamp()) as at"))[0]!.at;
 }
 const latest = async (q: Query) => (await q("select action from iv_restore.log order by id desc limit 1"))[0]?.action as string | undefined;
 async function lock(q: Query, action: "stop" | "close"): Promise<void> {
-  await install(q);
+  await loose(q);
   await q("set local role iv_owner");
   await q(`revoke usage on schema iv from ${LOGINS}`);
   await q("insert into iv.ops_switches (name, stopped, changed_at, changed_by) values ('ai', true, now(), 'restore'), ('signup', true, now(), 'restore') on conflict (name) do update set stopped = true, changed_at = now(), changed_by = 'restore'");
@@ -165,6 +185,7 @@ async function again(on: Db, file: string, j: Journal | null, { stopped, damaged
   try {
     await on.tx(async (q) => {
       await ready(q);
+      await current(q);
       const [{ now, at }] = (await q("select iv_restore.utc(now()) as now, now() as at")) as [{ now: string; at: Date }];
       if (stopped > at) fail("bad_time");
       const [was] = await q(`select detail from iv_restore.log where action = 'redo' and ${THIS} order by id desc limit 1`);
@@ -413,6 +434,7 @@ export async function open(on: Db, reason: string | null, file: string | null): 
     const s = await status(q);
     // 只是停掉、沒有還原的：資料沒有倒退，不必補做
     const only = (await latest(q)) === "stop";
+    if (!only) await current(q);
     if (!only && !s.redo) fail("no_redo");
     if (!only && s.redo!.problems.some((x) => x.code === "leave_left")) fail("leave_left");
     if (!only && s.redo!.book && !(file && readJournal(file)?.restored.includes(s.redo!.book))) fail("not_booked");
