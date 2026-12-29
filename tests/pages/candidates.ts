@@ -18,6 +18,7 @@ import { randomUUID } from "node:crypto";
 import type { Page, Request } from "playwright";
 import { openCompany } from "../../core/tenants.ts";
 import type { Pages } from "../../scripts/pages-kit.ts";
+import { ready as alive } from "../jobs-pages-kit.ts";
 import { fixtures } from "../candidates-kit.ts";
 import { strict } from "../pages-strict.ts";
 
@@ -107,6 +108,7 @@ async function candidates(t: Pages) {
   // ---- 管理員發布告知；看不到應徵者 ----
   const admin = await t.as("admin@a.test");
   await admin.goto(`${t.base}/candidates/notice`);
+  await alive(admin);
   await admin.getByLabel("告知內容").fill(`告知 ${tag}`);
   await admin.getByLabel("備份保留天數").fill("23");
   await admin.getByLabel(/聯絡 ?Email/).fill("hr@example.com");

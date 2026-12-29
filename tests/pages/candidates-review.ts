@@ -5,6 +5,7 @@ import type { Page } from "playwright";
 import { openCompany } from "../../core/tenants.ts";
 import type { Pages } from "../../scripts/pages-kit.ts";
 import { fixtures } from "../candidates-kit.ts";
+import { ready } from "../jobs-pages-kit.ts";
 import { openJob } from "./candidates.ts";
 import { strict } from "../pages-strict.ts";
 
@@ -139,6 +140,7 @@ async function review(t: Pages) {
     const url = `${t.base}/candidates/notice`, old = await admin.context().newPage();
     await admin.goto(url);
     await old.goto(url);
+    await Promise.all([ready(admin), ready(old)]);
     const publish = async (page: Page, body: string) => { await page.getByLabel("告知內容").fill(body); await page.getByRole("button", { name: /^發布/ }).click(); };
     const bodies = async () => (await t.db("select body from iv.notices where tenant_id = $1 order by version", [tenant])).map((r) => r.body);
     for (const body of ["第二版告知", "第三版告知"]) {
@@ -286,6 +288,7 @@ async function review(t: Pages) {
     const id = await make(), name = lead.getByLabel("姓名", { exact: true });
     const now = async () => (await t.db("select name from iv.candidates where id = $1", [id]))[0]!.name;
     await to(lead, id);
+    await ready(lead);
     await lead.getByText("修改姓名或 Email").click();
     await name.fill("林測試一");
     await during(lead, press(lead, /^儲存姓名/), () => name.fill("林測試二"));
@@ -343,6 +346,7 @@ async function review(t: Pages) {
   await step("送出中又打的字：履歷、追問、告知頁、同意的勾選", async () => {
     const id = await make(), { token } = await f.link(tenant, id, notice);
     await to(lead, id);
+    await ready(lead);
     const resume = lead.getByLabel("履歷內容"), first = lead.getByRole("textbox", { name: /^追問/ }).first();
     await resume.fill(`${RESUME}\n新增一行`);
     await during(lead, press(lead, /^儲存履歷/), () => resume.fill(`${RESUME}\n新增兩行`));
@@ -355,8 +359,7 @@ async function review(t: Pages) {
     assert.deepEqual([await first.inputValue(), await follow(id)], ["第二版追問", ["第一版追問"]]);
 
     await admin.goto(`${t.base}/candidates/notice`);
-    // 等網頁程式接手再打字：接手的那一刻會清掉選取，新的字就變成插在舊的前面
-    await admin.waitForFunction(() => Object.keys(document.querySelector("textarea[name=body]") ?? {}).some((k) => k.startsWith("__reactFiber")));
+    await ready(admin);
     const words = admin.getByLabel("告知內容");
     await words.fill("送出的告知");
     await during(admin, press(admin, /^發布/), () => words.fill("送出後又改的告知"));

@@ -109,6 +109,7 @@ async function run(t: Pages) {
   const third = await newJob(t, page, "等待中別人存了");
   const other = await page.context().newPage();
   await other.goto(third);
+  await ready(other);
   wait = await start();
   await button(other, "新增能力").click();
   await name(1, other).fill("別人寫的");
@@ -138,6 +139,7 @@ async function run(t: Pages) {
   await hint.first().waitFor();
   await t.look(page, "jobs-wait-outdated");
   await page.reload();
+  await ready(page);
   t.answer("standard", reply());
   await press(page, ai);
   await until(1, NAMES[0]!);

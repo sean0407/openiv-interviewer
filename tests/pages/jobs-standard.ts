@@ -116,6 +116,7 @@ async function run(t: Pages) {
   await second.close();
 
   await page.reload();
+  await ready(page);
   await press(page, button(page, "定案"));
   await button(page, "開新版本").waitFor();
   await t.look(page, "jobs-standard-final");
