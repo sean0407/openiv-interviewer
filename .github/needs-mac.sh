@@ -105,7 +105,7 @@ ask() {
 # 合併後的內容和合併前測過的完全一樣，就不用再測一次。只有查得到那次每個 Mac 工作都
 # 真的成功才算；沒有答案、答案怪怪的，都照平常判斷。
 tested() {
-  local tree parent parents id ids
+  local tree parent parents id ids passed
   read -r -a parents <<< "$(git rev-list --parents -n 1 HEAD)"
   [ "${#parents[@]}" -ge 3 ] || return 1
   tree=$(git rev-parse --verify --quiet 'HEAD^{tree}') || return 1
@@ -118,9 +118,10 @@ tested() {
     for id in $ids; do
       [[ $id =~ ^[0-9]+$ ]] || continue
       # shellcheck disable=SC2016 # $all 與 $name 是 jq 的
-      [ "$(M="${MACS[*]}" gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" -f filter=latest -f per_page=100 \
+      passed=$(M="${MACS[*]}" gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" -f filter=latest -f per_page=100 \
         --jq '.jobs as $all | .total_count == ($all | length) and (env.M | split(" ") | length > 0 and all(.[]; . as $name
-          | [$all[] | select(.name == $name) | "\(.status) \(.conclusion)"] == ["completed success"]))')" = true ] || continue
+          | [$all[] | select(.name == $name) | "\(.status) \(.conclusion)"] == ["completed success"]))') || continue
+      [ "$passed" = true ] || continue
       printf '合併後的內容和 %s 完全一樣，它在第 %s 次執行已在 Mac 上測過\n' "$parent" "$id"
       return 0
     done
