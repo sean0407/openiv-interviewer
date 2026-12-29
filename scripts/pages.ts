@@ -1,17 +1,22 @@
 // 真瀏覽器檢查：走一遍流程、檢查權限，並在 320、375、1366 寬量版面、拍截圖到 shots/。之後依檔名執行 tests/pages/*.ts。
+// npm run test:pages 全跑；npm run test:pages 2/3 只跑三份裡的第二份，開頭的流程在第一份（scripts/pages-parts.ts）。
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import type { Page } from "playwright";
 import { openPages, type Pages } from "./pages-kit.ts";
+import { split, which } from "./pages-parts.ts";
 
+// 先看懂要跑哪一份，寫錯就不用開網站
+const { part, count } = which(process.argv[2]);
 const { pages, problems, shots, fresh, close } = await openPages();
 const { browser, base, as, look } = pages;
 const folder = join(import.meta.dirname, "../tests/pages");
-const files = readdirSync(folder).filter((f) => f.endsWith(".ts")).sort();
+const files = split(readdirSync(folder).filter((f) => f.endsWith(".ts")).sort(), count)[part - 1]!;
+if (count > 1) console.log(`第 ${part}/${count} 份：${[...(part === 1 ? ["開頭的流程"] : []), ...files].join("、")}`);
 
-try {
+async function flow() {
   const visitor = await (await browser.newContext()).newPage();
   for (const path of ["/", "/members", "/jobs/new"]) {
     await visitor.goto(base + path);
@@ -139,6 +144,10 @@ try {
   await both.goto(base);
   assert.match(both.url(), /\/login$/);
 
+}
+
+try {
+  if (part === 1) await flow();
   for (const file of files) {
     const { default: run } = (await import(pathToFileURL(join(folder, file)).href)) as { default: (t: Pages) => Promise<void> };
     await fresh();
@@ -151,4 +160,4 @@ try {
   await close();
 }
 assert.deepEqual([...new Set(problems)], []);
-console.log(`流程與版面通過，${shots()} 張截圖在 shots/`);
+console.log(`${count > 1 ? `第 ${part}/${count} 份的` : ""}流程與版面通過，${shots()} 張截圖在 shots/`);

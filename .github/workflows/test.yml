@@ -42,7 +42,8 @@ jobs:
       fail-fast: false
       matrix:
         # test:csp 會建置正式版，再用瀏覽器檢查安全規則，所以不用另外跑 build
-        run: [typecheck, test, "test:pages", "test:csp"]
+        # 頁面檢查分三份同時跑；怎麼分在 scripts/pages-parts.ts，三份都要在這裡（tests/pages-parts.test.ts 會查）
+        run: [typecheck, test, "test:pages 1/3", "test:pages 2/3", "test:pages 3/3", "test:csp"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,17 +58,17 @@ jobs:
       - if: matrix.run == 'typecheck'
         run: npx next typegen
       # 主機已有 Chrome；這一步補上中文字型（截圖才看得到字）和 WebKit（iPhone 瀏覽器的核心）
-      - if: matrix.run == 'test:pages' || matrix.run == 'test:csp'
+      - if: startsWith(matrix.run, 'test:pages') || matrix.run == 'test:csp'
         run: npx playwright install --with-deps chromium webkit
       - run: npm run ${{ matrix.run }} | tee out.txt
         shell: bash
       # 本機沒有 WebKit 可以略過，雲端不行
-      - if: matrix.run == 'test:pages' || matrix.run == 'test:csp'
+      - if: startsWith(matrix.run, 'test:pages') || matrix.run == 'test:csp'
         run: "! grep 略過 out.txt"
-      - if: always() && matrix.run == 'test:pages'
+      - if: always() && startsWith(matrix.run, 'test:pages')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: shots
+          name: shots-${{ strategy.job-index }} # 每一份各一包，名稱不能一樣
           path: shots
           retention-days: 7
   # 外殼先做 Mac；共用的規則兩邊都要過
