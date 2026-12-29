@@ -4,7 +4,9 @@
 //   region「人員變動」   首頁、職缺頁（只有這個職缺的）、成員頁。沒有通知就沒有這一塊。沒看過的直接看得到；看過的收在「看過的 N 則」
 //   順序                 首頁在職缺清單上面；職缺頁在「下一步」下面（沒有下一步的在標題下面）
 //   「知道了」           沒看過的只攤開最新 3 則，其餘在「還有 N 則沒看過」裡，按鈕叫「知道了，N 則都看過了」。按了之後收起來，寫「已記下…」、焦點移過去
-//   「看每一步」         合成一則的（兩次以上）點開看得到每一步
+//   「看每一步」         合成一則的（兩次以上）點開看得到每一步。摘要寫「最後一次…」，不寫「現在是」
+//   重大的               動到負責人或管理員的一定攤開、排前面；全部都是就全部攤開，沒有「還有 N 則」
+//   可以點開的標題       有底線
 //   動作的結果           「已通知 N 位管理員或負責人。」「目前沒有別人可通知，這次的紀錄會留著。」做的人看得到
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -40,6 +42,13 @@ async function roleNotices(t: Pages) {
     for (let i = 1; i < levels.length; i++) assert.ok(levels[i]! <= levels[i - 1]! + 1, `標題跳級：${levels.join(",")}`);
   };
   const unfold = async (page: Page) => { for (const d of await box(page).locator("summary").all()) if (await d.isVisible()) await d.click(); for (const d of await box(page).locator("summary").all()) if (await d.isVisible() && !(await d.evaluate((e) => (e.parentElement as HTMLDetailsElement).open))) await d.click(); };
+
+  /** 看得到的可以點開的標題都有底線。 */
+  const underlined = async (page: Page, what: string) => {
+    const found = await box(page).locator("summary").evaluateAll((l) => l.filter((e) => e.checkVisibility()).map((e) => [(e as HTMLElement).innerText, getComputedStyle(e).textDecorationLine]));
+    assert.ok(found.length, `${what}：沒有可以點開的標題`);
+    for (const [name, line] of found) assert.ok(line!.includes("underline"), `${what}：「${name}」沒有底線`);
+  };
 
   // ==== 分身案例 ====
   const c = await company("壬公司", [["a", "王管理", { admin: true }], ["b", "李第二管理員", { admin: true }], ["l", "陳負責人", { hire: true }], ["iv", "周面試官"]]);
@@ -129,7 +138,7 @@ async function roleNotices(t: Pages) {
     await remove("陳負責人", c.id.l!);
     await open(lead, "/");
     const s = await text(box(lead));
-    for (const has of ["1 則沒看過", "做了 3 次變動", "看過的 1 則", "不在職缺裡"]) assert.ok(s.includes(has), `沒有「${has}」：${s}`);
+    for (const has of ["1 則沒看過", "做了 3 次變動", "看過的 1 則", "最後一次移出職缺（原本是負責人）"]) assert.ok(s.includes(has), `沒有「${has}」：${s}`);
     const summary = box(lead).locator("summary", { hasText: "看每一步" });
     assert.equal(await box(lead).locator("ol li").filter({ visible: true }).count(), 0, "步驟預設收著");
     await tabTo(lead, summary, "看每一步");
@@ -177,11 +186,13 @@ async function roleNotices(t: Pages) {
   });
 
   // ==== 很多則：下面的東西不能被推遠 ====
+  // 名字與 Email 一樣長，量到的差距才只來自多出來的則數
+  const two = (n: number) => String(n).padStart(2, "0");
   await step("7 十三則：只攤開最新 3 則；320 寬的職缺清單不比 3 則時遠多少、下一步在第一個畫面、通知在下一步下面", async () => {
-    const d = await company("寅公司", [["boss8", "林管理", { admin: true }], ["see8", "許管理", { admin: true }], ["keep8", "蔡負責人", { hire: true }], ...Array.from({ length: 13 }, (_, i): [string, string] => [`m${i}`, `同事${i + 1}號`])]);
+    const d = await company("寅公司", [["boss8", "林管理", { admin: true }], ["see8", "許管理", { admin: true }], ["keep8", "蔡負責人", { hire: true }], ...Array.from({ length: 13 }, (_, i): [string, string] => [`m${two(i)}`, `同事${two(i + 1)}號`])]);
     const j = await openJob(t, d.tenant, d.id.keep8!, `門市主管 ${tag}`);
     await t.db("update iv.jobs set description = '負責門市營運。' where id = $1", [j]);
-    for (let i = 0; i < 3; i++) await join(d.id.boss8!, d.tenant, j, d.id[`m${i}`]!, false);
+    for (let i = 0; i < 3; i++) await join(d.id.boss8!, d.tenant, j, d.id[`m${two(i)}`]!, false);
     const page = await t.as(mail("keep8"));
     page.setDefaultTimeout(10_000);
     const narrow = async (path: string) => { await page.setViewportSize({ width: 320, height: 700 }); await page.goto(`${t.base}${path}`); await page.locator("h1").waitFor(); };
@@ -189,7 +200,7 @@ async function roleNotices(t: Pages) {
     await narrow("/");
     const few = await down(list());
     assert.equal(await box(page).getByRole("button", { name: "知道了", exact: true }).count(), 1, "3 則以內按鈕叫「知道了」");
-    for (let i = 3; i < 13; i++) await join(d.id.boss8!, d.tenant, j, d.id[`m${i}`]!, false);
+    for (let i = 3; i < 13; i++) await join(d.id.boss8!, d.tenant, j, d.id[`m${two(i)}`]!, false);
     await narrow("/");
     const many = await down(list());
     console.log(`320 寬：職缺清單 3 則時在 ${few}px、13 則時在 ${many}px`);
@@ -199,6 +210,7 @@ async function roleNotices(t: Pages) {
     const open3 = await text(box(page));
     for (const has of ["13 則沒看過", "還有 10 則沒看過", "同事13號", "同事11號"]) assert.ok(open3.includes(has), has);
     assert.ok(!open3.includes("同事10號"), "攤開的要是最新的 3 則");
+    await underlined(page, "13 則");
     await t.look(page, "role-notices-13");
     await narrow(`/jobs/${j}`);
     const [h1, step_, roles, first] = [await down(page.locator("h1")), await down(next()), await down(box(page)), await down(page.getByRole("heading", { name: /^職缺內容|^狀態$|^評分標準/ }).first())];
@@ -228,8 +240,59 @@ async function roleNotices(t: Pages) {
     assert.ok(!(await text(box(page))).includes("沒看過"));
   });
 
+  await step("8 別人之後改過：不寫「現在是」，寫「最後一次」", async () => {
+    const d = await company("卯公司", [["a9", "甲管理", { admin: true }], ["b9", "乙管理", { admin: true }], ["l9", "丙負責人", { hire: true }], ["x9", "丁同事", { hire: true }]]);
+    const j = await openJob(t, d.tenant, d.id.l9!, `會計 ${tag}`);
+    await join(d.id.a9!, d.tenant, j, d.id.x9!, false);
+    await t.db("update iv.job_members set lead = true where job_id = $3 and account_id = $4 and set_config('app.me', $1, true) is not null and set_config('app.tenant', $2, true) is not null", [d.id.a9, d.tenant, j, d.id.x9]);
+    await out(d.id.l9!, d.tenant, j, d.id.x9!);
+    const page = await t.as(mail("b9"));
+    page.setDefaultTimeout(10_000);
+    await open(page, "/");
+    const mine = box(page).getByRole("listitem").filter({ hasText: "甲管理" });
+    const s = await text(mine);
+    assert.ok(s.includes("做了 2 次變動，最後一次從面試官改成負責人"), s);
+    assert.doesNotMatch(await text(box(page)), /現在是/);
+    await underlined(page, "首頁");
+    for (const width of [320, 375, 1366]) { await page.setViewportSize({ width, height: 700 }); assert.ok((await text(mine)).includes("最後一次"), `${width}`); }
+    await t.look(page, "role-notices-last");
+  });
+
+  await step("9 後面的小事擠不掉重大的；全部都重大就全部攤開", async () => {
+    const d = await company("辰公司", [["a10", "王管理", { admin: true }], ["b10", "李管理", { admin: true }], ["l10", "陳負責人", { hire: true }], ["alt10", "王分身", { hire: true }], ...Array.from({ length: 8 }, (_, i): [string, string, { hire: boolean }] => [`n${i}`, `小事${i + 1}號`, { hire: true }])]);
+    const j = await openJob(t, d.tenant, d.id.l10!, `倉管 ${tag}`);
+    await join(d.id.a10!, d.tenant, j, d.id.alt10!, true);
+    for (let i = 0; i < 5; i++) await join(d.id.a10!, d.tenant, j, d.id[`n${i}`]!, false);
+    const page = await t.as(mail("b10"));
+    page.setDefaultTimeout(10_000);
+    await open(page, "/");
+    const seen = () => box(page).getByRole("listitem").filter({ visible: true }).allInnerTexts();
+    let open3 = await seen();
+    assert.equal(open3.length, 3);
+    assert.ok(open3[0]!.includes("王分身"), `分身那一則要在最前面：${open3[0]}`);
+    assert.ok(open3[1]!.includes("小事5號") && open3[2]!.includes("小事4號"), "其餘放最新的");
+    assert.equal(await box(page).locator("summary", { hasText: "還有 3 則沒看過" }).count(), 1);
+    await underlined(page, "有「還有 N 則」時");
+    // 管理員的變動也算重大：兩件重大，只剩一個位子給小事
+    await t.db("update iv.memberships set is_admin = true where tenant_id = $3 and account_id = $4 and set_config('app.me', $1, true) is not null and set_config('app.tenant', $2, true) is not null", [d.id.a10, d.tenant, d.tenant, d.id.n7]);
+    await page.reload();
+    open3 = await seen();
+    assert.equal(open3.length, 3);
+    assert.ok(open3[0]!.includes("小事8號") && open3[1]!.includes("王分身") && open3[2]!.includes("小事5號"), open3.join(" | "));
+    // 4 則以上都是重大的
+    for (const i of [5, 6]) await join(d.id.a10!, d.tenant, j, d.id[`n${i}`]!, true);
+    await t.db("delete from iv.role_notice_people p using iv.role_notices n where n.id = p.notice_id and n.tenant_id = $1 and n.was = 'none' and n.now = 'interviewer'", [d.tenant]);
+    await page.reload();
+    assert.equal((await seen()).length, 4, "4 則重大的要全部攤開");
+    assert.equal(await box(page).locator("summary", { hasText: "還有" }).count(), 0);
+    assert.equal(await box(page).getByRole("button", { name: "知道了", exact: true }).count(), 1, "全部攤開時按鈕寫「知道了」");
+    await page.setViewportSize({ width: 320, height: 700 });
+    console.log(`320 寬、4 則重大：職缺清單在 ${await down(page.locator("main .list a").first()).catch(() => -1)}px、「知道了」在 ${await down(box(page).getByRole("button", { name: "知道了", exact: true }))}px`);
+    await t.look(page, "role-notices-big");
+  });
+
   // ==== 很長、很多 ====
-  await step("8 很長的姓名與職缺名、十幾則：320／375／1366 與深色都不破版", async () => {
+  await step("10 很長的姓名與職缺名、十幾則：320／375／1366 與深色都不破版", async () => {
     const longName = (k: string) => `${"歐陽名字特別長".repeat(9)}${k}`.slice(0, 60), word = "Maximiliansson".repeat(3).slice(0, 40);
     const many = Array.from({ length: 12 }, (_, i): [string, string] => [`very.long.account.name.number.${i}.of-a-subsidiary`, i % 2 ? longName(String(i)) : `${word} ${i}`]);
     const d = await company("子公司".repeat(12), [["boss", longName("長"), { admin: true }], ["see", "看通知的管理員", { admin: true }], ["keep", "長職缺負責人", { hire: true }], ...many]);

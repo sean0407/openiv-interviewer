@@ -236,6 +236,13 @@ describe("/closing/sweep 補寄", () => {
     assert.deepEqual(sentTo(), [c.email("b"), c.email("l")]);
   });
 
+  test("maxDuration 容得下寄信的 40 秒上限加最後一封，也不超過平台的 300 秒", T, async () => {
+    const most = route.maxDuration as number;
+    assert.equal(typeof most, "number", "沒有設 maxDuration");
+    // 40 秒、最後一封最多 4.5 秒，再加停用與提醒
+    assert.ok(most >= 60 && most <= 300, `maxDuration 是 ${most}`);
+  });
+
   test("補寄失敗不影響回覆", T, async () => {
     const clean = await call();
     const c = await waiting();

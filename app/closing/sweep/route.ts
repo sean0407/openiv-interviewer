@@ -6,6 +6,7 @@ import { jobDb } from "../../../core/db.ts";
 import { codeOf, messageOf } from "../../../core/errors.ts";
 import { deliver } from "../../../core/roles.ts";
 
+export const maxDuration = 200; // 補寄通知最多 40 秒加最後一封，其餘留給停用與提醒
 const say = (body: object, status: number) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 export async function GET(request: Request): Promise<Response> {
   if (!cronAllowed(request, "JOB_CRON_SECRET", "closing")) return say({ error: messageOf("forbidden") }, 401);

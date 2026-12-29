@@ -52,17 +52,20 @@ export const change = (n: Pick<Notice, "was" | "now" | "job_id">): string =>
 
 type Mail = { to: string; subject: string; text: string };
 type Due = Omit<Notice, "id" | "actor" | "alone" | "seen" | "job_id" | "account_id"> & { notice_id: string; account_id: string; mail_to: string; company: string };
+/** 姓名、Email、公司、職缺名稱是人填的：換行與看不見的控制字元換成空白，信裡才不會多出一段像是系統寫的話。 */
+const line = (s: string) => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ");
 const time = (d: Date) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei", dateStyle: "short", timeStyle: "short" }).format(d);
 /** 只有公司、誰、什麼時候、把誰、職缺與身分。沒有應徵者或面試的內容。 */
 const letter = (to: string, mine: Due[]): Mail => ({
   to, subject: `面試官：${mine.length} 件人員變動`,
-  text: [`公司：${mine[0]!.company}`, ...mine.map((n) => `${time(n.at)}\n${n.actor_name}（${n.actor_email}）把 ${n.name}（${n.email}）${change({ ...n, job_id: n.job_title })}${n.job_title ? `\n職缺：${n.job_title}` : ""}`),
+  text: [`公司：${line(mine[0]!.company)}`, ...mine.map((n) => `${time(n.at)}\n${line(n.actor_name)}（${line(n.actor_email)}）把 ${line(n.name)}（${line(n.email)}）${change({ ...n, job_id: n.job_title })}${n.job_title ? `\n職缺：${line(n.job_title)}` : ""}`),
     "如果你不知道這件事，請登入後查看，並向公司的人確認。"].join("\n\n")
 });
 /**
  * 領出該寄的並寄出，回傳寄了幾封。一位收件人一封，寫完還沒寄的全部；寄成功才記，沒寄成的之後再領得到。不丟錯，也不影響已經成立的變動。
+ * 一次領一位，寄完再領下一位：寄不成的排到最後，還沒輪到的不算試過，不會每次都卡在同幾位。領過的 5 分鐘內領不到，所以一定會停。
  * 開始後 40 秒就不再寄下一封，排程的回覆才不會超時；剩下的下次再寄。
- * mine：自己公司、自己剛動的；all：全部公司，只有每天的排程能用。還不能寄信（sender 是 null）時不領。
+ * mine：自己公司、自己剛通知到的那幾位（連同別人動的、還沒寄給他們的）；all：全部公司，只有每天的排程能用。還不能寄信（sender 是 null）時不領。
  */
 export async function deliver(take: "mine" | "all", { who, on, sender = mailService() }: { who?: { me: string; tenant: string }; on?: Db; sender?: { send(m: Mail): Promise<void> } | null } = {}): Promise<number> {
   if (!sender) return 0;
@@ -70,13 +73,15 @@ export async function deliver(take: "mine" | "all", { who, on, sender = mailServ
   const until = Date.now() + 40_000;
   let sent = 0;
   try {
-    const by = new Map<string, Due[]>();
-    for (const n of (await run((q) => q(`select * from iv.role_mail_${take}()`))) as Due[]) { const key = `${n.mail_to}\n${n.company}\n${n.account_id}`; by.set(key, [...(by.get(key) ?? []), n]); }
-    for (const mine of by.values()) if (Date.now() < until) try {
-      await sender.send(letter(mine[0]!.mail_to, mine));
-      await run((q) => q("select iv.role_mail_sent($1, $2)", [mine.map((n) => n.notice_id), mine[0]!.account_id]));
-      sent += 1;
-    } catch { console.error("[roles] not sent"); } // 寄信服務的錯誤可能帶著整封信，不記內容
+    while (Date.now() < until) {
+      const mine = (await run((q) => q(`select * from iv.role_mail_${take}(1)`))) as Due[];
+      if (!mine.length) break;
+      try {
+        await sender.send(letter(mine[0]!.mail_to, mine));
+        await run((q) => q("select iv.role_mail_sent($1, $2)", [mine.map((n) => n.notice_id), mine[0]!.account_id]));
+        sent += 1;
+      } catch { console.error("[roles] not sent"); } // 寄信服務的錯誤可能帶著整封信，不記內容
+    }
   } catch (e) { console.error("[roles]", codeOf(e)); }
   return sent;
 }

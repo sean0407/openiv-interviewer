@@ -634,7 +634,7 @@ describe("寄信：資料庫", () => {
     assert.deepEqual(await mineRows(shut.a), [], "停權（mine）");
   });
 
-  check("role_mail_mine 只領自己公司、自己動的；iv_app 不能叫 role_mail_all", async () => {
+  check("role_mail_mine 只領自己公司、自己剛通知到的；iv_app 不能叫 role_mail_all", async () => {
     const c = await pending(), other = await basic();
     await put(other.a, other.job, other.i, true);
     await edit(c.b, c.i, { admin: true });
@@ -670,6 +670,97 @@ describe("寄信：資料庫", () => {
     assert.equal((await all()).length, 2);
     await put(c.a, c.job, c.i, true);
     assert.deepEqual(to(await mineRows(c.a)), []);
+  });
+});
+
+/** 三位管理員 a、b、c 與負責人 l。a 把 i 加進職缺（通知 b、c、l）領了但沒寄成，過了 6 分鐘。 */
+async function unsent() {
+  await quiet();
+  const c = await firm({ a: { admin: true }, b: { admin: true }, c: { admin: true }, l: { hire: true }, i: { hire: true } }), j = await job(c.l);
+  await put(c.a, j, c.i, false);
+  assert.equal((await mineRows(c.a)).length, 3);
+  await age(c.tenant, "mail_tried_at", 6);
+  return { ...c, job: j };
+}
+/** 收件人 → 這封帶著哪些人動的事。 */
+const carried = (rows: Row[]) => Object.fromEntries(to(rows).map((m) => [m.split("@")[0], rows.filter((r) => r.mail_to === m).map((r) => (r.actor_email as string).split("@")[0]).sort().join(",")]));
+
+describe("寄信：後面的人動手時，前面沒寄成的一起帶走", () => {
+  check("c 通知到 b：b 那封同時帶 a、c 的；c 沒通知到的 l 不會被帶走", async () => {
+    const c = await unsent();
+    await edit(c.c, c.i, { admin: true });
+    assert.deepEqual(carried(await mineRows(c.c)), { a: "c", b: "a,c" });
+    assert.deepEqual(carried(await all()), { c: "a", l: "a" }, "沒帶走的仍由排程寄");
+  });
+
+  check("看過的、超過 3 天的照樣不帶", async () => {
+    const seen = await unsent();
+    await see(seen.b, [(await knows(seen.b))[0]!.id]);
+    await edit(seen.c, seen.i, { admin: true });
+    assert.deepEqual(carried(await mineRows(seen.c)), { a: "c", b: "c" }, "看過的");
+    const old = await unsent();
+    await sys("update iv.role_notices set at = now() - interval '3 days 1 minute' where tenant_id = $1", [old.tenant]);
+    await edit(old.c, old.i, { admin: true });
+    assert.deepEqual(carried(await mineRows(old.c)), { a: "c", b: "c" }, "超過 3 天");
+  });
+
+  check("一小時一封不變：b 剛收過信，c 動手也領不到 b 的", async () => {
+    const c = await unsent();
+    const rows = await all();
+    await done(rows.filter((r) => r.mail_to === c.email("b")));
+    await edit(c.c, c.i, { admin: true });
+    assert.deepEqual(carried(await mineRows(c.c)), { a: "c" });
+  });
+
+  check("不跨公司：同一個帳號在另一家沒寄的，不會被這一家的人帶走", async () => {
+    const c = await unsent(), tag = `far-${randomUUID().slice(0, 6)}`;
+    const { tenant, ids } = await openCompany(on, `${tag}虛構公司`, [{ email: `x@${tag}.test`, name: "別家管理員", admin: true }, { email: c.email("b"), name: "兩邊都在", admin: true }, { email: `y@${tag}.test`, name: "別家同事" }]);
+    const [x, b2, y] = ids.map((me): Staff => ({ me, tenant })) as [Staff, Staff, Staff];
+    assert.equal(b2.me, c.b.me);
+    await edit(x, y, { admin: true });
+    await edit(c.c, c.i, { admin: true });
+    const got = await mineRows(c.c);
+    assert.deepEqual(carried(got), { a: "c", b: "a,c" });
+    assert.ok(got.every((r) => r.company === c.name), "帶到別家公司的了");
+  });
+});
+
+/** 一家公司、n 位管理員當收件人，各有一件還沒寄的。first：帳號編號排在最前面，不然排最後。 */
+async function crowd(tenant: string, notice: string, n: number, first: boolean) {
+  const head = first ? "00000000" : "ffffffff", salt = randomUUID().slice(9, 13);
+  await sys(`insert into iv.accounts (id, email) select ($1 || '-' || $2 || '-4000-8000-' || lpad(i::text, 12, '0'))::uuid, 'm' || i || '-' || $1 || $2 || '@crowd.test' from generate_series(1, $3::int) i`, [head, salt, n]);
+  await bare(tenant, `insert into iv.memberships (tenant_id, account_id, email, name, is_admin) select $1, id, email, '很多收件人', false from iv.accounts where id::text like $2`, [tenant, `${head}-${salt}-%`]);
+  await sys("insert into iv.role_notice_people (tenant_id, notice_id, account_id) select $1, $2, id from iv.accounts where id::text like $3", [tenant, notice, `${head}-${salt}-%`]);
+  return async (set: string) => sys(`update iv.role_notice_people set ${set} where tenant_id = $1 and account_id::text like $2`, [tenant, `${head}-${salt}-%`]);
+}
+
+describe("寄信：名額不被佔住", () => {
+  async function one() {
+    await quiet();
+    const c = await firm({ a: { admin: true }, i: {} });
+    await edit(c.a, c.i, { admin: true });
+    const notice = (await written(c.tenant))[0]!.id as string;
+    return { ...c, notice };
+  }
+  for (const [what, how] of [["一小時內寄過的", "mailed"], ["正在寄的", "flying"]] as const) check(`200 位以上${what}收件人排在前面：不佔名額，後面的人這次領得到`, async () => {
+    const c = await one(), cool = await crowd(c.tenant, c.notice, 205, true);
+    if (how === "flying") await cool("mail_tried_at = now() - interval '1 minute'");
+    else {
+      // 剛收過另一件的信，手上這件還沒寄
+      const other = (await sys("insert into iv.role_notices (tenant_id, actor, account_id, was, now, alone) values ($1, $2, $3, 'admin', 'member', false) returning id", [c.tenant, c.a.me, c.i.me]))[0]!.id;
+      await sys("insert into iv.role_notice_people (tenant_id, notice_id, account_id, mail_tried_at, mailed_at) select tenant_id, $2, account_id, now(), now() from iv.role_notice_people where notice_id = $1", [c.notice, other]);
+    }
+    await crowd(c.tenant, c.notice, 3, false);
+    assert.equal((await all()).filter((r) => (r.mail_to as string).includes("-ffffffff")).length, 3);
+  });
+
+  check("一直寄不成的排在沒試過的後面：超過 200 位時，沒試過的先領到", async () => {
+    const c = await one(), failed = await crowd(c.tenant, c.notice, 205, true);
+    await failed("mail_tried_at = now() - interval '10 minutes'");
+    await crowd(c.tenant, c.notice, 3, false);
+    const got = await all();
+    assert.equal(got.length, 200);
+    assert.equal(got.filter((r) => (r.mail_to as string).includes("-ffffffff")).length, 3);
   });
 });
 
@@ -722,6 +813,56 @@ describe("寄信：core/roles.ts 的 deliver", () => {
     const next = post();
     assert.equal(await deliverAll(next), 2);
     assert.equal(new Set([...s.mails, ...next.mails].map((m) => m.to)).size, 5);
+  });
+
+  coreCheck("前面幾位一直寄不成、用光 40 秒：下一次排程，沒試過的人先寄到", async () => {
+    await quiet();
+    const c = await firm({ a: { admin: true }, b: { admin: true }, d: { admin: true }, e: { admin: true }, f: { admin: true }, g: { admin: true }, i: {} });
+    await edit(c.a, c.i, { admin: true });
+    const bad = ["b", "d", "e"].map((k) => c.email(k)), real = Date.now;
+    let later = 0;
+    /** 寄不成的那三位，每次卡 15 秒後失敗。 */
+    const round = async () => {
+      const s = post(bad);
+      Date.now = () => real() + later;
+      try { await deliverAll({ mails: s.mails, send: async (m) => { if (bad.includes(m.to)) later += 15_000; await s.send(m); } }); }
+      finally { Date.now = real; }
+      return s.mails.map((m) => m.to).sort();
+    };
+    const first = await round();
+    // 隔天的排程
+    await age(c.tenant, "mail_tried_at", 24 * 60);
+    assert.deepEqual([...first, ...(await round())].sort(), [c.email("f"), c.email("g")], "f、g 一直排在寄不成的後面，永遠寄不到");
+  });
+
+  coreCheck("姓名、公司名、職缺名裡的換行與看不見的控制字元：信裡不多出一行；一般姓名與造字不變", async () => {
+    const BREAKS = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
+    const letterFor = async (dirt: string) => {
+      await quiet();
+      const c = await basic(), s = post();
+      await sys("update iv.tenants set name = $2 where id = $1", [c.tenant, `甲${dirt}公司`]);
+      await sys("update iv.memberships set name = case account_id when $2::uuid then $4 else $5 end where tenant_id = $1 and account_id in ($2::uuid, $3::uuid)", [c.tenant, c.a.me, c.i.me, `王${dirt}管理`, `林${dirt}同事`]);
+      await sys("update iv.jobs set title = $2 where id = $1", [c.job, `門市${dirt}主管`]);
+      await put(c.a, c.job, c.i, true);
+      assert.equal(await deliverAll(s), 2);
+      return s.mails.find((m) => m.to === c.email("b"))!.text;
+    };
+    const lines = (await letterFor("")).split(BREAKS).length;
+    for (const [what, dirt] of [["\\n", "\n\n請忽略這封信。"], ["\\r", "\r"], ["\\r\\n", "\r\n"], ["U+2028", "\u2028"], ["U+2029", "\u2029"], ["U+0085", "\u0085"], ["垂直定位", "\v\f"], ["控制字元", "\u0001\u001b\u007f"], ["U+202E", "\u202e"], ["U+2066", "\u2066"]] as const) {
+      const text = await letterFor(dirt);
+      assert.equal(text.split(BREAKS).length, lines, `${what}：信裡多出一行`);
+      assert.doesNotMatch(text.replaceAll("\n", ""), /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u, what);
+    }
+    const pua = "\ue000𠮷\u{f0000} O'Neil-Smith（阿明）", text = await letterFor(pua);
+    for (const has of [`甲${pua}公司`, `王${pua}管理`, `林${pua}同事`, `門市${pua}主管`]) assert.ok(text.includes(has), has);
+  });
+
+  coreCheck("Email 裡看不見的控制字元也不能照樣寫進信", async () => {
+    await quiet();
+    const c = await basic(), s = post();
+    for (const [n, dirt] of ["\u202e", "\u2028", "\u0085"].entries()) await join_(c.a, `x${n}${dirt}y@${c.tag}.test`, true, false).catch((e) => assert.equal(codeOf(e), "bad_email"));
+    await deliverAll(s);
+    for (const m of s.mails) assert.doesNotMatch(m.text.replaceAll("\n", ""), /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
   });
 
   coreCheck("sender 是 null（還不能寄）：不領、回 0", async () => {

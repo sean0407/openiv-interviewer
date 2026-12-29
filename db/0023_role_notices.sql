@@ -105,8 +105,10 @@ create function iv.role_told() returns integer language sql stable security defi
   select (select count(distinct p.account_id) from iv.role_notices n join iv.role_notice_people p on p.notice_id = n.id join iv.memberships m on m.tenant_id = p.tenant_id and m.account_id = p.account_id and m.active where n.tenant_id = iv.tenant() and n.actor = iv.me() and n.tx = pg_current_xact_id())::integer
     where exists (select 1 from iv.role_notices n where n.tenant_id = iv.tenant() and n.actor = iv.me() and n.tx = pg_current_xact_id()) $$;
 
--- 寄信：領出該寄的，寄成功要叫 role_mail_sent；沒叫就是沒寄成，5 分鐘後再領得到。同一位收件人一小時最多一封，還在寄的時候也不領第二封；看過的、超過 3 天的不寄（網站裡看得到）
-create function iv.role_mail(p_tenant uuid, p_actor uuid) returns table (notice_id uuid, account_id uuid, mail_to text, company text, at timestamptz, actor_name text, actor_email text, name text, email text, job_title text, was text, now text)
+-- 寄信：領出該寄的，寄成功要叫 role_mail_sent；沒叫就是沒寄成，5 分鐘後再領得到。同一位收件人一小時最多一封，還在寄的時候也不領第二封；看過的、超過 3 天的不寄（網站裡看得到）。
+-- p_actor 只用來挑收件人：挑到的人，別人動的、還沒寄的也一起帶走，不然後面的小事會一直把前面沒寄成的擠掉（一小時一封）。沒試過的人排前面，一直寄不成的不會佔住名額。
+-- p_limit 是最多幾位收件人：網站一次領一位、寄完再領，還沒輪到的才不會被記成試過，下次才輪得到
+create function iv.role_mail(p_tenant uuid, p_actor uuid, p_limit integer) returns table (notice_id uuid, account_id uuid, mail_to text, company text, at timestamptz, actor_name text, actor_email text, name text, email text, job_title text, was text, now text)
 language plpgsql volatile security definer set search_path = pg_catalog, pg_temp as $$
 #variable_conflict use_column
 declare v_now timestamptz; v_to text[];
@@ -115,10 +117,12 @@ begin
   select array_agg(m.tenant_id || ':' || m.account_id) into v_to from (select m.tenant_id, m.account_id from iv.memberships m join iv.tenants t on t.id = m.tenant_id where m.active and t.status = 'active' and (p_tenant is null or m.tenant_id = p_tenant)
     and exists (select 1 from iv.role_notice_people p join iv.role_notices n on n.id = p.notice_id where p.tenant_id = m.tenant_id and p.account_id = m.account_id and p.mailed_at is null and p.seen_at is null
       and n.at > clock_timestamp() - interval '3 days' and (p_actor is null or n.actor = p_actor))
-    order by m.tenant_id, m.account_id limit 200 for no key update of m skip locked) m;
+    and not exists (select 1 from iv.role_notice_people o where o.tenant_id = m.tenant_id and o.account_id = m.account_id
+      and (o.mailed_at > clock_timestamp() - interval '1 hour' or (o.mailed_at is null and o.mail_tried_at > clock_timestamp() - interval '5 minutes')))
+    order by (select max(o.mail_tried_at) from iv.role_notice_people o where o.tenant_id = m.tenant_id and o.account_id = m.account_id and o.mailed_at is null) nulls first, m.tenant_id, m.account_id limit least(p_limit, 200) for no key update of m skip locked) m;
   v_now := clock_timestamp();
   return query with took as (update iv.role_notice_people p set mail_tried_at = v_now from iv.role_notices n
-      where n.id = p.notice_id and p.tenant_id || ':' || p.account_id = any (v_to) and (p_tenant is null or p.tenant_id = p_tenant) and (p_actor is null or n.actor = p_actor)
+      where n.id = p.notice_id and p.tenant_id || ':' || p.account_id = any (v_to) and (p_tenant is null or p.tenant_id = p_tenant)
         and p.mailed_at is null and p.seen_at is null and n.at > v_now - interval '3 days'
         and not exists (select 1 from iv.role_notice_people o where o.tenant_id = p.tenant_id and o.account_id = p.account_id and o.mail_tried_at is not null
           and (o.mailed_at > v_now - interval '1 hour' or (o.mailed_at is null and o.mail_tried_at > v_now - interval '5 minutes')))
@@ -128,9 +132,9 @@ begin
       join iv.memberships a on a.tenant_id = k.tenant_id and a.account_id = n.actor join iv.memberships w on w.tenant_id = k.tenant_id and w.account_id = n.account_id
       left join iv.jobs j on j.id = n.job_id order by m.email, n.at, n.id;
 end $$;
--- 網站只領得到自己公司、自己剛動的；全部公司的只給每天的排程（iv_job）
-create function iv.role_mail_mine() returns table (notice_id uuid, account_id uuid, mail_to text, company text, at timestamptz, actor_name text, actor_email text, name text, email text, job_title text, was text, now text) language sql volatile security definer set search_path = pg_catalog, pg_temp as $$ select * from iv.role_mail(iv.tenant(), iv.me()) where iv.member() $$;
-create function iv.role_mail_all() returns table (notice_id uuid, account_id uuid, mail_to text, company text, at timestamptz, actor_name text, actor_email text, name text, email text, job_title text, was text, now text) language sql volatile security definer set search_path = pg_catalog, pg_temp as $$ select * from iv.role_mail(null, null) $$;
+-- 網站只領得到自己公司、自己剛通知到的那幾位；全部公司的只給每天的排程（iv_job）
+create function iv.role_mail_mine(p_limit integer default 200) returns table (notice_id uuid, account_id uuid, mail_to text, company text, at timestamptz, actor_name text, actor_email text, name text, email text, job_title text, was text, now text) language sql volatile security definer set search_path = pg_catalog, pg_temp as $$ select * from iv.role_mail(iv.tenant(), iv.me(), p_limit) where iv.member() $$;
+create function iv.role_mail_all(p_limit integer default 200) returns table (notice_id uuid, account_id uuid, mail_to text, company text, at timestamptz, actor_name text, actor_email text, name text, email text, job_title text, was text, now text) language sql volatile security definer set search_path = pg_catalog, pg_temp as $$ select * from iv.role_mail(null, null, p_limit) $$;
 -- 寄成功了。只認領出去過、還沒記的；網站只能記自己公司的，排程沒有公司，看它是不是 iv_job
 create function iv.role_mail_sent(p_notices uuid[], p_account uuid) returns void language sql volatile security definer set search_path = pg_catalog, pg_temp as $$
   update iv.role_notice_people set mailed_at = clock_timestamp() where notice_id = any (p_notices) and account_id = p_account and mail_tried_at is not null and mailed_at is null
@@ -184,7 +188,7 @@ begin
   return true;
 end $$;
 
-revoke all on function iv.note_role(), iv.role_visible(iv.role_notices), iv.my_role_notices(), iv.see_role_notices(uuid[]), iv.role_told(), iv.role_mail(uuid, uuid), iv.role_mail_mine(), iv.role_mail_all(), iv.role_mail_sent(uuid[], uuid) from public;
-grant execute on function iv.my_role_notices(), iv.see_role_notices(uuid[]), iv.role_told(), iv.role_mail_mine(), iv.role_mail_sent(uuid[], uuid) to iv_app;
-grant execute on function iv.role_mail_all(), iv.role_mail_sent(uuid[], uuid) to iv_job;
+revoke all on function iv.note_role(), iv.role_visible(iv.role_notices), iv.my_role_notices(), iv.see_role_notices(uuid[]), iv.role_told(), iv.role_mail(uuid, uuid, integer), iv.role_mail_mine(integer), iv.role_mail_all(integer), iv.role_mail_sent(uuid[], uuid) from public;
+grant execute on function iv.my_role_notices(), iv.see_role_notices(uuid[]), iv.role_told(), iv.role_mail_mine(integer), iv.role_mail_sent(uuid[], uuid) to iv_app;
+grant execute on function iv.role_mail_all(integer), iv.role_mail_sent(uuid[], uuid) to iv_job;
 reset role;

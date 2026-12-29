@@ -4,4 +4,5 @@
 .box ul > li + li { padding-top: var(--s3); border-top: 1px solid var(--line); }
 .box ol { margin: var(--s2) 0 0; padding-left: 1.5em; }
 .when { font-size: var(--fs-sm); }
-.box summary { min-height: 44px; align-content: center; cursor: pointer; }
+/* 全站的 details 是給右上角選單用的，這裡要放得下長一點的標題 */
+.box summary { max-width: none; width: fit-content; min-height: 44px; padding: 0; align-content: center; white-space: normal; overflow: visible; text-decoration: underline; text-underline-offset: 3px; }

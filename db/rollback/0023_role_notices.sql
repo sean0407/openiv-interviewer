@@ -51,6 +51,6 @@ begin
   update iv.tenants set name = '已刪除的公司', tax_id = null, pay_checks = '{}', status = 'deleted' where id = p_tenant;
   return true;
 end $$;
-drop function iv.note_role(), iv.my_role_notices(), iv.see_role_notices(uuid[]), iv.role_told(), iv.role_mail_mine(), iv.role_mail_all(), iv.role_mail_sent(uuid[], uuid), iv.role_mail(uuid, uuid), iv.role_visible(iv.role_notices);
+drop function iv.note_role(), iv.my_role_notices(), iv.see_role_notices(uuid[]), iv.role_told(), iv.role_mail_mine(integer), iv.role_mail_all(integer), iv.role_mail_sent(uuid[], uuid), iv.role_mail(uuid, uuid, integer), iv.role_visible(iv.role_notices);
 drop table iv.role_notice_people, iv.role_notices;
 reset role;
