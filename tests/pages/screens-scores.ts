@@ -171,6 +171,44 @@ async function screens(t: Pages) {
     await shows(me, "AI 參考", 1, "5 分", "機器的理由1");
   });
 
+  await step("原話 4 從比較頁點 AI 的分數過來：捲到那一句，寫著「引用的這一句」，不只靠顏色標示；回上一頁再點另一句也對", async () => {
+    const wrong: string[] = [], until = async (ok: () => Promise<boolean>) => { for (let i = 0; i < 50; i++) { if (await ok()) return true; await new Promise((r) => setTimeout(r, 100)); } return false; };
+    const line = (n: number) => boss.locator(`[id="line-${quoted(n)}"]`);
+    const seen = (n: number) => line(n).evaluate((e) => {
+      const r = e.getBoundingClientRect(), at = document.elementFromPoint(r.x + r.width / 2, Math.min(r.bottom, r.top + 40) - 4);
+      return r.top >= -1 && r.top < innerHeight && !!at && e.contains(at);
+    });
+    /** 寫著「引用的這一句」的是哪幾句，寫在字裡或 ::before、::after 都算。 */
+    const marked = () => boss.locator('[id^="line-"]').evaluateAll((l) => l.filter((e) => [e, ...e.querySelectorAll("*")].some((x) => x.checkVisibility() && ([...x.childNodes].some((n) => n.nodeType === 3 && n.textContent!.includes("引用的這一句")) || ["::before", "::after"].some((p) => getComputedStyle(x, p).content.includes("引用的這一句"))))).map((e) => e.id));
+    for (const width of [1366, 375]) {
+      await boss.setViewportSize({ width, height: 800 });
+      // 直接打開、什麼都沒點的樣子
+      await go(boss, far.id);
+      await line(1).waitFor();
+      const before = new Map<number, string>();
+      for (const n of [1, 3]) before.set(n, await looks(boss, quoted(n)));
+      assert.deepEqual([await seen(1), await seen(3), await marked()], [false, false, []], "一開始就看得到，看不出有沒有捲");
+      await boss.goto(`${t.base}/compare/${job}?c=${far.candidate}`);
+      for (const n of [1, 3]) {
+        const what = `${width} 寬，${n === 1 ? "第一次點" : "回上一頁再點另一句"}`;
+        await boss.locator(`main a[href="/scores/${far.id}#line-${quoted(n)}"]`).click();
+        await boss.waitForURL(`${t.base}/scores/${far.id}#line-${quoted(n)}`);
+        await line(n).waitFor();
+        if (!(await until(() => seen(n)))) wrong.push(`${what}：那一句不在看得到的範圍`);
+        if (!(await until(async () => (await marked()).join() === `line-${quoted(n)}`))) wrong.push(`${what}：要只有那一句寫著「引用的這一句」，現在有 ${(await marked()).length} 句`);
+        if ((await looks(boss, quoted(n))) === before.get(n)) wrong.push(`${what}：除了顏色以外看不出是哪一句`);
+        const other = n === 1 ? 3 : 1;
+        if ((await looks(boss, quoted(other))) !== before.get(other)) wrong.push(`${what}：沒點的那一句也有標示`);
+        await boss.screenshot({ path: `shots/screens-scores-from-compare-${n}-${width}.png` });
+        await boss.goBack();
+        await boss.waitForURL(`${t.base}/compare/${job}?c=${far.candidate}`);
+        await boss.getByRole("table").first().waitFor();
+      }
+    }
+    await boss.setViewportSize({ width: 1366, height: 800 });
+    none(wrong);
+  });
+
   // ---- 還沒有的 ----
   await step("還沒有 1 沒被指派的負責人：沒有「我」；還沒交分的寫「還沒交分」，草稿不外流；沒評到的寫「還沒評分」", async () => {
     const x = await k.interview(c, { name: "有人還沒交的人", team: [iv, onJob, more[0]!] });

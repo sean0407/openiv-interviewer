@@ -20,7 +20,7 @@ import type { Pages } from "../../scripts/pages-kit.ts";
 import { decisionKit } from "../decisions-kit.ts";
 import { button, field, foldedJob, group, hold, reply, skill } from "../jobs-pages-kit.ts";
 import { strict } from "../pages-strict.ts";
-import { contrast, icon, none, paint, readable, steps, tabTo, traces } from "../screens-kit.ts";
+import { contrast, icon, none, paint, readable, spoken, steps, tabTo, traces } from "../screens-kit.ts";
 import { openJob } from "./candidates.ts";
 
 const TEXT = "負責門市營運、排班與庫存，帶領 8 人團隊。每週盤點一次，和總部開會檢討營運數字。\n第二段：週末要輪班，尖峰時段要能支援收銀。\n第三段才寫的福利說明。";
@@ -256,6 +256,67 @@ async function jobPage(t: Pages) {
     assert.match(flat(await page.locator("main").innerText()), /已儲存的職缺內容/);
     assert.equal(await page.getByText("上面已儲存的內容").count(), 0, "職缺內容不一定在上面");
   });
+  /** 按「定案」，記下問了什麼，一律先不要；確定真的沒有定案。 */
+  const settling = async (title: string) => {
+    const id = await make(title), page = await visit(id), asked: string[] = [];
+    let go = false;
+    page.on("dialog", (d) => { if (d.type() === "beforeunload") return void d.accept(); asked.push(d.message()); void (go ? d.accept() : d.dismiss()); });
+    const status = async () => (await t.db("select status from iv.standards where job_id = $1 order by version desc limit 1", [id]))[0]?.status;
+    return {
+      page, status, yes: () => { go = true; },
+      fill: async (n: number) => {
+        t.answer("standard", reply(n));
+        const was = go;
+        go = true; // 請 AI 之前也可能會問要不要換掉
+        await button(page, "用 AI 產生").click();
+        await page.getByText("AI 草稿已填入").waitFor();
+        await group(page, n).waitFor();
+        go = was;
+      },
+      ask: async () => {
+        asked.length = 0;
+        await button(page, "定案").click();
+        await until("按定案要先問", async () => asked.length > 0);
+        await page.locator('main [aria-busy="true"]').waitFor({ state: "detached" });
+        assert.equal(asked.length, 1, "只問一次");
+        if (!go) assert.equal(await status(), "draft", "按了取消卻定案了");
+        return asked[0]!;
+      }
+    };
+  };
+  const UNSEEN = (n: number) => `還有 ${n} 項這次還沒打開看過`, SAME = "沒有自動提醒不代表沒問題，請確認已經有人看過每一題。\n定案後這一版就不能再改，要調整得開新版本。確定要定案嗎？";
+  const unseen = (said: string, n: number, when: string) => assert.ok(flat(said).includes(flat(UNSEEN(n))), `${when}：確認訊息要說「${UNSEEN(n)}」，現在是「${said}」`);
+  await part("擬題 11 AI 填好就按定案：說還有幾項沒打開看過；展開過再收合的不算；一項一項都看過就和原本一樣；取消就不定案", async () => {
+    const { page, fill, ask, yes, status } = await settling("沒看過就定案");
+    await fill(5);
+    unseen(await ask(), 4, "只看過第一項");
+    await toggle(page, 3);
+    await toggle(page, 3);
+    unseen(await ask(), 3, "第 3 項展開過又收起來");
+    await toggle(page, 3);
+    await toggle(page, 1);
+    unseen(await ask(), 3, "看過的再開再關");
+    for (const n of [2, 4, 5]) await toggle(page, n);
+    for (const n of [2, 4, 5]) await toggle(page, n);
+    assert.equal(await ask(), SAME, "每一項都展開過，訊息要和原本相同");
+    yes();
+    await ask();
+    await button(page, "開新版本").waitFor();
+    assert.equal(await status(), "final");
+  });
+  await part("擬題 12 按過「全部展開」就不說還沒看過；再請 AI 寫一次，新的又要看", async () => {
+    const { page, fill, ask } = await settling("全部展開再定案");
+    await fill(4);
+    await page.getByRole("button", { name: "全部收合" }).click();
+    unseen(await ask(), 3, "全部收合不算看過");
+    await page.getByRole("button", { name: "全部展開" }).click();
+    await until("全部展開", async () => (await opened(page)).every(Boolean));
+    assert.equal(await ask(), SAME, "全部展開之後，訊息要和原本相同");
+    await page.getByRole("button", { name: "全部收合" }).click();
+    assert.equal(await ask(), SAME, "看過之後全部收合也一樣");
+    await fill(6);
+    unseen(await ask(), 5, "AI 重新寫過");
+  });
   await part("擬題的版面", async () => {
     const page = await visit(await editing("擬題版面"));
     for (const dark of [false, true]) await t.look(page, "screens-job-skills", dark);
@@ -390,6 +451,33 @@ async function jobPage(t: Pages) {
     await only(page, id, [LINK], "結案、看得到分數");
     assert.equal(await next(page).getByRole("link", { name: LINK }).count(), 1, "下一步沒有「比較應徵者」");
     assert.doesNotMatch(await next(page).innerText(), /新增|安排面試|定案|改成/, "結案了還在催");
+  });
+
+  // 比較頁只列進行中的人，所以只有結案或停用的人有分數時，點進去什麼分數都沒有
+  for (const [status, what] of [["open", STATUS.open], ["closed", STATUS.closed]] as const) await part(`順序 9 職缺${what}，分數只屬於已結案或停用的人：沒有「比較應徵者」；多一位進行中、有分數的才有，點進去真的看得到分數`, async () => {
+    const wrong: string[] = [], id = await make(`分數都是結案的（${status}）`, { status }), c = await settled(id), page = await visit(id);
+    for (const gone of ["closed", "disabled"]) {
+      const r = await k.interview(c, { name: `不再進行的人 ${gone}`, team: [iv] });
+      await k.put(r, iv, [3, 4, 2, 5]);
+      await k.quoted(r);
+      await t.db("update iv.candidates set status = 'disabled' where job_id = $1 and id <> $2", [id, r.candidate]);
+      await t.db("update iv.candidates set status = $2 where id = $1", [r.candidate, gone]);
+      await page.reload();
+      try { await only(page, id, [QUIET], `只有 ${gone} 的人有分數`); } catch (e) { wrong.push((e as Error).message.replace(/\s+/g, " ")); }
+      if (await next(page).getByRole("link", { name: LINK }).count()) wrong.push(`只有 ${gone} 的人有分數，下一步卻是「${LINK}」`);
+    }
+    none(wrong);
+    // 進行中、還沒有分數的人也不算
+    const now = await k.interview(c, { name: "進行中的人", team: [iv] });
+    await page.reload();
+    await only(page, id, [QUIET], "進行中的人還沒有分數");
+    await k.put(now, iv, [1, 2, 3, 4]);
+    await page.reload();
+    await only(page, id, [LINK], "進行中的人有分數");
+    await next(page).getByRole("link", { name: LINK, exact: true }).click();
+    await page.waitForURL(`${t.base}/compare/${id}`);
+    await page.getByRole("table").first().waitFor();
+    assert.equal(await page.getByRole("table").first().getByRole("link", { name: /進行中的人.*1 分/s }).filter({ visible: true }).count(), 1, "點進去看不到分數");
   });
 
   // ==== 欠分時看不出別人交了沒 ====
@@ -555,6 +643,28 @@ async function jobPage(t: Pages) {
     await page.waitForLoadState("networkidle");
     assert.ok(await body(page).isVisible() && await saved(page).isVisible(), "存好之後收起來，或「已儲存」不見了");
     assert.equal(await field(group(page, 1), "能力名稱").inputValue(), "還沒存的能力", "順序一換，打到一半的字就不見了");
+  });
+  await part("內容 5 展開鈕給螢幕閱讀器的名稱很短，不帶內文；沒存的字收起來之後，名稱聽得出「還沒儲存」", async () => {
+    const page = await visit(await make("唸出來的名稱")), wrong: string[] = [], start = TEXT.slice(0, 8), text = page.locator("main").getByRole("textbox", { name: /^職缺內容/ });
+    const hear = async (when: string, dirty: boolean, inside: string) => {
+      const s = await spoken(foldedJob(page));
+      if (!s.startsWith("職缺內容")) wrong.push(`${when}：名稱要以「職缺內容」開頭，現在是「${s}」`);
+      if (s.includes(inside) || [...s].length > 20) wrong.push(`${when}：名稱帶著內文，會唸一長串：「${s}」`);
+      if (s.includes("還沒儲存") !== dirty) wrong.push(`${when}：名稱${dirty ? "聽不出" : "不該說"}「還沒儲存」：「${s}」`);
+      assert.ok(await page.locator("main").getByText(inside).filter({ visible: true }).count(), `${when}：畫面上還是要看得到開頭`);
+    };
+    const fold = async () => { await page.locator("main summary").filter({ hasText: /^\s*職缺內容/ }).or(page.getByRole("button", { name: /^職缺內容/, expanded: true })).click(); await text.waitFor({ state: "hidden" }); };
+    await hear("剛打開", false, start);
+    await foldedJob(page).click();
+    await text.fill(`改寫過的開頭${TEXT}`);
+    await fold();
+    await hear("還沒存就收起來", true, "改寫過的開頭");
+    await foldedJob(page).click();
+    await store(page).click();
+    await page.locator("form", { has: page.getByRole("textbox", { name: /^職缺內容/ }) }).getByRole("status").filter({ hasText: "已儲存" }).waitFor();
+    await fold();
+    await hear("存好再收起來", false, "改寫過的開頭");
+    none(wrong);
   });
   t.answer("standard", undefined);
   done();
