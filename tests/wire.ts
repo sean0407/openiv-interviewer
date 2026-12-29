@@ -1,19 +1,22 @@
 // 並行與隔離測試共用的連線層。資料庫在別的地方時，每多一趟來回就多幾十毫秒，所以把不必等的一起送。
-// 帶參數的查詢，套件會先問一趟型別再執行。準備與核對（one、batch）會記住問過的，重複的句子就只要一趟。
-// 交易（tx）不記：記過的連線一趟、沒記過的兩趟，兩邊搶的時候會變成一邊先做完，鎖壞了也測不出來。
+// 帶參數的查詢，套件會先問一趟型別再執行。這裡把文字、數字、真假、時間、空值直接寫進句子（沒有指定型別，和原本的參數一樣由資料庫決定），每一句固定一趟。
+// 不用套件的「記住問過的句子」：記過的連線一趟、沒記過的兩趟，兩邊搶的時候會變成一邊先做完，鎖壞了也測不出來。
 // 交易怎麼開、照什麼順序做、什麼時候提交，都和 core/db.ts 一樣；只少掉「等上一句的回覆，再送下一句」。
 import type postgres from "postgres";
 import type { Db, Query, Row } from "../core/db.ts";
 import type { NewPerson } from "../core/tenants.ts";
 
 type Wire = Db & { /** 只有一句的準備或核對：這一句自己就是一個交易，一趟就好。 */ one: Query; /** 好幾句一次送完，同一個交易。只給準備用。 */ all: (list: [sql: string, params: unknown[]][]) => Promise<Row[][]> };
-/** as() 切身分的那兩句：結果沒有人用，所以送出去就往下走，和第一個查詢同一趟。值直接寫進句子（只收編號），才不用先問型別。不是這兩句就是 null。 */
-const WHO = "select set_config('app.me', $1, true), set_config('app.tenant', $2, true)";
-function early(text: string, params: unknown[]): string | null {
-  if (/^set local role [a-z_]+$/.test(text)) return text;
-  return text === WHO && params.every((x) => /^[0-9a-fA-F-]*$/.test(String(x))) ? WHO.replace("$1", `'${params[0]}'`).replace("$2", `'${params[1]}'`) : null;
+type Sent = [text: string, params: any[]];
+/** 值寫進句子。陣列與物件要先知道欄位的型別才會寫，整句照原本的參數送。 */
+function put(text: string, params: unknown[] = []): Sent {
+  if (!params.every((x) => x === null || x === undefined || x instanceof Date || ["string", "number", "boolean", "bigint"].includes(typeof x))) return [text, params];
+  const of = (x: unknown) => (x === null || x === undefined ? "null" : `'${(x instanceof Date ? x.toISOString() : String(x)).replaceAll("'", "''")}'`);
+  return [text.replace(/\$(\d+)/g, (_, i) => of(params[Number(i) - 1])), []];
 }
-const KEEP = { prepare: true };
+/** as() 切身分的那兩句：結果沒有人用，所以送出去就往下走，和第一個查詢同一趟。不是這兩句就是 null。 */
+const early = (text: string, params?: unknown[]): string | null =>
+  /^set local role [a-z_]+$/.test(text) || text === "select set_config('app.me', $1, true), set_config('app.tenant', $2, true)" ? put(text, params)[0] : null;
 
 export const wire = (sql: postgres.Sql<any>): Db => ({
   tx: async (run) => {
@@ -22,8 +25,8 @@ export const wire = (sql: postgres.Sql<any>): Db => ({
     try {
       return await (sql.begin(async (t) => {
         const r = await run(async (text, params) => {
-          const soon = early(text, params ?? []);
-          if (soon === null) return [...(await t.unsafe(text, (params ?? []) as any[]))] as Row[];
+          const soon = early(text, params);
+          if (soon === null) return [...(await t.unsafe(...put(text, params)))] as Row[];
           // 沒切成的話，後面每一句都會被資料庫擋下；丟出去的要是這一個，不是後面跟著錯的
           sent.push(t.unsafe(soon).catch((error) => { first ??= { error }; }));
           return [];
@@ -35,13 +38,13 @@ export const wire = (sql: postgres.Sql<any>): Db => ({
       }) as Promise<any>);
     } catch (e) { throw first ? first.error : e; }
   },
-  one: async (text, params) => [...(await sql.unsafe(text, (params ?? []) as any[], params?.length ? KEEP : {}))] as Row[],
-  all: (list) => sql.begin((t) => Promise.all(list.map(async ([text, params]) => [...(await t.unsafe(text, params as any[], params.length ? KEEP : {}))] as Row[]))) as Promise<Row[][]>,
+  one: async (text, params) => [...(await sql.unsafe(...put(text, params)))] as Row[],
+  all: (list) => sql.begin((t) => Promise.all(list.map(async ([text, params]) => [...(await t.unsafe(...put(text, params)))] as Row[]))) as Promise<Row[][]>,
   end: () => sql.end()
 } satisfies Wire as Wire);
 /**
  * 切身分加一句查詢，整個交易一趟送完：鎖不會在等來回的時候還拿著，和資料庫就在旁邊時一樣。只給「切身分後只做一句」的程式用，做第二句就丟錯。
- * 好幾句一次送，資料庫自己當成一個交易，有一句不行就全部不算；參數直接寫進句子，只收編號、數字與代碼。
+ * 好幾句一次送，資料庫自己當成一個交易，有一句不行就全部不算。
  */
 export const shot = (sql: postgres.Sql<any>): Db => ({
   tx: async (run) => {
@@ -49,10 +52,12 @@ export const shot = (sql: postgres.Sql<any>): Db => ({
     let done = false;
     return run(async (text, params) => {
       if (done) throw new Error("shot() 只能有一句");
-      const soon = early(text, params ?? []);
+      const soon = early(text, params);
       if (soon !== null) { all.push(soon); return []; }
       done = true;
-      all.push(text.replace(/\$(\d+)/g, (_, i) => { const v = String((params ?? [])[Number(i) - 1]); if (!/^[\w-]+$/.test(v)) throw new Error("shot() 只收編號、數字與代碼"); return `'${v}'`; }));
+      const [last, rest] = put(text, params);
+      if (rest.length) throw new Error("shot() 不收陣列與物件");
+      all.push(last);
       const got = (await sql.unsafe(all.join(";\n"))) as unknown as Row[][];
       return [...(all.length > 1 ? got.at(-1)! : (got as unknown as Row[]))];
     });

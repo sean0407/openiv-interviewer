@@ -87,7 +87,7 @@ export async function openPostgres() {
     all.push(sql);
     return sql;
   };
-  const connect = (username: string, on: string, max: number) => link(username, { database: on, max, prepare: true, types: { json }, connection: { lock_timeout: 4000, statement_timeout: 6000 } });
+  const connect = (username: string, on: string, max: number) => link(username, { database: on, max, types: { json }, connection: { lock_timeout: 4000, statement_timeout: 6000 } });
   const close = async () => {
     await Promise.all(all.map((s) => s.end({ timeout: 1 })));
     await on.close();
