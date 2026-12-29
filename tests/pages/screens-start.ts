@@ -19,7 +19,7 @@ import { paint, readable, solid, steps, tabTo } from "../screens-kit.ts";
 import { openJob } from "./candidates.ts";
 
 const GOOGLE = "用 Google 帳號登入", TAGLINE = "問對題目，看出合不合適", HOW = "要先由公司管理員把你的 Email 加入，才能登入。";
-const THREE = [["貼職缺", "貼上職缺內容。"], ["AI 擬題", "AI 先擬評分標準和題目，你按定案才算。"], ["面試評分", "面試後各自評分，交分後才看得到別人的分數。"]] as const;
+const THREE = [["貼職缺", "貼上職缺內容。"], ["AI 擬題", "可以請 AI 寫草稿，也能自己寫，按定案才算。"], ["面試評分", "面試官各自評分，自己交分後才看得到別人的分數。"]] as const;
 const NOT_ON_JOB = "還沒有人把你加入職缺。加入後會出現在這裡。", NOT_LEAD = "還沒有面試。負責人安排並指派給你之後，會出現在這裡。";
 const flat = (s: string) => s.replace(/\s+/g, "");
 

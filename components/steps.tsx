@@ -4,8 +4,8 @@ import css from "./steps.module.css";
 
 const STEPS = [
   ["貼職缺", "貼上職缺內容。"],
-  ["AI 擬題", "AI 先擬評分標準和題目，你按定案才算。"],
-  ["面試評分", "面試後各自評分，交分後才看得到別人的分數。"]
+  ["AI 擬題", "可以請 AI 寫草稿，也能自己寫，按定案才算。"],
+  ["面試評分", "面試官各自評分，自己交分後才看得到別人的分數。"]
 ] as const;
 
 export const Steps = ({ children }: { children?: ReactNode }) => (
