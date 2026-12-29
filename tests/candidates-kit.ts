@@ -3,12 +3,17 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Item, Staff } from "../core/candidates.ts";
 import { as, type Db, type Query, type Row } from "../core/db.ts";
 import * as h from "../core/hiring.ts";
-import { openCompany } from "../core/tenants.ts";
+import { firm } from "./wire.ts";
 
 export const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 /** 比對原句時不計空白：PDF 貼上的文字常在中間斷行。 */
 export const squash = (s: string) => s.replace(/\s+/g, "");
 
+/** 寫好幾列的一句，照順序。每一列的欄位要一樣。 */
+export function rows(table: string, all: Record<string, unknown>[]): [sql: string, params: unknown[]] {
+  const keys = Object.keys(all[0]!), n = keys.length;
+  return [`insert into iv.${table} (${keys.join(", ")}) values ${all.map((_, r) => `(${keys.map((_, i) => `$${r * n + i + 1}`).join(", ")})`).join(", ")} returning *`, all.flatMap((v) => keys.map((k) => v[k]))];
+}
 /** q 是資料庫擁有者的查詢。 */
 export function fixtures(q: Query) {
   const add = async (table: string, v: Record<string, unknown>): Promise<Row> => {
@@ -33,8 +38,7 @@ export function fixtures(q: Query) {
     },
     /** 沒有連結就沒有有效的同意：還沒有任何連結時先補一個，已作廢，所以畫面上不會多出有效的連結。 */
     consent: async (tenant: string, id: string, notice: string, item: Item | "call", granted = true) => {
-      if (!(await q("select 1 from iv.invites where candidate_id = $1", [id]))[0])
-        await add("invites", { tenant_id: tenant, candidate_id: id, notice_id: notice, token_hash: sha(randomBytes(24).toString("base64url")), revoked_at: new Date() });
+      await q("insert into iv.invites (tenant_id, candidate_id, notice_id, token_hash, revoked_at) select $1, $2, $3, $4, now() where not exists (select 1 from iv.invites where candidate_id = $2)", [tenant, id, notice, sha(randomBytes(24).toString("base64url"))]);
       return add("consents", { tenant_id: tenant, candidate_id: id, item, granted, notice_id: notice, ...(item === "call" && granted && { wording: 1 }) });
     },
     /** 資料庫有沒有「線上會議要另外同意」（NNNN_call_consent.sql）；還沒放進 db/ 時，原本的檢查照舊跑。 */
@@ -48,7 +52,7 @@ let n = 0;
 /** 一家公司、兩個職缺、各自的負責人。onJob 在職缺裡但沒被指派；iv 沒加入職缺，由各測試指派。 */
 export async function shop(on: Db) {
   const tag = `c${++n}`;
-  const { tenant, ids } = await openCompany(on, `${tag} 測試公司`, [
+  const { tenant, ids } = await firm(on, `${tag} 測試公司`, [
     { email: `admin@${tag}.test`, name: "管理員", admin: true }, { email: `lead@${tag}.test`, name: "負責人", hire: true },
     { email: `other@${tag}.test`, name: "別的負責人", hire: true }, { email: `on@${tag}.test`, name: "職缺成員" }, { email: `iv@${tag}.test`, name: "面試官" }
   ]);

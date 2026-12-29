@@ -7,9 +7,10 @@ import { codeOf, MESSAGES } from "../core/errors.ts";
 import type { Staff } from "../core/quota.ts";
 import { fixtures, shop, type Shop } from "./candidates-kit.ts";
 import { openPostgres, refused, type Step } from "./quota-kit.ts";
+import { one } from "./wire.ts";
 
 let pg: Awaited<ReturnType<typeof openPostgres>>;
-const sys: Query = (sql, params) => pg.owner.tx((q) => q(sql, params)), f = fixtures(sys);
+const sys = one(() => pg.owner), f = fixtures(sys);
 before(async () => { pg = await openPostgres(); }, { timeout: 60_000 });
 after(() => pg?.close());
 const T = { timeout: 60_000 }, MAIL = "same.person@example.com";

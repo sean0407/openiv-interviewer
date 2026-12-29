@@ -6,6 +6,7 @@ import { AiOff, aiWith, type Purpose, type Send } from "../core/ai.ts";
 import { as, type Db, type Query, type Who } from "../core/db.ts";
 import type { Staff } from "../core/quota.ts";
 import { company, openPostgres } from "./quota-kit.ts";
+import { far, one, shot } from "./wire.ts";
 
 export const SEATS = 10, EACH = 200_000;
 export const UP = "db/0020_ai_running.sql", DOWN = "db/rollback/0020_ai_running.sql";
@@ -20,12 +21,12 @@ export async function until(what: string, ok: () => boolean | Promise<boolean>) 
 }
 
 export async function openRunning() {
-  const pg = await openPostgres(), sys: Query = (sql, params) => pg.owner.tx((q) => q(sql, params));
+  const pg = await openPostgres(), sys = one(pg.owner);
   const has = (await sys("select to_regclass('iv.ai_running') is not null as ok").catch(async (e) => { await pg.close(); throw e; }))[0]!.ok as boolean;
   const start = async (who: Who, run: string = randomUUID(), on: Db = pg.app) => (await as(who, (q) => q("select iv.ai_start($1) as x", [run]), on))[0]!.x as string | null;
   const done = (who: Who, run: string, on: Db = pg.app) => as(who, (q) => q("select iv.ai_done($1)", [run]), on);
   return {
-    ...pg, sys, start, done, need: () => assert.ok(has, `還沒有 ${UP}`),
+    ...pg, sys, start, done, /** 平常就是 app，照正式程式的走法。資料庫在別的地方時，問一次只要一趟：不然每個都拿著鎖多等一趟。 */ near: far() ? shot(pg.link("iv_login", { max: 24, connection: { lock_timeout: 4000, statement_timeout: 6000 } })) : pg.app, need: () => assert.ok(has, `還沒有 ${UP}`),
     /** 一家公司；limit 是每月上限，used 是這個月已經用的，都是百萬分之一美元。 */
     firm: async (limit?: number, used = 0) => {
       const c = await company(pg.owner, 0), t = c.tenant;

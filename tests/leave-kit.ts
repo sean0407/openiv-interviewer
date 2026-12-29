@@ -17,9 +17,9 @@ import type { Db, Query, Who } from "../core/db.ts";
 import * as h from "../core/hiring.ts";
 import * as l from "../core/leave.ts";
 import type { Staff } from "../core/scores.ts";
-import { openCompany } from "../core/tenants.ts";
 import { closingKit, jobDb } from "./closing-kit.ts";
 import { taxId } from "./signup-kit.ts";
+import { firm } from "./wire.ts";
 
 export const UP = join(import.meta.dirname, "leave/0015_leave.sql"), DOWN = join(import.meta.dirname, "leave/0015_leave.rollback.sql");
 export const KEY = "test-only-mark-key-".padEnd(40, "k");
@@ -36,11 +36,11 @@ export function leaveKit(on: () => Db, app?: () => Db) {
     const mail = (who: string) => `${who}-${tag.slice(1)}@leave.test`, tax = taxId();
     const people = [["admin", "管理員", { admin: true }], ["second", "第二位管理員", { admin: true }], ["gone", "離職管理員", { admin: true }], ["lead", "負責人", { hire: true }], ["other", "別的負責人", { hire: true }], ["on", "職缺成員", {}], ["iv", "面試官", {}]] as const;
     const name = `${tag}虛構公司`;
-    const { tenant, ids } = await openCompany(on(), name, people.map(([who, called, more]) => ({ email: mail(who), name: `${tag}${called}`, ...more })));
+    const { tenant, ids } = await firm(on(), name, people.map(([who, called, more]) => ({ email: mail(who), name: `${tag}${called}`, ...more })));
     const [admin, second, gone, lead, other, onJob, iv] = ids.map((me): Staff => ({ me, tenant })) as [Staff, Staff, Staff, Staff, Staff, Staff, Staff], t = { tenant_id: tenant };
     await sys("update iv.tenants set tax_id = $2 where id = $1", [tenant, tax]);
     await sys("update iv.accounts set google_sub = 'sub-' || id where id = any($1)", [ids]);
-    const elsewhere = await openCompany(on(), `隔壁${tag.slice(1)}`, [{ email: `next-${tag.slice(1)}@leave.test`, name: "隔壁管理員", admin: true }, { email: mail("iv"), name: "隔壁面試官" }]);
+    const elsewhere = await firm(on(), `隔壁${tag.slice(1)}`, [{ email: `next-${tag.slice(1)}@leave.test`, name: "隔壁管理員", admin: true }, { email: mail("iv"), name: "隔壁面試官" }]);
     const job = (who: Staff, title: string) => run(who, (q) => h.addJob(q, who, `${tag}${title}`, `${tag}職缺內容`));
     const first = await job(lead, "門市主管"), c = await k.company({ tenant, admin, lead, other, onJob, iv, job: first, job2: await job(other, "會計") }, tag);
     await run(lead, (q) => h.assign(q, tenant, first, onJob.me, false));
@@ -108,15 +108,17 @@ export function leaveKit(on: () => Db, app?: () => Db) {
   const status = async (x: { tenant: string }) => (await sys("select status from iv.tenants where id = $1", [x.tenant]))[0]!.status as string;
   /** 有 tenant_id 的每一張表，這家公司各有幾列。 */
   async function counts(tenant: string): Promise<Record<string, number>> {
-    const out: Record<string, number> = {};
-    for (const { t } of await sys("select c.relname as t from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attname = 'tenant_id' where c.relnamespace = 'iv'::regnamespace and c.relkind in ('r', 'p') order by 1"))
-      out[t] = (await sys(`select count(*)::int as n from iv.${t} where tenant_id = $1`, [tenant]))[0]!.n;
-    return out;
+    const names = (await sys("select c.relname as t from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attname = 'tenant_id' where c.relnamespace = 'iv'::regnamespace and c.relkind in ('r', 'p') order by 1")).map((r) => r.t as string);
+    // 每張表的查詢合成一句；順序照上面的表名
+    const rows = await sys(names.map((t) => `select '${t}' as t, count(*)::int as n from iv.${t} where tenant_id = $1`).join(" union all "), [tenant]);
+    return Object.fromEntries(names.map((t) => [t, rows.find((r) => r.t === t)!.n as number]));
   }
   /** 這家公司的每一列，連順序都固定；用來確認一個字都沒動。 */
   async function all(tenant: string): Promise<Record<string, string[]>> {
     const out: Record<string, string[]> = {};
-    for (const t of Object.keys(await counts(tenant))) out[t] = (await sys(`select to_jsonb(x)::text as v from iv.${t} x where tenant_id = $1 order by 1`, [tenant])).map((r) => r.v);
+    const names = Object.keys(await counts(tenant));
+    for (const t of names) out[t] = [];
+    for (const r of await sys(names.map((t) => `select '${t}' as t, to_jsonb(x)::text as v from iv.${t} x where tenant_id = $1`).join(" union all ") + " order by 1, 2", [tenant])) out[r.t]!.push(r.v);
     out.tenants = (await sys("select to_jsonb(x)::text as v from iv.tenants x where id = $1", [tenant])).map((r) => r.v);
     out.accounts = (await sys("select to_jsonb(a)::text as v from iv.accounts a join iv.memberships m on m.account_id = a.id where m.tenant_id = $1 order by 1", [tenant])).map((r) => r.v);
     return out;
