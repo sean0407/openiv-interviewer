@@ -1,11 +1,12 @@
 "use server";
 // 同意說明與條款。只記現在這一版、本人在這家公司的；規則在 db/0018_agree.sql，約定見 CONTRACT.md「使用者的說明與條款」。
 import { redirect } from "next/navigation";
-import { act, actInBrowser, type Result } from "../../core/act.ts";
+import { act, actInBrowser, isForm, NOT_FORM, type Result } from "../../core/act.ts";
 import { UserError } from "../../core/errors.ts";
 import { standing } from "../../core/legal.ts";
 
 export async function agree(f: FormData): Promise<Result> {
+  if (!isForm(f)) return NOT_FORM;
   // 勾選框的值是畫面上那一版；沒勾或空的是 null
   const user = f.get("user") || null, company = f.get("company") || null;
   let done = false;

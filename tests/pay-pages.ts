@@ -21,7 +21,7 @@ import { form, type Ecpay, type Fields, type Trade } from "./pay-ecpay.ts";
 import { clean, DAY } from "./pay-kit.ts";
 import { taxId } from "./signup-kit.ts";
 
-export const CRON = "fake-cron-secret-for-tests-only";
+export const CRON = "fake-cron-secret-for-tests-only-0000";
 const tenantOf = async (t: Pages, email: string) => (await t.db("select tenant_id, account_id from iv.memberships where email = $1", [email]))[0]! as { tenant_id: string; account_id: string };
 const one = (p: Page, no: string) => p.locator(`[data-order="${no}"]`);
 const go = async (t: Pages, p: Page) => { await p.goto(`${t.base}/pay`); await p.getByRole("heading", { level: 1, name: "購買場次" }).waitFor(); };

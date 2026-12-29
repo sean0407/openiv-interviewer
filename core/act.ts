@@ -23,6 +23,11 @@ export function resultOf<R>(ok: string, value: R): ResultOf<R> {
   return { ok, ...(v?.ok === true && v.data !== undefined ? { data: v.data } : {}) } as ResultOf<R>;
 }
 
+/** 我們的頁面一定送表單。別人直接打動作的網址，送來的可能是任何東西（沒登入也送得到），不能當成程式錯誤去通知。 */
+export const isForm = (f: unknown): f is FormData => f instanceof FormData;
+/** 收到的不是表單時回的那一句。先讀 f.get 才做事的動作，第一行就要擋。 */
+export const NOT_FORM = { error: messageOf("refused")! };
+
 /** open 核對身分，回傳「在這個身分的交易裡執行」。 */
 async function settle<R>(ok: string, open: () => Promise<(f: (q: Query) => Promise<ResultOf<R>>) => Promise<ResultOf<R>>>, f: (q: Query) => Promise<R>): Promise<ResultOf<R>> {
   let refused: ResultOf<R> | undefined, done: ResultOf<R>;
@@ -47,6 +52,7 @@ export const act = <R,>(ok: string, form: FormData, f: (q: Query, who: Me) => Pr
 /** 和 act 一樣，但桌面 App 的登入不能做（代碼 browser_only）：成員管理、購買與退款、發布告知頁、允許別的 App 登入、登出電腦。 */
 export const actInBrowser = <R,>(ok: string, form: FormData, f: (q: Query, who: Me) => Promise<R>, open?: Open) => staff(ok, form, f, true, open);
 async function staff<R>(ok: string, form: FormData, f: (q: Query, who: Me) => Promise<R>, browserOnly: boolean, open?: Open): Promise<ResultOf<R>> {
+  if (!isForm(form)) return NOT_FORM as ResultOf<R>;
   let who: Me;
   return settle(ok, async () => {
     const c = await forForm(form.get("tenant"), browserOnly, open);
@@ -55,8 +61,8 @@ async function staff<R>(ok: string, form: FormData, f: (q: Query, who: Me) => Pr
   }, (q) => f(q, who));
 }
 /** 停止使用那一頁用：公司停權也能做，App 不行。fresh：10 分鐘內要重新登入過。 */
-export const actLeave = <R,>(ok: string, form: FormData, fresh: boolean, f: (q: Query) => Promise<R>) =>
-  settle(ok, async () => (await forLeaveForm(form.get("tenant"), fresh)).run, f);
+export const actLeave = async <R,>(ok: string, form: FormData, fresh: boolean, f: (q: Query) => Promise<R>): Promise<ResultOf<R>> =>
+  !isForm(form) ? NOT_FORM as ResultOf<R> : settle(ok, async () => (await forLeaveForm(form.get("tenant"), fresh)).run, f);
 /** 應徵者的連結（/c/<token>）用：不看登入，查詢沒有任何身分，只能呼叫 iv.invite_* 函式。 */
 export const actPublic = async <R,>(ok: string, f: (q: Query) => Promise<R>): Promise<ResultOf<R>> =>
   settle(ok, async () => (run) => as({ me: null, tenant: null }, run), f);

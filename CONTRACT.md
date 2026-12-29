@@ -407,6 +407,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 | 刪除停止使用的公司 | `GET /leave/sweep` | 每天 UTC 17:30；回 500 而且 `failed` 是 0，代表還沒做完，再叫一次就會接著做 | `LEAVE_CRON_SECRET` |
 
 - 不靠 Vercel 內建的排程：它只會自動帶 `CRON_SECRET` 這一把。上線時改用能自己填標頭的排程服務，每一個都帶 `Authorization: Bearer <自己那一把>`。密鑰只放主機與排程服務的設定，不放網址、不進 git。
+- **密鑰的規則**（`core/cron.ts`，四個都一樣；檢查在 `tests/cron.test.ts`）：每一把至少 32 字，而且和另外三把、`AUTH_SECRET`、`LEAVE_MARK_KEY` 都不同。沒設、太短或一樣就回 401、什麼都不做，平台的記錄印一行變數名稱（例如 `[pay] CRON_SECRET must differ from JOB_CRON_SECRET`），不印值。設定對、只是帶的不對：401，不印。
 - 回覆不是 200，或時間到了卻沒有叫，都要有人收到通知。
 - 上線前每一個都實際叫一次：對的密鑰是 200；別的排程的密鑰是 401。
 
@@ -1075,6 +1076,11 @@ idle(): Promise<void>;                                           // 所有還沒
 - **回應送出之後也要寫完**（`tests/ops-after.test.ts`）：在要求裡叫的 `tell`，每一次都用 `next/server` 的 `after()` 交給平台等；`onRequestError` 裡不能用 `after()`，改交給它底下的 `waitUntil`。使用者不等通知：回應先送出，通知才寫。寫進資料庫排第一，寄信在後；寄送卡住時平台最多等到 `wait` 到期，沒寄成的由排程補。排程腳本裡兩個都沒有，照常執行、不出錯。
 - `after()` 也不保證：超過 `maxDuration` 或程序被強制停掉就沒了。所以 `ai_failed`、`sweep_stopped`、`page_error` 發生時，另外在平台的記錄印剛好一行 `[ai] ai_failed`、`[pay] sweep_stopped`、`[page] page_error`，只有固定的字，通知寫不進資料庫時也要有；其他代碼原本就有自己的一行。檢查用的是平台的替身，真的平台要做「上線要做」第 3 項才算數。
 - 整個網站掛掉、排程完全沒跑而又沒有人下單時，這裡不會響：要在部署平台或外部另外設一個檢查。
+- **別人亂送的不算錯誤**（`tests/junk-forms.test.ts`、`tests/junk-errors.test.ts`）：動作的網址不用登入就送得到，不能因為有人亂送就通知，不然真的錯誤會被蓋過。
+  - 收到的不是表單：`act()`、`actInBrowser()`、`actLeave()` 直接回 `refused` 那一句，不查資料庫、不通知。自己先讀 `f.get` 的動作，第一行要寫 `if (!isForm(f)) return NOT_FORM;`（用在 `<form action>` 的改成轉頁）；檢查會自動掃到新的動作。
+  - Next 讀內容時自己丟的錯（`core/junk.ts` 逐字列出）：不通知，也不印 `page_error`。Next 升級後字變了，就會變回照樣通知。
+  - 仍然通知：表單是好的但程式出錯；自己網站的頁面（`sec-fetch-site: same-origin`）送來卻被當成別的網站或太大，那是設定錯了或真的有人貼太長；付款通知有檢查碼但不對，可能是金鑰設錯。`/pay/notify` 收到沒有檢查碼的只回 `0|Error`。
+  - 存心偽造這些標頭的人仍然能讓它多通知，次數照舊合併。分不出來時寧可多通知，不能漏掉真的。
 
 ### 寄信服務（`core/mail.ts`）
 驗證信與錯誤通知共用這一份。服務還沒最後定，先照 Resend 寫；網址、欄位、怎樣算成功都只寫在這個檔，換一家只改它。用 `fetch`，不裝套件。檢查在 `tests/mail.test.ts`，不寄信、不連外。

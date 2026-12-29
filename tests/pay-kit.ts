@@ -151,7 +151,7 @@ export async function world(pg: Pg, { credits = 0, tax = taxId(), at, live = fal
   const now = () => start + ahead + Date.now() - began;
   const ec = ecpay({ now, live }), c = await company(pg.owner, credits);
   if (tax) await c.sys("update iv.tenants set tax_id = $1 where id = $2", [tax, c.tenant]);
-  const env = live ? { ...ENV, PAY_DATABASE_URL: "postgres://fake", CRON_SECRET: "fake-cron-secret-0000", ECPAY_MODE: "live", ECPAY_SELLER_NAME: "虛構收款有限公司", ECPAY_SELLER_TAX_ID: taxId(), NODE_ENV: "production" } : ENV;
+  const env = live ? { ...ENV, PAY_DATABASE_URL: "postgres://fake", CRON_SECRET: "fake-cron-secret-0000-for-tests-only", ECPAY_MODE: "live", ECPAY_SELLER_NAME: "虛構收款有限公司", ECPAY_SELLER_TAX_ID: taxId(), NODE_ENV: "production" } : ENV;
   const d: Deps = { on: pg.app, sys: roleOf(pg.owner, "iv_pay"), config: m.payConfig(env), fetch: ec.fetch, now, sales: true, wrong: null };
   const from = said.length, own = () => said.slice(from), name = c.name, ops = roleOf(pg.owner, "iv_ops");
   const w = {

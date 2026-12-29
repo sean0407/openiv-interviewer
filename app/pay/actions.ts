@@ -1,7 +1,7 @@
 "use server";
 // 下單與退款。退款不用先同意說明與條款，下單要。身分在這裡核對，規則在 core/pay.ts 與資料庫。不能用 act()、actInBrowser()：等綠界的時候不能開著交易；桌面 App 的登入由 forForm 的第二個參數擋。
 import { revalidatePath } from "next/cache";
-import type { Result } from "../../core/act.ts";
+import { isForm, NOT_FORM, type Result } from "../../core/act.ts";
 import { codeOf, messageOf } from "../../core/errors.ts";
 import * as pay from "../../core/pay.ts";
 import { forForm } from "../../core/session.ts";
@@ -9,6 +9,7 @@ import { forForm } from "../../core/session.ts";
 export type Checkout = { action: string; fields: Record<string, string> };
 
 export async function buy(f: FormData): Promise<Result<Checkout>> {
+  if (!isForm(f)) return NOT_FORM;
   try {
     const { who } = await forForm(f.get("tenant"), true);
     const r = await pay.buy(pay.site(), who, { plan: f.get("plan"), carrier: f.get("carrier"), barcode: f.get("barcode"), tax: f.get("tax"), buyer: f.get("buyer") });
@@ -18,6 +19,7 @@ export async function buy(f: FormData): Promise<Result<Checkout>> {
   }
 }
 export async function refund(f: FormData): Promise<Result> {
+  if (!isForm(f)) return NOT_FORM;
   try {
     const { who } = await forForm(f.get("tenant"), true, true);
     const r = await pay.refund(pay.site(), who, f.get("order"));
