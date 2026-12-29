@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# 這次的改動要不要在 Mac 上測？把 mac=true 或 mac=false 寫進 $GITHUB_OUTPUT。
+# 改到的全部都在下面的清單裡才不用；拿不準就要。
+# 比的是這個分支和它要併入的分支之間的全部差異，不是最後一次推送。
+# 這支程式與清單由 .github/test-needs-mac.py 檢查。
+
+# Mac 的編譯與測試都不讀的檔案：網站、資料庫、文件。
+# desktop/ 裡只有 PACKAGES.md 不讀；REAL-DEVICE.md 會被測試讀，不能放進來。
+UNRELATED=(
+  'app/*' 'components/*' 'core/*' 'db/*' 'docs/*' 'public/*' 'scripts/*' 'tests/*'
+  AGENTS.md CLAUDE.md CONTRACT.md .env.example instrumentation.ts next-env.d.ts next.config.mjs
+  package.json package-lock.json proxy.ts tsconfig.json desktop/PACKAGES.md
+)
+# 清單裡的檔案若有這些字，Mac 還是要測；現在沒有。
+WORDS=
+
+set -uo pipefail
+export LC_ALL=C
+
+work=$(mktemp -d) || exit 1
+answer=
+# 不管怎麼結束都要有答案；沒有理由不測，就測。
+finish() {
+  [ -n "$answer" ] || { answer=true; echo "要在 Mac 上測：這支程式提早結束"; }
+  echo "mac=$answer" >> "$GITHUB_OUTPUT" || exit 1
+  rm -rf "$work"
+  exit 0
+}
+trap finish EXIT
+runs() {
+  answer=true
+  printf '要在 Mac 上測：%s' "$1"
+  [ $# = 1 ] || printf ' (%q)' "$2"
+  echo
+  exit
+}
+
+# 連結與子模組指向別處。全是 0 代表之前或之後沒有這個檔案。
+regular() {
+  case $1 in 100644 | 100755 | 000000) return 0 ;; esac
+  return 1
+}
+
+# 清單怎麼寫都一樣要測的。
+always() {
+  case $1 in
+    .github/* | *.sh | Cargo.toml | */Cargo.toml | Cargo.lock | */Cargo.lock | build.rs | */build.rs) return 0 ;;
+  esac
+  return 1
+}
+
+listed() {
+  local pattern
+  for pattern in "${UNRELATED[@]}"; do
+    # shellcheck disable=SC2053 # 這是樣式，* 也包含 /
+    [[ $1 == $pattern ]] && return 0
+  done
+  return 1
+}
+
+# 舊的和新的內容都沒有那些字。
+clean() {
+  [ -n "$WORDS" ] || return 0
+  [[ $1 =~ ^0+$ ]] && return 0
+  git cat-file blob "$1" > "$work/blob" || return 1
+  grep -aqiE -- "$WORDS" "$work/blob"
+  [ $? = 1 ]
+}
+
+# 兩個分支分開以後的全部改動。不認改名：新舊兩個名字都算。
+compare() {
+  local base=$1 common meta path was is old new rest some=
+  git rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}" > /dev/null || runs "沒有這個分支" "$base"
+  common=$(git merge-base --all "refs/remotes/origin/$base" HEAD) || runs "沒有共同的起點" "$base"
+  [[ $common =~ ^[0-9a-f]+$ ]] || runs "共同的起點不是剛好一個" "$base"
+  git diff-tree -r -z --raw --full-index --no-renames "$common" HEAD > "$work/changes" || runs "列不出改動"
+  while IFS= read -r -d '' meta; do
+    IFS= read -r -d '' path || runs "看不懂的改動清單"
+    read -r was is old new rest <<< "${meta#:}"
+    { [ -n "$path" ] && [ -n "$rest" ]; } || runs "看不懂的改動清單"
+    always "$path" && runs "改到這個一律要測" "$path"
+    listed "$path" || runs "這個可能有關" "$path"
+    { regular "$was" && regular "$is"; } || runs "不是一般檔案" "$path"
+    { clean "$old" && clean "$new"; } || runs "有測試會找的字" "$path"
+    some=1
+  done < "$work/changes"
+  [ -n "$some" ] || runs "沒有差別" "$base"
+}
+
+[ "${GITHUB_RUN_ATTEMPT:-}" = 1 ] || runs "人工整個重跑"
+[ -n "${DEFAULT_BRANCH:-}" ] || runs "不知道預設分支"
+[ "$(git rev-parse --is-shallow-repository)" = false ] || runs "歷史不完整"
+[ "$(git rev-parse HEAD)" = "${GITHUB_SHA:-}" ] || runs "不是這次的提交"
+
+bases=()
+case ${GITHUB_EVENT_NAME:-} in
+  pull_request)
+    [ -n "${GITHUB_BASE_REF:-}" ] || runs "不知道要併入哪裡"
+    bases=("$GITHUB_BASE_REF")
+    ;;
+  push)
+    [[ ${GITHUB_REF:-} == refs/heads/?* ]] || runs "不是分支"
+    branch=${GITHUB_REF#refs/heads/}
+    [ "$branch" != "$DEFAULT_BRANCH" ] || runs "預設分支一律測"
+    # 先寫有幾個，少了才看得出來。
+    gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f "head=${GITHUB_REPOSITORY%%/*}:$branch" -f per_page=100 \
+      --jq 'if type == "array" then length, (.[] | "\(.head.repo.full_name) \(.head.ref) \(.base.ref)") else error("no list") end' \
+      > "$work/pulls" || runs "問不到 PR"
+    { IFS= read -r count && mapfile -t pulls; } < "$work/pulls" || runs "看不懂的 PR 清單"
+    { [[ $count =~ ^[0-9]{1,2}$ ]] && [ "$count" = "${#pulls[@]}" ]; } || runs "看不懂的 PR 清單"
+    for pull in "${pulls[@]}"; do
+      read -r repo head base rest <<< "$pull"
+      { [ "$repo" = "$GITHUB_REPOSITORY" ] && [ "$head" = "$branch" ] && [ -n "$base" ] && [ -z "$rest" ]; } || runs "看不懂的 PR"
+      bases+=("$base")
+    done
+    [ "$count" != 0 ] || bases=("$DEFAULT_BRANCH")
+    ;;
+  *) runs "不是推送也不是 PR" ;;
+esac
+
+for base in "${bases[@]}"; do compare "$base"; done
+answer=false
+printf '不用 Mac：改到的都和它無關，比的是 %q\n' "${bases[@]}"
