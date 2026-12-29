@@ -10,7 +10,7 @@ import { codeOf } from "../core/errors.ts";
 import * as s from "../core/standards.ts";
 import { drafted, kit, reply, skills } from "./jobs-kit.ts";
 import { openPostgres } from "./quota-kit.ts";
-import { wire } from "./wire.ts";
+import { put, wire } from "./wire.ts";
 
 let pg: Awaited<ReturnType<typeof openPostgres>>;
 let root: postgres.Sql, owner: Db, app: Db;
@@ -51,6 +51,12 @@ const T = { timeout: 10000 };
 test("連線層：切不成身分一定丟出原本的錯，不管後面有沒有查詢；沒有切身分的寫入照樣退回", T, async () => {
   for (const step of [async () => {}, (q: Query) => q("select 1"), (q: Query) => q("select 1").catch(() => {})]) await assert.rejects(app.tx(async (q) => { await q("set local role iv_owner"); await step(q); }), { code: "42501" });
   assert.equal((await as({ me: null, tenant: null }, (q) => q("select current_user as u, current_setting('app.me') as me"), app))[0]!.u, "iv_app");
+  // 值寫進句子和當成參數送，資料庫看到的一樣；沒有參數的句子一個字都不動
+  const sql = "select $1::text as a, $2::text as b, $3::int as c, $4::boolean as d, $5::timestamptz as e, $6::text as f, $7::jsonb as g, $8::bigint as h, '$x' as i", given = ["單'引號\\反斜線 $2 $$", "", 3, true, new Date(1_767_000_000_123), null, '{"a":"b\'c"}', 9_007_199_254_740_993n];
+  assert.deepEqual((await k.sys(sql, given))[0], [...(await root.unsafe(sql, given as any[]))][0]);
+  assert.deepEqual(put("select '$1'", []), ["select '$1'", []]);
+  assert.throws(() => put("select $1, $2", ["一個"]), /第 2 個/);
+  assert.throws(() => put("select $1", ["一個", "兩個"]), /只用到 1 個/);
   await assert.rejects(owner.tx(async (q) => { await q("insert into iv.tenants (name) values ('退回測試')"); throw new Error("中途失敗"); }), /中途失敗/);
   assert.deepEqual(await k.sys("select 1 from iv.tenants where name = '退回測試'"), []);
 });

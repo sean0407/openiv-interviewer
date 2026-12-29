@@ -7,6 +7,8 @@ import { door, EACH, model, off, openRunning, SEATS, until, type Running } from 
 import { settle, type Step } from "./quota-kit.ts";
 
 let w: Running;
+/** 先把 24 條連線都開好：邊開邊問的話，開好的時間有先後，就不是真的同時。 */
+const ready = () => Promise.all(Array.from({ length: 24 }, () => w.near.tx((q) => q("select pg_sleep(0.05)"))));
 before(async () => { w = await openRunning(); }, { timeout: 60_000 });
 after(() => w?.close());
 const check = (name: string, f: () => Promise<void>) => test(name, { timeout: 60_000 }, async () => { w.need(); await f(); });
@@ -16,6 +18,7 @@ const tally = (all: unknown[]) => all.reduce<Record<string, number>>((n, x) => (
 check("60 個同時問：真的送出去的剛好 10 個，其他都是 busy；回完之後位子全部空出來，又能再問", async () => {
   const c = await w.firm(), wait = door(), m = model(w.near, async () => { await wait.gate; return { ok: 1 }; }, 1000), people = [c.iv, c.lead, c.onJob, c.other];
   let over = 0;
+  await ready();
   const all = Array.from({ length: 60 }, (_, i) => settle(m.ask(people[i % 4]!)).finally(() => { over++; }));
   try {
     await until("其他 50 個沒有馬上說 busy", () => over >= 50 || m.sent > SEATS);
@@ -30,6 +33,7 @@ check("60 個同時問：真的送出去的剛好 10 個，其他都是 busy；�
 check("上限只剩一點點：同時問 20 個，只有一個送出，其他 busy；只多花那一次的費用", async () => {
   const limit = 5_000_000, c = await w.firm(limit, limit - 10), wait = door(), m = model(w.near, async () => { await wait.gate; return { ok: 1 }; }, EACH);
   let over = 0;
+  await ready();
   const all = Array.from({ length: 20 }, () => settle(m.ask(c.iv)).finally(() => { over++; }));
   try { await until("其他 19 個沒有馬上說 busy", () => over >= 19 || m.sent > 1); assert.equal(m.sent, 1); } finally { wait.open(); }
   for (const x of await Promise.all(all)) if (x.error) assert.ok(off("busy")(x.error), x.error.message);

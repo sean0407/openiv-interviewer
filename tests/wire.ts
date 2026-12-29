@@ -1,5 +1,5 @@
 // 並行與隔離測試共用的連線層。資料庫在別的地方時，每多一趟來回就多幾十毫秒，所以把不必等的一起送。
-// 帶參數的查詢，套件會先問一趟型別再執行。這裡把文字、數字、真假、時間、空值直接寫進句子（沒有指定型別，和原本的參數一樣由資料庫決定），每一句固定一趟。
+// 帶參數的查詢，套件會先問一趟型別再執行。這裡把文字、數字、真假、時間、空值直接寫進句子，這種句子固定一趟；帶陣列或物件的還是兩趟。同一句在哪條連線上都一樣多趟。
 // 不用套件的「記住問過的句子」：記過的連線一趟、沒記過的兩趟，兩邊搶的時候會變成一邊先做完，鎖壞了也測不出來。
 // 交易怎麼開、照什麼順序做、什麼時候提交，都和 core/db.ts 一樣；只少掉「等上一句的回覆，再送下一句」。
 import type postgres from "postgres";
@@ -8,11 +8,24 @@ import type { NewPerson } from "../core/tenants.ts";
 
 type Wire = Db & { /** 只有一句的準備或核對：這一句自己就是一個交易，一趟就好。 */ one: Query; /** 好幾句一次送完，同一個交易。只給準備用。 */ all: (list: [sql: string, params: unknown[]][]) => Promise<Row[][]> };
 type Sent = [text: string, params: any[]];
-/** 值寫進句子。陣列與物件要先知道欄位的型別才會寫，整句照原本的參數送。 */
-function put(text: string, params: unknown[] = []): Sent {
-  if (!params.every((x) => x === null || x === undefined || x instanceof Date || ["string", "number", "boolean", "bigint"].includes(typeof x))) return [text, params];
-  const of = (x: unknown) => (x === null || x === undefined ? "null" : `'${(x instanceof Date ? x.toISOString() : String(x)).replaceAll("'", "''")}'`);
-  return [text.replace(/\$(\d+)/g, (_, i) => of(params[Number(i) - 1])), []];
+/**
+ * 值寫進句子。陣列與物件要先知道欄位的型別才會寫，整句照原本的參數送（多一趟）；沒有參數的一個字都不動（函式本文裡也有 $1）。
+ * 真假、時間、大整數指定型別，其他的不指定，和套件送參數時一樣。個數對不上就丟錯：資料庫看不到參數，不會替我們擋。
+ */
+export function put(text: string, params: unknown[] = []): Sent {
+  if (!params.length || params.some((x) => x !== null && typeof x === "object" && !(x instanceof Date))) return [text, params];
+  let most = 0;
+  const of = (i: number) => {
+    const x = params[i - 1];
+    most = Math.max(most, i);
+    if (x === undefined) throw new Error(`沒有第 ${i} 個參數`);
+    if (x === null) return "null";
+    const type = typeof x === "boolean" ? "::boolean" : x instanceof Date ? "::timestamptz" : typeof x === "bigint" ? "::int8" : "";
+    return `'${(x instanceof Date ? x.toISOString() : String(x)).replaceAll("'", "''")}'${type}`;
+  };
+  const full = text.replace(/\$(\d+)/g, (_, i) => of(Number(i)));
+  if (most !== params.length) throw new Error(`給了 ${params.length} 個參數，句子只用到 ${most} 個`);
+  return [full, []];
 }
 /** as() 切身分的那兩句：結果沒有人用，所以送出去就往下走，和第一個查詢同一趟。不是這兩句就是 null。 */
 const early = (text: string, params?: unknown[]): string | null =>
