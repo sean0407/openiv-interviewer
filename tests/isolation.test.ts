@@ -83,6 +83,11 @@ async function hiringRows() {
   if ((await on.tx((q) => q("select to_regclass('iv.tax_claims') is not null as ok")))[0]!.ok) await put("insert into iv.tax_claims (tenant_id, tax_id, reserved, closed_at) values ($1, '90000001', false, now())", [t]);
   // db/0020_ai_running.sql 套用之後才有
   if ((await on.tx((q) => q("select to_regclass('iv.ai_running') is not null as ok")))[0]!.ok) await put("select iv.ai_start(gen_random_uuid())", [], a("iv"));
+  // db/0023_role_notices.sql 套用之後才有
+  if ((await on.tx((q) => q("select to_regclass('iv.role_notices') is not null as ok")))[0]!.ok) {
+    const notice = await put("insert into iv.role_notices (tenant_id, actor, account_id, job_id, was, now, alone) values ($1, $2, $3, $4, 'none', 'interviewer', false) returning id", [t, A.admin, A.iv, jobA]);
+    await put("insert into iv.role_notice_people (tenant_id, notice_id, account_id) values ($1, $2, $3)", [t, notice, A.lead]);
+  }
   // 等待刪除時不能下單，所以放在付款後面
   await put("insert into iv.leavings (tenant_id, asked_by, due_at) values ($1, $2, now() + interval '7 days')", [t, A.admin]);
   await put("insert into iv.leave_exports (tenant_id, account_id, expires_at, people, parts) values ($1, $2, now() + interval '1 day', array[$3::uuid], '{1}')", [t, A.admin, candidate]);
@@ -142,8 +147,8 @@ test("the app holds exactly these rights and nothing else", async () => {
   const callable = await on.tx((q) => q(`select p.proname, p.provolatile from pg_proc p
     where p.pronamespace = 'iv'::regnamespace and p.prorettype <> 'trigger'::regtype and has_function_privilege('iv_app', p.oid, 'execute') order by p.proname`));
   assert.deepEqual(callable.filter((f) => f.provolatile === "v").map((f) => f.proname),
-    ["add_ai_usage", "add_member", "agree", "ai_done", "ai_start", "alert_add", "alert_sent", "alert_take", "close_candidates", "delete_candidate", "device_seen", "hold_interview", "invite_call_consent", "invite_consent", "invite_request", "leave_ask", "leave_cancel", "leave_export", "leave_part", "leave_sign_in", "note_export", "pay_check", "pay_refund", "pay_start", "renew_interview", "set_speaker", "sign_in", "sign_out", "sign_out_device", "signup_check", "signup_hit", "signup_open", "signup_purge", "signup_start", "start_interview", "withdraw_for"]);
-  for (const name of ["agreed", "ai_state", "company_devices", "company_overview", "device", "device_revoked", "invite_call", "invite_consents", "invite_requests", "invite_view", "is_signed_out", "leave_companies", "leave_view", "login_key", "my_tax_ids", "my_tenants", "pay_refund_block", "pay_unfinished", "switch_on"]) assert.ok(callable.some((f) => f.proname === name), name);
+    ["add_ai_usage", "add_member", "agree", "ai_done", "ai_start", "alert_add", "alert_sent", "alert_take", "close_candidates", "delete_candidate", "device_seen", "hold_interview", "invite_call_consent", "invite_consent", "invite_request", "leave_ask", "leave_cancel", "leave_export", "leave_part", "leave_sign_in", "note_export", "pay_check", "pay_refund", "pay_start", "renew_interview", "role_mail_mine", "role_mail_sent", "see_role_notices", "set_speaker", "sign_in", "sign_out", "sign_out_device", "signup_check", "signup_hit", "signup_open", "signup_purge", "signup_start", "start_interview", "withdraw_for"]);
+  for (const name of ["agreed", "ai_state", "company_devices", "company_overview", "device", "device_revoked", "invite_call", "invite_consents", "invite_requests", "invite_view", "is_signed_out", "leave_companies", "leave_view", "login_key", "my_role_notices", "my_tax_ids", "my_tenants", "pay_refund_block", "pay_unfinished", "role_told", "switch_on"]) assert.ok(callable.some((f) => f.proname === name), name);
   const role = (await on.tx((q) => q("select rolsuper, rolbypassrls, rolcreaterole, rolcreatedb from pg_roles where rolname = 'iv_app'")))[0]!;
   assert.deepEqual(Object.values(role), [false, false, false, false]);
 });

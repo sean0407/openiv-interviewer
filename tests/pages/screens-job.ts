@@ -418,6 +418,25 @@ async function jobPage(t: Pages) {
     await page.waitForURL(`${t.base}/compare/${id}`);
     assert.ok(who);
   });
+  await part("順序 5b 應徵者全部結案或停用：不再說安排面試，給「新增應徵者」，狀態在最前面；又有人進行中就照舊", async () => {
+    const id = await make("沒有進行中的人", { status: "open" });
+    await settled(id);
+    const [first, second] = [await k.f.candidate(tenant, id, "結案的人"), await k.f.candidate(tenant, id, "停用的人", "off@example.com")], page = await visit(id);
+    await t.db("update iv.candidates set status = 'closed' where id = $1", [first]);
+    await page.reload();
+    await told(page, "安排面試，結束後各自評分。", ["安排面試", "/interviews"]);
+    await t.db("update iv.candidates set status = 'disabled' where id = $1", [second]);
+    await page.reload();
+    await told(page, `沒有進行中的應徵者了。還要找人就新增，不用了就把狀態改成「${STATUS.closed}」。`, ["新增應徵者", "/candidates/new"]);
+    assert.doesNotMatch(await next(page).innerText(), /安排面試/);
+    await only(page, id, [QUIET], "全部結案或停用");
+    for (const dark of [false, true]) await t.look(page, "screens-job-5b", dark);
+    const reopened = await visit(id);
+    assert.equal((await order(reopened))[0], "狀態");
+    await k.f.candidate(tenant, id, "新來的人", "new@example.com");
+    await reopened.reload();
+    await told(reopened, "安排面試，結束後各自評分。", ["安排面試", "/interviews"]);
+  });
   await part("順序 6 看得到分數：下一步是「比較應徵者」，別人交的、只有 AI 的都算", async () => {
     for (const how of ["別人交了", "只有 AI"] as const) {
       const id = await make(`看得到分數（${how}）`, { status: "open" }), r = await k.interview(await settled(id), { name: "有分數的人", team: [iv] });

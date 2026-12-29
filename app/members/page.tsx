@@ -2,8 +2,10 @@ import { notFound } from "next/navigation";
 import { Fragment } from "react";
 import { BrowserOnly } from "../../components/browser-only.tsx";
 import { Form } from "../../components/form.tsx";
+import { RoleNotices } from "../../components/role-notices.tsx";
 import { Shell } from "../../components/shell.tsx";
 import * as h from "../../core/hiring.ts";
+import { group, list as moved } from "../../core/roles.ts";
 import { context } from "../../core/session.ts";
 import { addPerson, editPerson } from "../actions.ts";
 
@@ -11,10 +13,11 @@ export default async function Members() {
   const { run, here, inApp } = await context();
   if (!here.is_admin) notFound();
   if (inApp) return <BrowserOnly title="成員" />;
-  const list = await run(h.people);
+  const { list, roles } = await run(async (q) => ({ list: await h.people(q), roles: group(await moved(q)) }));
   return (
     <Shell>
       <h1>成員</h1>
+      <RoleNotices groups={roles} />
       <section className="card">
         <h2>加入成員</h2>
         <Form action={addPerson} className="stack clears">
