@@ -209,6 +209,9 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
       : live.sending === "offline" ? `連不上公司網站，${live.waiting} 句還沒存。連上後會自動補送，先不要關掉 App。`
       : signedOut ? `${live.waiting} 句還沒存。` : busy ? `${live.waiting} 句等著存` : `${live.waiting} 句正在存，先不要關掉 App。`);
 
+  // 按了停止、正在收尾時就不再說正在聽
+  const hearing = phase === "listening" && <span className={css.hearing}>正在聽…</span>;
+
   return (
     <div ref={box} className={`${css.talk} ${away ? "" : css.follow}`}>
       <div>
@@ -222,8 +225,8 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
         <div role="log" aria-label="逐字稿" className={css.log}>
           {lines.map((l) => <One key={l.client_id} line={l} speaker={fixes[l.client_id] ?? l.speaker} fix={i.mine && active && agreed ? fix : undefined} />)}
           {/* 一直在變的字不要讓螢幕閱讀器每次都唸 */}
-          {partial && <p aria-live="off" className={`long ${css.partial}`}>{partial}</p>}
-          {partials.map((p) => <p key={p.speaker} aria-live="off" className={`long ${css.partial}`}><strong>{SPEAKER[p.speaker]}：</strong>{p.text}</p>)}
+          {partial && <p aria-live="off" className={`long ${css.partial}`}><span>{partial}</span>{hearing}</p>}
+          {partials.map((p) => <p key={p.speaker} aria-live="off" className={`long ${css.partial}`}><strong>{SPEAKER[p.speaker]}：</strong><span>{p.text}</span>{hearing}</p>)}
         </div>
       </section>
       {/* 平常整塊貼在底部；視窗很矮時只有 panel 貼著，紅字跟著內容捲（見 CSS），按鈕才不會被擠出去，也不會蓋住名字 */}
@@ -260,7 +263,7 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
         {NOW.map(([who, name, key]) => <button key={who} type="button" aria-pressed={live.speaking === who} onClick={() => send("live_speaking", { speaker: who })}>{name}<kbd aria-hidden="true">{key}</kbd></button>)}
       </div>}
       <div className={css.buttons}>
-        <button type="button" className="main" disabled={phase === "stopping"} onClick={() => send("live_stop")}>停止收音</button>
+        <button type="button" className="stop" disabled={phase === "stopping"} onClick={() => send("live_stop")}>停止收音</button>
         <select aria-label="語言" value={asked?.to ?? live.lang} onChange={(e) => { const to = e.target.value as Lang; ask({ to, old: failing }); send("live_lang", { lang: to }); }}>{LANGS.map(([v, name]) => <option key={v} value={v}>{name}</option>)}</select>
         {end}
       </div>

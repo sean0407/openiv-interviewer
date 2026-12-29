@@ -20,7 +20,7 @@ export function Listening() {
     <section aria-label="收音" className={css.bar}>
       <div>
         <p role="status" className={phase === "listening" ? css.on : undefined}>{PHASE[phase]}</p>
-        <button type="button" className="main" disabled={phase === "stopping"} onClick={stop}>停止收音</button>
+        <button type="button" className="stop" disabled={phase === "stopping"} onClick={stop}>停止收音</button>
       </div>
       {failed && <p role="alert">沒有停下來。請再按一次，或用電腦選單列的「收音」→「停止收音」。</p>}
     </section>

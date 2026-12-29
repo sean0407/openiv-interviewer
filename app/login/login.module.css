@@ -1,0 +1,8 @@
+/* 登入頁。顏色與間距沿用 globals.css 的變數。 */
+.brand { display: flex; align-items: center; gap: var(--s3); }
+.brand img { flex: none; width: 40px; height: 40px; border-radius: 10px; }
+.brand p { font-size: var(--fs-lg); font-weight: 600; }
+.card { display: flex; flex-direction: column; gap: var(--s3); }
+.hint, .more { font-size: var(--fs-sm); color: var(--mute); }
+/* 連結上下多留一點，手指才點得準 */
+.more a { display: inline-block; padding-block: var(--s2); color: var(--ink); }
