@@ -144,8 +144,9 @@ export async function overlap<A, B>(pg: Pg, held: ReturnType<typeof hold>, first
 export type Setup = { credits?: number; tax?: string | null; /** 固定的開始時間；不給就用現在 */ at?: string; live?: boolean };
 export async function world(pg: Pg, { credits = 0, tax = taxId(), at, live = false }: Setup = {}) {
   const m = await payModule();
-  // 帳本的時間是資料庫的時鐘，所以預設從現在開始；剛好碰到 20:15–20:30 不能退款的時段就往前一小時（不能往後，會比帳本晚）
-  const t = taipei(Date.now()).slice(11, 16), start = at ? Date.parse(at) : Date.now() - (t >= "20:05" && t < "20:35" ? HOUR : 0), began = Date.now();
+  // 帳本的時間是資料庫的時鐘，所以預設從現在開始；接下來兩小時會碰到 20:15–20:30 不能退款的時段就往前三小時（不能往後，會比帳本晚）。
+  // 不然 later 撥到一半會多跳 20 分鐘，「還不到 1 小時」這種檢查在台灣時間 19:10 到 20:35 之間跑就會算錯
+  const t = taipei(Date.now()).slice(11, 16), start = at ? Date.parse(at) : Date.now() - (t >= "18:00" && t < "20:35" ? 3 * HOUR : 0), began = Date.now();
   let ahead = 0;
   const now = () => start + ahead + Date.now() - began;
   const ec = ecpay({ now, live }), c = await company(pg.owner, credits);
