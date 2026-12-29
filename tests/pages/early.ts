@@ -114,6 +114,17 @@ async function early(t: Pages) {
     });
     return page;
   }
+  /** 由網頁程式管內容的欄位都要寫 autocomplete="off"，不然重新整理之後先改的會不算數（components/early.tsx）。新的頁面加進來就會一起看。 */
+  const loose = new Set<string>();
+  const managed = async (page: Page) => {
+    const all = await page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>("input:not([type=hidden]), textarea, select")].filter((e) => {
+      const props = (e as unknown as Record<string, Record<string, unknown>>)[Object.keys(e).find((k) => k.startsWith("__reactProps"))!]!;
+      const set = (n: string) => props[n] !== undefined && props[n] !== null && props[n] !== "", free = props.type === "radio" || (props.type === "checkbox" && !set("checked") && props.checked !== false);
+      // 有伺服器內容的文字與下拉，和 React 管的勾選
+      return !free && !props.readOnly && ("checked" in props || set("defaultValue") || (props.type !== "checkbox" && "value" in props)) && e.getAttribute("autocomplete") !== "off";
+    }).map((e) => `${e.tagName.toLowerCase()} ${e.name || e.getAttribute("aria-label") || e.labels?.[0]?.textContent}`));
+    for (const x of all) loose.add(`${new URL(page.url()).pathname.replace(/[0-9a-f-]{36}/g, "…")} ${x}`);
+  };
   /** 扣住所有程式再打開（或重新整理、上一頁），這時畫面已經出來。 */
   async function before(page: Page, load: (o: { waitUntil: "domcontentloaded" }) => Promise<unknown>): Promise<Open> {
     let open = () => {};
@@ -130,6 +141,7 @@ async function early(t: Pages) {
       open();
       await taken(page, t.base);
       await page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(ok, 50)))));
+      await managed(page);
       await page.unrouteAll({ behavior: "wait" });
     } };
   }
@@ -385,6 +397,27 @@ async function early(t: Pages) {
     await page.close();
   });
   for (const n of Object.keys(env)) await t.set(n, undefined);
+
+  await part("逐字稿的說話者", async () => {
+    const live = await k.interview(c, { name: "早打面試中", team: [iv], status: "live" }), page = await tab(judge), at = page.locator("[data-line]").first().getByLabel("這句是誰說的");
+    await page.goto(`${t.base}/interviews/${live.id}`);
+    const { go } = await before(page, (o) => page.reload(o)), was = await at.inputValue(), to = was === "candidate" ? "interviewer" : "candidate";
+    await pick(at, to);
+    await go();
+    await same("逐字稿的說話者：重新整理後先改的不算數", () => get("select speaker from iv.lines where interview_id = $1 order by start_ms limit 1", live.id), to, 3_000);
+    await page.close();
+  });
+  await part("重新整理後先勾要結案的人", async () => {
+    await f.candidate(tenant, job2, "要結案丙");
+    const page = await tab(lead);
+    await page.goto(`${t.base}/closing`);
+    const { go } = await before(page, (o) => page.reload(o));
+    await box("要結案丙")(page).click();
+    await go();
+    await same("重新整理後先勾的不算數", () => button(page, "結案選取的人").innerText(), "結案選取的人（1）");
+    await page.close();
+  });
+  for (const x of loose) wrong.push(`沒寫 autocomplete="off"：${x}`);
 
   assert.ok(!wrong.length, `接手之前打的字，有 ${wrong.length} 處不對：\n${wrong.join("\n")}`);
 }

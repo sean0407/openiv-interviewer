@@ -19,7 +19,7 @@ export function Write({ now }: { now: Now | null }) {
       <label>告知內容<textarea name="body" autoComplete="off" rows={12} required defaultValue={now?.body} /></label>
       <div className="pair">
         <div className={css.field}>
-          <label>備份保留天數<input name="days" type="number" inputMode="numeric" min={0} max={3650} step={1} required defaultValue={now?.backup_days} aria-describedby="days-help" /></label>
+          <label>備份保留天數<input name="days" autoComplete="off" type="number" inputMode="numeric" min={0} max={3650} step={1} required defaultValue={now?.backup_days} aria-describedby="days-help" /></label>
           <p id="days-help">資料刪除之後，備份還會留幾天。不清楚的話，請問負責系統的人。</p>
         </div>
         <div className={css.field}>
