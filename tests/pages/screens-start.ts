@@ -47,6 +47,8 @@ async function start(t: Pages) {
     assert.equal(await main(page).getByRole("img").count(), 0, "標誌會被螢幕閱讀器唸出來；它是裝飾，要 alt=\"\" 或 aria-hidden");
     const name = (await near.boundingBox())!;
     assert.ok(all.some((l) => l.top < name.y + name.height && l.bottom > name.y), "標誌不在名稱 OpenSaid 的旁邊");
+    const [tab, shown] = await page.evaluate(() => Promise.all([document.querySelector<HTMLLinkElement>("link[rel=icon]")!.href, document.querySelector<HTMLImageElement>("main img")!.src].map(async (u) => (await fetch(u)).text())));
+    assert.ok(tab!.includes("<svg") && tab === shown, "瀏覽器分頁的小圖示和這一頁的標誌不是同一個");
   };
   /** 登入卡片：唯一的主按鈕在裡面，淺色深色都讀得清楚。 */
   const card = async (page: Page, href: string) => {
