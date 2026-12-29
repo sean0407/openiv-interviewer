@@ -44,6 +44,7 @@ import { as, localDb, type Db, type Query, type Row, type Who } from "../core/db
 import * as h from "../core/hiring.ts";
 import { openCompany } from "../core/tenants.ts";
 import { erase, SHUT } from "./close.ts";
+import { taxId } from "./signup-kit.ts";
 
 let on: Db;
 const OLD = ["accounts", "tenants", "memberships", "jobs", "job_members", "audit"];
@@ -185,6 +186,13 @@ async function world(tag: string) {
   // 停止使用：內部表，網站身分碰不到。用取消過的一次，才不會擋住下面的開始面試與下單
   await add("leavings", { ...t, asked_by: me.admin, due_at: new Date(), canceled_by: me.admin, canceled_at: new Date() });
   await add("leave_exports", { ...t, account_id: me.admin, expires_at: new Date(), people: [c1], parts: [1] });
+  // db/0018_agree.sql 套用之後才有
+  if ((await sys("select to_regclass('iv.agreements') is not null as ok"))[0]!.ok) await add("agreements", { ...t, account_id: me.iv1, kind: "user", version: "2026-01-05" });
+  // db/0019_tax.sql 套用之後才有：改過一次統編，現在有新的，才不會擋住下單
+  if ((await sys("select to_regclass('iv.tax_claims') is not null as ok"))[0]!.ok) {
+    await sys("update iv.tenants set tax_id = $2 where id = $1", [tenant, taxId()]);
+    await add("tax_claims", { ...t, tax_id: "90000001", reserved: false, closed_at: new Date() });
+  }
   await sys("insert into iv.quota_ledger (tenant_id, kind, amount, interview_id) values ($1, 'use', -1, $2) on conflict (interview_id) do nothing", [tenant, i1]);
   await add("ai_usage", { ...t, day: "2020-01-01", purpose: "resume", micro_usd: 10 });
   // 排程剛跑完，才能下單
@@ -494,12 +502,14 @@ describe("誰看得到什麼：逐表、逐動作、逐身分", () => {
     }
     const logged = new Set((await sys("select distinct action from iv.audit")).map((r) => r.action));
     // 註冊申請還沒有公司，沒有 tenant_id，也不寫稽核（會留下個資）；pay_state 全站一列，只有排程的時間；
-    // 營運的三張（db/0011_ops.sql）不屬於任何公司：操作紀錄、停止開關、等著通知的錯誤，內容只收固定格式。只有這六張可以例外
+    // 營運的三張（db/0011_ops.sql）不屬於任何公司：操作紀錄、停止開關、等著通知的錯誤，內容只收固定格式；
+    // 還原後要重做的統編指令（db/0019_tax.sql）只有公司代號、哪一次、哪一種、重做時動到哪一列保留，那家公司可能不在還原回來的資料庫，所以連不了公司。只有這七張可以例外
     assert.deepEqual((await sys("select column_name as c from information_schema.columns where table_schema = 'iv' and table_name = 'pay_state' order by 1")).map((r) => r.c), ["checks_paused_until", "id", "paused_until", "swept_at"]);
-    const columns = await sys("select table_name || '.' || column_name as c from information_schema.columns where table_schema = 'iv' and table_name in ('ops_log', 'ops_switches', 'alerts') order by 1");
+    const columns = await sys("select table_name || '.' || column_name as c from information_schema.columns where table_schema = 'iv' and table_name in ('ops_log', 'ops_switches', 'alerts', 'tax_redo') order by 1");
     assert.deepEqual(columns.map((r) => r.c), ["alerts.batches", "alerts.code", "alerts.count", "alerts.first_at", "alerts.last_at", "alerts.orders", "alerts.sent_at", "alerts.trying_at",
-      "ops_log.action", "ops_log.at", "ops_log.code", "ops_log.id", "ops_log.in_tx", "ops_log.reason", "ops_log.run", "ops_log.target", "ops_log.ticket", "ops_log.who", "ops_switches.changed_at", "ops_switches.changed_by", "ops_switches.name", "ops_switches.stopped"]);
-    for (const t of [...NEW, ...internal].filter((t) => !["signups", "signup_sends", "pay_state", "ops_log", "ops_switches", "alerts"].includes(t))) {
+      "ops_log.action", "ops_log.at", "ops_log.code", "ops_log.id", "ops_log.in_tx", "ops_log.reason", "ops_log.run", "ops_log.target", "ops_log.ticket", "ops_log.who", "ops_switches.changed_at", "ops_switches.changed_by", "ops_switches.name", "ops_switches.stopped",
+      "tax_redo.at", "tax_redo.claim", "tax_redo.company", "tax_redo.done_at", "tax_redo.done_runs", "tax_redo.kind", "tax_redo.run"]);
+    for (const t of [...NEW, ...internal].filter((t) => !["signups", "signup_sends", "pay_state", "ops_log", "ops_switches", "alerts", "tax_redo"].includes(t))) {
       assert.ok((await sys("select 1 from information_schema.columns where table_schema = 'iv' and table_name = $1 and column_name = 'tenant_id' and is_nullable = 'NO'", [t]))[0], `${t}.tenant_id not null`);
       assert.ok(logged.has(`${t}.insert`), `${t} 有稽核觸發器`);
     }

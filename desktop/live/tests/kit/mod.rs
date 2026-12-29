@@ -67,7 +67,23 @@ pub struct Room {
     /// 改過說話者的次數
     pub fixes: usize,
 }
-impl Room { pub fn close(&mut self) { (self.closed, self.status) = (true, "ended".into()); } }
+impl Room {
+    pub fn close(&mut self) { (self.closed, self.status) = (true, "ended".into()); }
+    /// 還沒同意時也要先說的：這一場已經不能再記錄。沒有就是 None
+    fn over(&self, ask: &Ask) -> Option<Result<Reply, Refused>> {
+        let online = |l: &Line| l.way.or(self.way) == Some(Way::Call);
+        let code = match ask {
+            Ask::Look { .. } if self.closed || self.no_consent => return Some(Ok(Reply::Look(Look { status: self.status.clone(), transcript: false, call: false, terms: vec![], last_ms: 0 }))),
+            Ask::Save { .. } | Ask::Speaker { .. } if self.closed => "candidate_closed",
+            Ask::Save { .. } if self.status != "live" => "not_live",
+            Ask::Save { .. } | Ask::Speaker { .. } if self.no_consent => "no_consent",
+            Ask::Save { lines, .. } if self.no_call && lines.iter().any(online) => "no_call_consent",
+            Ask::Speaker { client_id, .. } if self.no_call && self.lines.iter().any(|l| l.client_id == *client_id && online(l)) => "no_call_consent",
+            _ => return None,
+        };
+        Some(Err(Refused::Code(code.into())))
+    }
+}
 #[derive(Default)]
 pub struct Server {
     pub rooms: HashMap<String, Room>,
@@ -96,6 +112,8 @@ pub struct Server {
     pub once: VecDeque<Refused>,
     /// 任何動作都回這個代碼
     pub refuse: Option<String>,
+    /// 登入的人或公司還沒同意說明與條款：回這個代碼；這一場已經不能再記錄的，先照平常的樣子說
+    pub gate: Option<String>,
     /// 這幾個字的句子內容不合規定
     pub bad_text: Option<String>,
     pub terms: Vec<String>,
@@ -196,8 +214,10 @@ impl Server {
         if self.signed_out { return Err(Refused::SignedOut); }
         if self.shut && matches!(ask, Ask::Save { .. } | Ask::End { .. }) { return Err(Refused::Offline); }
         if let Some(c) = &self.refuse { return no(c); }
+        let gate = self.gate.clone();
         let (bad, terms, none_left, one_way) = (self.bad_text.clone(), self.terms.clone(), self.no_interviews_left, self.one_way);
         let Some(r) = self.rooms.get_mut(about(ask).1) else { return no("not_found") };
+        if let Some(c) = gate { return r.over(ask).unwrap_or_else(|| no(&c)); }
         if self.taken && matches!(ask, Ask::Look { .. } | Ask::Start { .. }) { return no("other_device"); }
         if self.took_over && matches!(ask, Ask::Look { listening: true, .. }) { return no("taken_over"); }
         match ask {

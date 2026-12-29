@@ -7,13 +7,15 @@
 - `core/db.ts`：`as(身分, 查詢)` 是網站唯一的查詢方式，會切成 `iv_app` 並帶上帳號與公司。`core/session.ts` 的 `context()` 每次重查帳號與公司是否有效。
 - `core/hiring.ts`：職缺與成員。`app/actions.ts`：會改資料的動作。
 - `core/tenants.ts`：開通公司，只有腳本能用。
+- `core/legal.ts`：公司的人同意說明與條款了沒有；文字在 `core/legal-text.ts`。
 
 ## 規則
 - 新的表一定要有 `tenant_id`、帶 `tenant_id` 的外鍵、RLS、稽核觸發器；`tests/isolation.test.ts` 會自動掃到新表，並逐項比對 `iv_app` 的權限。
 - 應徵者與面試內容不給公司管理員看；稽核與錯誤紀錄不寫內容。
 - 正式資料庫是 Neon（尚未建立），開發用本機 PGlite。網站的連線帳號只能是 `iv_app` 的成員，不能用管理員帳號。
 - 每個表單都帶著它是替哪家公司開的（`Form` 會自動加），動作一律經過 `act()` 核對。
-- 尚未做：遠端資料庫的套用腳本、解除 Google 綁定的腳本、在真的 Postgres 上重跑隔離與並行測試（部署到 Neon 前必做）。
+- 尚未做：在 Neon 上什麼都還沒跑過。套用（`scripts/migrate.ts`）與隔離、並行測試（`tests/remote-verify.ts`）的工具寫好了，只用本機的 Postgres 試過；部署前要在 Neon 上各跑一次，測試用的要是另一台，不能和正式的同一個。
+- 新的頁面、動作、網址預設要先同意說明與條款才能用，不用另外加；`core/legal-text.ts` 只放核准過的文字，沒核准前是占位。
 - 只放虛構資料。開帳號、付費、部署與對外公開前先問 Sean。
 
 ## 指令

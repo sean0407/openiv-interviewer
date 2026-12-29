@@ -83,7 +83,7 @@ function One({ v, name, fresh, ready }: { v: View; name: string; fresh: boolean;
 export default async function Leave({ searchParams }: { searchParams: Promise<{ company?: string | string[] }> }) {
   const s = await forLeave();
   if (!s) redirect("/login?for=leave");
-  if (s.inApp) return <BrowserOnly title="停止使用" />;
+  if (s.inApp) return <BrowserOnly title="停止使用" open />;
   const { company } = await searchParams, only = s.companies.length === 1 ? s.companies[0] : undefined;
   const here = s.companies.find((c) => c.tenant_id === company) ?? only;
   const v = here && here.status !== "deleting" ? await as({ me: s.me, tenant: here.tenant_id }, view) : null;

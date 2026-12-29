@@ -40,11 +40,11 @@ function List({ id, title, children }: { id: string; title: string; children: Re
 }
 
 export default async function Devices() {
-  const { run, here, inApp } = await context();
-  if (inApp) return <BrowserOnly title={TITLE} />;
+  const { run, here, inApp } = await context(true);
+  if (inApp) return <BrowserOnly title={TITLE} open />;
   const [own, rest] = await run(async (q) => [await mine(q), here.is_admin ? await others(q) : null] as const);
   return (
-    <Shell>
+    <Shell open>
       <h1>{TITLE}</h1>
       <p>這裡是登入 OpenSaid App 的電腦。電腦不見了或不再使用，就把那一台登出，之後要重新登入才能用。瀏覽器的登入不在這裡，最晚 12 小時到期。</p>
       <p>同一台電腦重新登入過，可能會有好幾筆。電腦不見了，請把那台的每一筆都登出。</p>

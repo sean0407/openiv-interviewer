@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { act, actInBrowser, type Result } from "../core/act.ts";
 import { as } from "../core/db.ts";
 import * as h from "../core/hiring.ts";
-import { signIn } from "../core/leave.ts";
+import { signInKey } from "../core/leave.ts";
 import { begin, devLogin, finish, signedIn } from "../core/session.ts";
 
 export type { Result };
@@ -26,7 +26,7 @@ export async function switchCompany(form: FormData) {
   const s = await signedIn();
   const to = s.all.find((t) => t.tenant_id === form.get("tenant"));
   if (!to) redirect("/choose");
-  await begin({ me: s.me, tenant: to.tenant_id, device: s.device, at: s.at }, s.exp);
+  await begin({ me: s.me, tenant: to.tenant_id, device: s.device, at: s.at, key: s.key }, s.exp);
   redirect("/");
 }
 export async function signOut() {
@@ -39,8 +39,8 @@ export async function signInDev(form: FormData) {
   const email = String(form.get("email"));
   if (!email.endsWith(".test")) redirect("/login?error=not_allowed");
   const leave = form.get("for") === "leave", login = leave ? "/login?for=leave&error=" : "/login?error=";
-  const me = await as({ me: null, tenant: null }, (q) => signIn(q, email, `dev:${email}`, leave));
-  if (!me) redirect(`${login}not_allowed`);
-  await begin({ me, tenant: null, at: Date.now() });
+  const who = await as({ me: null, tenant: null }, (q) => signInKey(q, email, `dev:${email}`, leave));
+  if (!who) redirect(`${login}not_allowed`);
+  await begin({ ...who, tenant: null, at: Date.now() });
   redirect(leave ? "/leave" : "/");
 }

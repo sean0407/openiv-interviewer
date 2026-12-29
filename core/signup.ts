@@ -2,10 +2,11 @@
 // 這裡不碰 next/*：讀 cookie、讀標頭、轉頁都在 app/signup/actions.ts。
 import { createHmac, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
-import { tell } from "./alert.ts";
+import { mailbox, tell } from "./alert.ts";
 import { as, type Db, type Query } from "./db.ts";
 import { codeOf, messageOf, UserError } from "./errors.ts";
 import { markKey } from "./leave.ts";
+import { legal } from "./legal.ts";
 
 export type Mail = { to: string; subject: string; text: string };
 /** 寄信服務。沒寄成功就丟錯。之後選好服務，寫一個新的實作，在 site() 接上。 */
@@ -15,8 +16,8 @@ export type Limiter = { hit: (what: "start" | "code", ip: string | null) => bool
 
 /** mailer 是 null 代表還沒開放註冊；on 是資料庫，不給就用網站的；ip 是 ipOf() 的結果。 */
 export type Deps = { mailer: Mailer | null; limits: Limiter; ip: string | null; on?: Db; /** 等寄信最久幾毫秒，預設 10 秒，超過當作沒寄出 */ wait?: number };
-/** 使用者填的原文，還沒檢查。 */
-export type Fields = { company: unknown; tax: unknown; email: unknown; name: unknown };
+/** 使用者填的原文，還沒檢查。agreed 是勾選時畫面上那一版說明與條款；本機沒有設定假文字時不用。 */
+export type Fields = { company: unknown; tax: unknown; email: unknown; name: unknown; agreed?: unknown };
 
 /** code 一定是 say() 有句子的代碼。驗證碼本身不能出現在任何回傳值或記錄裡。 */
 export type No = { ok: false; code: string };
@@ -59,11 +60,13 @@ async function deliver(mailer: Mailer, mail: Mail, wait: number): Promise<boolea
 }
 
 /**
- * 申請與重寄。順序：沒有 mailer → signup_off；超過 IP 次數 → signup_ip（這兩種都不碰資料庫）；
+ * 申請與重寄。順序：沒有 mailer 或說明與條款還沒準備好 → signup_off；沒勾 → agree_tick；勾的不是現在這一版 → agree_changed；超過 IP 次數 → signup_ip（都不碰資料庫）；
  * 申請的交易提交之後才寄，只寄到資料庫回傳的 email。單一欄位的原文超過 1,000 字，直接當作那一欄不正確。
  */
 export async function start(d: Deps, f: Fields): Promise<Started | No> {
-  if (!d.mailer) return no("signup_off");
+  const now = legal();
+  if (!d.mailer || now.state === "missing") return no("signup_off");
+  if (now.state === "ready" && f.agreed !== now.user.version) return no(f.agreed ? "agree_changed" : "agree_tick");
   try {
     if (!(await d.limits.hit("start", d.ip))) return no("signup_ip");
     const given = [raw(f.company, "bad_company"), raw(f.tax, "bad_tax_id"), raw(f.email, "bad_signup_email"), raw(f.name, "bad_name")];
@@ -76,11 +79,15 @@ export async function start(d: Deps, f: Fields): Promise<Started | No> {
 }
 
 /**
- * 輸入驗證碼並開通：check 與 open 是兩個交易。沒有 token → signup_lost；超過 IP 次數 → signup_ip（都不碰資料庫）。
+ * 輸入驗證碼並開通：check 與 open 是兩個交易。沒有 token → signup_lost；說明與條款還沒準備好 → signup_off；agreed（申請時勾的那一版）不是現在這一版 → agree_changed；
+ * 超過 IP 次數 → signup_ip（都不碰資料庫，申請留著，之後同一個驗證碼還能用）。
  * 已經猜對、只是上次開通時斷線的，就算驗證碼過期或次數用完，1 小時內再按一次仍要能開通。
  */
-export async function enter(d: Deps, token: string | null, code: unknown): Promise<{ ok: true; trial?: false } | No> {
+export async function enter(d: Deps, token: string | null, code: unknown, agreed?: unknown): Promise<{ ok: true; trial?: false } | No> {
   if (!token) return no("signup_lost");
+  const now = legal();
+  if (now.state === "missing") return no("signup_off");
+  if (now.state === "ready" && agreed !== now.user.version) return no("agree_changed");
   try {
     if (!(await d.limits.hit("code", d.ip))) return no("signup_ip");
     const typed = raw(code, "bad_code");
@@ -101,6 +108,8 @@ export async function enter(d: Deps, token: string | null, code: unknown): Promi
 
 const SAY: Record<string, string> = {
   signup_off: "目前還沒開放註冊，請過一陣子再來看看。",
+  // 輸入驗證碼那一頁沒有勾選框，重新整理沒有用
+  signup_retick: "說明與條款剛換了新版，所以沒有送出。填過的都還在，請按「重新勾選」，看過新版之後再送出一次。",
   signup_ip: "這個網路在一小時內試了太多次，請一小時後再試。",
   signup_lost: "找不到你的申請，可能是超過一小時，或瀏覽器清掉了紀錄。請重新填寫一次。",
   signup_other: "你在另一個分頁用了別的 Email 申請，這次沒有送出。請重新整理這一頁，再繼續。",
@@ -111,9 +120,13 @@ const SAY: Record<string, string> = {
 };
 /** 給人看的一句話，包含下一步。errors.ts 有的用那一句；這裡另外有 signup_off、signup_ip、signup_lost、signup_other、signup_mail、signup_unsure。 */
 export const say = (code: string): string => (Object.hasOwn(SAY, code) ? SAY[code]! : messageOf(code || "unavailable")!);
-/** 按下確認之後的說明。開通可能已經成立、只是沒收到回覆時，data 是 login，畫面要給登入的連結。只看代碼，不會透露別人的統編或 Email 註冊過沒有。 */
-export function afterEnter(code: string): { error: string; data?: "login" } {
-  return { error: say(code), ...(["signup_expired", "signup_unsure", "tax_id_taken"].includes(code) && { data: "login" as const }) };
+/** 統編被別人先註冊時，請對方寄信到哪裡。沒設或寫錯是 null：不能答應有地方可以申訴。 */
+export const claimTo = (env: Record<string, string | undefined> = process.env): string | null => mailbox(env.CLAIM_EMAIL);
+/** 輸入驗證碼那一頁，按下確認或重寄之後的說明。換了新版時 data 是 tick，畫面要給回去勾選的連結。開通可能已經成立、只是沒收到回覆時，data 是 login，畫面要給登入的連結。只看代碼，不會透露別人的統編或 Email 註冊過沒有。 */
+export function afterEnter(code: string): { error: string; data?: "login" | "tick" } {
+  if (code === "agree_changed") return { error: say("signup_retick"), data: "tick" };
+  const to = code === "tax_id_taken" ? claimTo() : null;
+  return { error: say(code) + (to ? `如果你們公司沒有人註冊過，請寄信到 ${to}。` : ""), ...(["signup_expired", "signup_unsure", "tax_id_taken"].includes(code) && { data: "login" as const }) };
 }
 
 /**
@@ -191,7 +204,7 @@ export function forget(): void { delete kept.ivSignup; }
 
 export const COOKIE = "iv_signup";
 /** 進行中的申請；重寄要用原本填的。 */
-export type Waiting = { token: string; email: string; sent: boolean; form: { company: string; tax: string; email: string; name: string } };
+export type Waiting = { token: string; email: string; sent: boolean; form: { company: string; tax: string; email: string; name: string; agreed?: string } };
 /** cookie 的內容：進行中的申請，或已經開通的 Email。 */
 export type Kept = Waiting | { done: string; trial?: false };
 export const pack = (k: Kept): string => Buffer.from(JSON.stringify(k)).toString("base64url");
@@ -200,9 +213,9 @@ export function unpack(v: string | undefined): Kept | null {
   try {
     const { done, trial, token, email, sent, form } = JSON.parse(Buffer.from(v ?? "", "base64url").toString());
     if (typeof done === "string") return trial === false ? { done, trial } : { done };
-    const { company, tax, email: typed, name } = form;
+    const { company, tax, email: typed, name, agreed } = form;
     if (typeof sent !== "boolean" || ![token, email, company, tax, typed, name].every((x) => typeof x === "string")) return null;
-    return { token, email, sent, form: { company, tax, email: typed, name } };
+    return { token, email, sent, form: { company, tax, email: typed, name, ...(typeof agreed === "string" && { agreed }) } };
   } catch {
     return null;
   }

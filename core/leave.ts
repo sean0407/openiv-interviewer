@@ -5,6 +5,7 @@ import { COLUMNS as ONE, rowsOf, sheet, type File } from "./closing.ts";
 import type { Db, Query, Row } from "./db.ts";
 import { UserError } from "./errors.ts";
 import { id as uuid } from "./hiring.ts";
+import { loginKey } from "./token.ts";
 
 /** pending 付款還沒確定、refund 退款處理中、invoice 發票還沒處理完。 */
 export type Stuck = "pending" | "refund" | "invoice";
@@ -39,6 +40,11 @@ export function keepYears(env: Record<string, string | undefined> = process.env)
 export async function signIn(q: Query, email: string, sub: string, leave: boolean): Promise<string | null> {
   const me = (await q("select iv.sign_in($1, $2) as id", [email, sub]))[0]!.id as string | null;
   return me || !leave ? me : (await q("select iv.leave_sign_in($1, $2) as id", [email, sub]))[0]!.id;
+}
+/** 登入，連同要放進登入 cookie 的 login_key。一定要同一個交易：分開讀的話，剛好在中間解除綁定，舊的 Google 帳號會拿到新的 key。 */
+export async function signInKey(q: Query, email: string, sub: string, leave: boolean): Promise<{ me: string; key?: string } | null> {
+  const me = await signIn(q, email, sub, leave);
+  return me === null ? null : { me, key: await loginKey(q, me) };
 }
 /** 不是啟用中的管理員，或公司已經開始刪：null。 */
 export async function view(q: Query): Promise<View | null> {

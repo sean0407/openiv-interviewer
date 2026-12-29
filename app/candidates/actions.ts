@@ -44,8 +44,9 @@ export async function invite(f: FormData): Promise<Result<{ id: string; token: s
   const r = await act("連結做好了。請複製後傳給應徵者。", f, async (q, who) => ({ ok: true, data: await c.createInvite(q, who, f.get("candidate"), parse(f.get("told")) ?? null) }));
   return r.error === messageOf("changed") ? { error: "還沒有產生連結：公司剛發布了新版的告知，或應徵者剛改過選擇，產生後會讓原本的同意不算數。請重新整理，看過說明再產生。" } : r;
 }
-export const revoke = async (f: FormData): Promise<Result> => act("連結已作廢。", f, (q) => c.revokeInvite(q, f.get("invite")));
-export const withdraw = async (f: FormData): Promise<Result> => act("已登記撤回。", f, (q) => c.withdrawFor(q, f.get("candidate"), f.get("item")));
+// 作廢連結、代為撤回：沒同意說明與條款也能做
+export const revoke = async (f: FormData): Promise<Result> => act("連結已作廢。", f, (q) => c.revokeInvite(q, f.get("invite")), true);
+export const withdraw = async (f: FormData): Promise<Result> => act("已登記撤回。", f, (q) => c.withdrawFor(q, f.get("candidate"), f.get("item")), true);
 /** data 是存好的回覆，等待時又改過字的畫面要拿它才能接著送。 */
 export const reply = async (f: FormData): Promise<Result<string>> =>
   act("已回覆，應徵者用原本的連結就看得到。", f, async (q, who) => {

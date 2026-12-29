@@ -1,10 +1,9 @@
 // 還原之後：先關起來、補做備份之後的決定、確認過才開放。步驟與總表見 tests/ops/RESTORE.md。
 // 只在營運人員自己的電腦執行，網站不能引用。印出來的只有代碼、編號、時間與筆數。
-import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { remote, type Db, type Query } from "../core/db.ts";
 import { backup, restore } from "./restore-copy.ts";
-import { bookOf, GONE, journal, keyOf, LEAVE, lock as hold, money, MONEY, readJournal, split, writable, writeRestored, type Fact, type Gap, type How, type Journal, type Mark } from "./restore-journal.ts";
+import { bookOf, GONE, journal, keyOf, LEAVE, lock as hold, money, MONEY, readJournal, SETUP, SETUP_HASH, split, writable, writeRestored, type Fact, type Gap, type How, type Journal, type Mark } from "./restore-journal.ts";
 
 /** decide 與 open 的理由，和 restore.sql 的 log_reason_check 一樣。 */
 export const REASON: Record<string, string> = { verified: "核對過", our_error: "誤操作", customer_request: "本人或客戶要求", security: "資安問題", legal: "法律要求", later: "開放後再處理", other: "其他" };
@@ -45,25 +44,26 @@ export const SAY: Record<string, string> = {
   leave_gap: "這家公司在等待刪除，但有一段沒有記到：那段時間可能取消了，也可能已經刪完。先問這家公司，問到之前不要重開 /leave/sweep",
   leave_mark: "沒有 LEAVE_MARK_KEY，這家公司的統編沒有留下比對值，之後同一個統編回來會再送一次試用。設好和網站同一把再從還原那一步重來，或確認過就算了",
   gone_by_hand: "公司刪除之後收到過這筆錢，但資料庫裡沒有這張訂單，或狀態對不起來：到綠界後台核對，由人決定退款或開發票",
+  tax_by_hand: "備份之後對這家公司做過的統編指令，紀錄檔不記號碼與 Email：redo --yes 之後，照工單用 scripts/ops.ts tax-release（release）或 tax-set（set）原樣重做，理由 restored，照這裡列的順序一行一行做，每一次加上 stuck 列出來的 --redo 編號，再 redo 一次。做完之前不能恢復註冊，這家公司也不能刪",
   not_booked: "紀錄檔裡沒有這一次補做（可能提交後、換上紀錄檔之前斷電），或 JOURNAL_FILE 沒有設、指到別的檔。同一行 redo --yes 再執行一次，再開放",
   journal_exists: "紀錄檔已經在了，不能加 --new", journal_busy: "另一個 journal 正在執行，或紀錄檔剛剛變了，再執行一次",
   site_closed: "這個資料庫正在還原、還沒開放，不能記", database_went_back: "資料庫比紀錄檔舊，可能還原過卻沒有補做。先不要記，也不要換新檔",
   journal_refused: "資料庫給的內容不像編號，不寫進紀錄檔", not_closed: "這個資料庫沒有關著，不能補做；先 close",
   undecided: "還有沒決定的，什麼都沒做。每一項用 decide yes 或 decide no 決定，再執行一次",
-  bad_item: "項目要照 redo 列出來的寫，而且紀錄檔裡要有；退款與刪除後收到的錢不能選，公司取消刪除一定照做，缺口只能 decide yes", separate_reason: "撤回同意與應徵者的要求要另外寫理由，不能和其他項目一起；紀錄檔的缺口一次只能確認一個",
+  bad_item: "項目要照 redo 列出來的寫，而且紀錄檔裡要有；退款、刪除後收到的錢與統編的指令不能選，公司取消刪除一定照做，缺口只能 decide yes", separate_reason: "撤回同意與應徵者的要求要另外寫理由，不能和其他項目一起；紀錄檔的缺口一次只能確認一個",
   already_redone: "已經補做了，不能改成不做。要從還原那一步重新來", damaged_changed: "和上一次補做的 --damaged 不一樣，要從還原那一步重新來",
   bad_damaged: "開始壞的時間不能晚於網站停止的時間", restored_late: "還原到的時間晚於開始壞的時間，壞掉的也一起還原了。要還原到更早",
   stopped_far: "最後一次紀錄和 --stopped 差超過一次補記的間隔，先核對時間有沒有打錯。真的是這樣才加 --stopped-ok",
   wrong_host: "打的主機名和實際連到的不一樣，什麼都沒做。先看上面印的是不是你要的那一個",
   no_redo: "還沒有補做，或決定之後還沒有再補做，不能開放", has_problems: "還有問題沒有確認，不能開放。確認過才加 --confirm --reason",
   bad_reason: "理由只能用固定的代碼，不能寫文字；有哪些看說明", bad_time: "時間要含日期、時間與時區，而且不能是未來",
-  not_installed: "還沒有 install", wrong_login: "連線帳號的權限不對"
+  old_install: "資料庫裡裝的紀錄工具和這一版程式不一樣，可能會漏記，所以什麼都沒記。用這一版再執行一次 node scripts/restore.ts install，再 journal，漏掉的會補上", not_installed: "還沒有 install", wrong_login: "連線帳號的權限不對"
 };
 const fail = (code: string): never => { throw new Error(code); };
 const LOGINS = "iv_app, iv_pay, iv_job";
 const CLOSED = "select not (has_schema_privilege('iv_app', 'iv', 'usage') or has_schema_privilege('iv_pay', 'iv', 'usage') or has_schema_privilege('iv_job', 'iv', 'usage')) as yes";
 
-export const install = async (q: Query): Promise<void> => { await q(readFileSync(new URL("./restore.sql", import.meta.url), "utf8")); };
+export const install = async (q: Query): Promise<void> => { await q(SETUP); await q(`comment on schema iv_restore is '${SETUP_HASH}'`); };
 const note = (q: Query, action: string, detail: object = {}, reason: string | null = null) => q("insert into iv_restore.log (action, detail, reason) values ($1, $2::jsonb, $3)", [action, JSON.stringify(detail), reason]);
 
 /** 關起來：網站、收款與排程的帳號什麼都讀不到，誰把網址換過來都一樣。兩個停止開關也一起停。營運指令照常可以用。 */
@@ -94,15 +94,15 @@ const SETTLE = 60_000;
 const THIS = "id > (select coalesce(max(id), 0) from iv_restore.log where action = 'open')";
 /** 應徵者自己的意思：預設照做。 */
 const AUTO = ["withdrawn", "request", "leave_canceled"];
-/** 錢已經動了，不能選。 */
-const FIXED = [...MONEY, ...GONE];
+/** 錢已經動了，不能選；統編的指令一定要重做，也不能選。 */
+const FIXED = [...MONEY, ...GONE, "tax_op"];
 /** 換過紀錄檔的地方，也要有人一個一個確認；舊檔有一段讀不到的，那一段另外確認。 */
 const gapsOf = (g: Gap): Fact[] => [g.at, ...(g.unread ? [`${g.at}:unread`] : [])].map((id) => ({ kind: "gap", id, at: g.at, seen: null }));
 const fine = (reason: string) => { if (!Object.hasOwn(REASON, reason)) fail("bad_reason"); };
 
 type Item = Fact & { undone?: boolean };
 export type Redone = {
-  /** state：刪不掉的原因，只有資料庫的代碼 */
+  /** state：刪不掉的原因，只有資料庫的代碼；tax_by_hand 是哪一種指令 */
   problems: { code: string; id?: string; state?: string }[]; done: Record<string, number>; covered: string | null;
   /** 還要有人決定的。early：開始壞之前就決定的，不能選不做 */
   todo: (Item & { early?: boolean })[];
@@ -158,7 +158,7 @@ export async function redo(on: Db, file: string, asked: Asked): Promise<Redone> 
 }
 async function again(on: Db, file: string, j: Journal | null, { stopped, damaged, yes = false, far = false, key = null }: Asked): Promise<Redone> {
   const problems: Redone["problems"] = [], told = j ? split(j, damaged) : { sure: [], ask: [], ignored: [] };
-  // 錢另外算，見 refunds() 與 gone()
+  // 錢與統編的指令另外算，見 refunds()、gone() 與 taxes()
   const [sure, ask, ignored] = [told.sure, told.ask as Item[], told.ignored].map((a) => leaving(a.filter((x) => !FIXED.includes(x.kind)), [...told.sure, ...told.ask])) as [Fact[], Item[], Fact[]];
   const UNDO = new Error("undo"), since = damaged?.toISOString() ?? null;
   let r!: Redone, kept: Fact[] = [], book: ReturnType<typeof writeRestored> | undefined;
@@ -190,6 +190,7 @@ async function again(on: Db, file: string, j: Journal | null, { stopped, damaged
       // 決定不結案的，到期停用也跟著不做
       const no = (x: Fact) => said.get(keyOf(x)) === "no" || (x.kind === "disabled" && said.get(`closed:${x.id}`) === "no");
       const off = ask.filter(no), chosen = ask.filter((x) => !no(x) && said.get(keyOf(x)) === "yes");
+      if (j) await taxes(q, j);
       // 這三個觸發器擋的是「最後一位管理員／負責人」與「不是自己公司」；已經做過的決定一定要補上，缺了人再列出來。做完馬上打開
       const guards = [["memberships", "keep_admin"], ["job_members", "keep_lead"], ["job_members", "check_job_member"]];
       for (const [t, g] of guards) await q(`alter table iv.${t} disable trigger ${g}`);
@@ -205,12 +206,17 @@ async function again(on: Db, file: string, j: Journal | null, { stopped, damaged
       // 登入的電腦一律登出，不看紀錄：重新登入一次就好，不必賭有沒有漏
       const devices = await q("update iv.devices set revoked_at = now() where revoked_at is null returning 1");
       if (devices.length) done.device = devices.length;
+      // 瀏覽器的登入也一樣：還原回來的 login_key 是舊的，登出過的又對得上。只換一次，再補做不能把人又登出
+      if (!was) await q("update iv.accounts set login_key = gen_random_uuid()");
       if (problems.length) { const links = await q("update iv.invites set revoked_at = now() where revoked_at is null returning 1"); if (links.length) done.invite = (done.invite ?? 0) + links.length; }
       const all = [...sure, ...ask];
       // 還原到還沒開發票的時候，那張可能早就開好了：當成送過一次，排程才會先問綠界；退款的也才不會記成沒開過
       await q("update iv.pay_invoices set tries = 1 where status = 'todo' and tries = 0");
       if (j) { await refunds(q, j, damaged, problems, done); await gone(q, j, problems, done); }
       await remains(q, kept, !!window, (key ?? "").length >= 32, (was?.detail.problems ?? []) as Redone["problems"], problems);
+      for (const x of await q("select company::text as id, kind as state from iv.tax_redo where done_at is null order by at, run")) problems.push({ code: "tax_by_hand", id: x.id, state: x.state });
+      // 還沒重做完，備份裡的舊 Email、陌生人都可能把統編開通走：之前恢復過的也停掉。UPDATE 就好，關起來時一定寫過這一列
+      if (problems.some((x) => x.code === "tax_by_hand")) await q("update iv.ops_switches set stopped = true, changed_at = now(), changed_by = 'restore' where name = 'signup' and not stopped");
       const touched = JSON.stringify(all.filter((x) => ["member", "member_ops", "not_admin"].includes(x.kind)).map((x) => x.id.split(":")[0]));
       for (const t of await q("select t.id::text as id from iv.tenants t where t.status = 'active' and t.id::text in (select jsonb_array_elements_text($1::jsonb)) and not exists (select 1 from iv.memberships m where m.tenant_id = t.id and m.is_admin and m.active) order by 1", [touched])) problems.push({ code: "no_admin", id: t.id });
 
@@ -235,6 +241,8 @@ const DUE = "(timestamptz 'epoch' + w.c::bigint * interval '1 microsecond')", OP
 const LAST = `update iv.leavings l set canceled_at = now(), mark = null, failed_at = null, failed_code = null from ${W} where l.tenant_id::text = w.a and l.id::text <> w.b and ${OPEN} and l.due_at < ${DUE}`;
 const ASK = `insert into iv.leavings (id, tenant_id, asked_at, due_at, mark) select w.b::uuid, t.id, ${DUE} - interval '7 days', ${DUE}, iv.tax_mark(t.tax_id, w.k) from ${W} join iv.tenants t on t.id::text = w.a and t.status in ('active', 'suspended')
   where not exists (select 1 from iv.leavings l where l.id::text = w.b) and not exists (select 1 from iv.leavings l where l.tenant_id = t.id and ${OPEN}) returning ${ID}`;
+/** 以前失去的統編也各留一個比對值，和 iv.leave_ask 一樣：之後照工單還給它時，那裡沒有密鑰可以算。 */
+const PAST = `update iv.tax_claims c set mark = coalesce(iv.tax_mark(c.tax_id, w.k), c.mark) from ${W} where c.tenant_id::text = w.a`;
 /** 刪之前先留下統編的比對值與剩幾場，和 iv.leave_run 開始刪的時候一樣。 */
 const MARK = `update iv.leavings l set mark = coalesce(l.mark, iv.tax_mark(t.tax_id, w.k)), credits_left = coalesce(l.credits_left, iv.balance(t.id)) from ${W}, iv.tenants t where t.id = l.tenant_id and t.status <> 'deleted' and l.id::text = w.b`;
 /** 每一種怎麼補，照順序。最後一步回傳真的改到的編號。 */
@@ -260,6 +268,9 @@ const STEPS: [kind: string, ...how: string[]][] = [
   ["company", `update iv.tenants t set status = 'suspended' from ${W} where t.id::text = w.a and t.status = 'active' returning w.id`],
   ["member_ops", `update iv.memberships m set ops_was_active = m.active, active = false from ${W} where ${member} and m.ops_was_active is null returning w.id`],
   ["member", `update iv.memberships m set active = false, ops_was_active = case when m.ops_was_active is not null then false end from ${W} where ${member} and (m.active or m.ops_was_active) returning w.id`],
+  // 照紀錄的時間記；已經是那一次或更新的不動，因為之後可能綁好新的了。同一個人有好幾次的只做最新的
+  ["unbound", `update iv.accounts a set google_sub = null, login_key = gen_random_uuid(), unbound_at = l.at from (select distinct on (w.a) w.* from ${W} order by w.a, w.at desc) l
+    where a.id::text = l.a and (a.unbound_at is null or a.unbound_at < l.at) returning l.id`],
   ["not_admin", `update iv.memberships m set is_admin = false from ${W} where ${member} and m.is_admin returning w.id`],
   ["not_hire", `update iv.memberships m set can_hire = false from ${W} where ${member} and m.can_hire returning w.id`],
   ["job", `delete from iv.job_members m using ${W} where m.job_id::text = w.a and m.account_id::text = w.b returning w.id`],
@@ -270,9 +281,9 @@ const STEPS: [kind: string, ...how: string[]][] = [
       where not exists (select 1 from iv.leavings l where l.id::text = w.b) returning ${ID}),
     changed as (update iv.leavings l set canceled_at = w.at, mark = null, failed_at = null, failed_code = null from ${W}, iv.tenants t where l.id::text = w.b and ${OPEN} and t.id = l.tenant_id and t.status in ('active', 'suspended') returning w.id)
     select id from added union all select id from changed`],
-  ["leave_asked", LAST, ASK],
+  ["leave_asked", LAST, PAST, ASK],
   // 最後：整家連同上面補過的一起刪掉。一家刪不掉只退回那一家，由 remains() 列出來
-  ["leave_deleted", LAST, ASK, MARK, "select x as id from iv_restore.purge($1::jsonb) x"]
+  ["leave_deleted", LAST, PAST, ASK, MARK, "select x as id from iv_restore.purge($1::jsonb) x"]
 ];
 async function step(q: Query, [kind, ...how]: (typeof STEPS)[number], facts: Fact[], key: string | null): Promise<string[]> {
   const mine = facts.filter((x) => x.kind === kind);
@@ -383,6 +394,10 @@ async function remains(q: Query, kept: Fact[], unknown: boolean, able: boolean, 
   if (unknown) for (const x of await q(`select l.tenant_id::text as id from iv.leavings l where ${OPEN} order by 1`)) problems.push({ code: "leave_gap", id: x.id });
 }
 
+/** 統編的指令：紀錄檔沒有統編與 Email，所以不猜，把資料庫裡沒有的那幾次排進 iv.tax_redo，等人照工單重做。要在別的補做之前：還沒重做的公司不能刪。 */
+const taxes = (q: Query, j: Journal) => q(`insert into iv.tax_redo (run, company, kind, at) select w.b::uuid, w.a::uuid, w.c, w.at from ${W} where not exists (select 1 from iv.ops_log g where g.run = w.b::uuid and g.code = 'done') on conflict (run) do nothing`,
+  [JSON.stringify(j.facts.filter((x) => x.kind === "tax_op").map((x) => { const [a, b, c] = x.id.split(":"); return { a, b, c, at: x.at }; }))]);
+
 type Told = Pick<Redone, "problems" | "done" | "covered" | "window">;
 export async function status(q: Query): Promise<{ closed: boolean; redo: (Told & { book: string | null }) | null }> {
   if (!(await q("select to_regclass('iv_restore.log') is not null as ok"))[0]!.ok) fail("not_installed");
@@ -424,7 +439,7 @@ async function connect(name: string, group: "iv_owner" | "iv_journal"): Promise<
   };
 }
 
-const NAME: Record<string, string> = { deleted: "刪除應徵者", closed: "結案", disabled: "到期停用", ended: "面試結束", withdrawn: "撤回同意", invite: "連結作廢", request: "應徵者的要求", job_closed: "職缺結束", company: "停權公司", member: "停用成員", member_ops: "營運停用成員",
+const NAME: Record<string, string> = { deleted: "刪除應徵者", closed: "結案", disabled: "到期停用", ended: "面試結束", withdrawn: "撤回同意", invite: "連結作廢", request: "應徵者的要求", job_closed: "職缺結束", company: "停權公司", member: "停用成員", member_ops: "營運停用成員", unbound: "解除 Google 綁定",
   not_admin: "取消管理員", not_hire: "取消可招募", job: "移出職缺", not_lead: "取消負責人", assignment: "取消指派", leave_asked: "公司要求刪除，恢復等待", leave_canceled: "公司取消刪除", leave_deleted: "公司刪完了，整家再刪一次；不做就當作取消那次要求", gap: "紀錄檔換過，拿封存的舊檔核對過才 decide yes", unread: "換檔時舊檔讀不到的那一段，核對過才 decide yes" };
 const spoken = (r: Told) => [`紀錄記到：${r.covered ?? "沒有"}`, ...(r.window ? [`不知道的空窗：${r.window.from ?? "一開始"} 到 ${r.window.to}。這段時間的決定，包括公司要求刪除、取消、刪完，都沒有記到`] : []), `補做：${Object.entries(r.done).map(([k, n]) => `${k} ${n}`).join("、") || "沒有要補的"}`, ...r.problems.map((p) => `問題 ${p.code}${p.id ? ` ${p.id}` : ""}${p.state ? `（${p.state}）` : ""}：${SAY[p.code]}`)];
 const item = (x: Item) => `${keyOf(x)}　${NAME[x.id.endsWith(":unread") ? "unread" : x.kind] ?? x.kind}，${x.at}${x.undone ? "，後來又恢復過" : ""}`;
@@ -444,7 +459,7 @@ async function where(on: Db): Promise<{ host: string; line: string }> {
   return { host, line: `主機 ${host || "不明"}｜資料庫 ${r!.db}｜最近一次稽核 ${r!.at ?? "沒有"}` };
 }
 /** Neon 的連線池主機只在第一段多了 -pooler，連的是同一個分支。別家的主機不去掉，要一字不差。 */
-const branch = (host: string) => host.toLowerCase().replace(/^([^.]+)-pooler(\..+\.neon\.tech)$/, "$1$2");
+export const branch = (host: string) => host.toLowerCase().replace(/^([^.]+)-pooler(\..+\.neon\.tech)$/, "$1$2");
 /** 結束碼：0 做完了（或只看了會怎樣，而且沒有要處理的），1 沒做成、還有要決定的或還有問題，2 指令打錯（不連資料庫）。 */
 export async function main(args: string[], say: (line: string) => void, link = connect): Promise<number> {
   const [what, ...rest] = args, flags = new Map<string, string | true>(), plain: string[] = [];
@@ -487,6 +502,8 @@ export async function main(args: string[], say: (line: string) => void, link = c
       case "redo": {
         const r = await redo(on, file, { stopped: new Date(stopped), damaged: damaged === "none" ? null : new Date(damaged), yes, far: flags.has("--stopped-ok"), key: process.env.LEAVE_MARK_KEY?.trim() || null });
         for (const x of listed(r)) say(x);
+        const left = r.problems.filter((x) => x.code === "tax_by_hand").length;
+        if (left) say(`註冊${r.applied ? "已經停掉" : "會停掉"}：還有 ${left} 次統編指令沒有重做，做完之前不能恢復（之前恢復過也一樣）`);
         say(r.applied ? "補做完了" : yes ? `undecided：${SAY.undecided}` : `還沒有做，上面是會做的。${r.todo.length ? "先用 decide 決定，再" : "確定的話，"}同一行加上 --yes <主機名>`);
         return r.problems.length || r.todo.length ? 1 : 0;
       }

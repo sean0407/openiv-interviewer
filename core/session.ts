@@ -4,7 +4,8 @@ import { redirect } from "next/navigation";
 import { cache } from "react";
 import { as, type Query } from "./db.ts";
 import { UserError } from "./errors.ts";
-import { devAllowed, isFresh, open, seal, type Session } from "./token.ts";
+import { blocked } from "./legal.ts";
+import { devAllowed, isFresh, loginKey, open, seal, type Session } from "./token.ts";
 
 const HOURS = 12;
 const COOKIE = "iv_session";
@@ -35,6 +36,8 @@ const current = cache(async () => {
     if (s.device) await q("select iv.device_seen($1)", [s.device]);
     // App 的登入：憑證每次都查，作廢、過期、停用就等同沒登入；而且只有憑證的那一家公司
     if (s.device && !(await q("select 1 from iv.devices where token_hash = $1 and revoked_at is null and expires_at > now()", [s.device])).length) return null;
+    // 瀏覽器的登入：解除 Google 綁定之後就不算數。App 的不用比，解除時憑證已經作廢
+    if (!s.device && (await loginKey(q, s.me)) !== s.key) return null;
     const mine = (await q("select * from iv.my_tenants()")) as Company[];
     return s.device ? mine.filter((c) => c.tenant_id === s.tenant) : mine;
   });
@@ -45,24 +48,30 @@ const current = cache(async () => {
 });
 const enter = <W extends { me: string; tenant: string }>(who: W) => ({ who, run: <T,>(f: (q: Query) => Promise<T>) => as(who, f) });
 
-/** 頁面用：沒登入或沒有公司就轉走。 */
+/** 沒同意說明與條款也能用的（CONTRACT.md「在伺服器擋」列的那些）：true 是一律可以；interview 是換了新版時，進行中的那一場做得完。沒寫就是要擋。 */
+export type Open = true | { interview: unknown };
+const stopped = cache((me: string, tenant: string, interview?: unknown) => as({ me, tenant }, (q) => blocked(q, interview)));
+
+/** 頁面用：沒登入或沒有公司就轉走。這裡不看同意了沒有，一般的頁面要用 context()。 */
 export async function signedIn() {
   const s = (await current()) ?? redirect("/login");
   if (!s.all[0]) redirect("/login?error=not_allowed");
   return s;
 }
-/** inApp：桌面 App 的登入。管理的頁面在 App 裡不能用，看到它就改畫 components/browser-only.tsx。 */
-export async function context() {
+/** stop()：還沒同意時是哪個代碼，給 open 的頁面決定要不要放連到別頁的連結。inApp：桌面 App 的登入。管理的頁面在 App 裡不能用，看到它就改畫 components/browser-only.tsx。還沒同意說明與條款就轉到 /agree，open 是例外。 */
+export async function context(open?: Open) {
   const { me, all, here, device } = await signedIn();
   if (!here) redirect("/choose");
-  return { here, all, inApp: device !== undefined, ...enter({ me, tenant: here.tenant_id }) };
+  if (open !== true && (await stopped(me, here.tenant_id, open?.interview))) redirect("/agree");
+  return { here, all, inApp: device !== undefined, stop: () => stopped(me, here.tenant_id, undefined), ...enter({ me, tenant: here.tenant_id }) };
 }
 /** 停止使用那一頁：公司停權也進得來，所以不看 my_tenants，只看我管理哪幾家。沒登入是 null。 */
 export const forLeave = cache(async () => {
   const s = open((await cookies()).get(COOKIE)?.value, secret());
   if (!s) return null;
   if (s.device) return { me: s.me, inApp: true, fresh: false, companies: [] };
-  const companies = (await as({ me: s.me, tenant: null }, (q) => q("select tenant_id, tenant_name, status from iv.leave_companies()"))) as { tenant_id: string; tenant_name: string; status: string }[];
+  const companies = await as({ me: s.me, tenant: null }, async (q) => ((await loginKey(q, s.me)) !== s.key ? null : ((await q("select tenant_id, tenant_name, status from iv.leave_companies()")) as { tenant_id: string; tenant_name: string; status: string }[])));
+  if (!companies) return null;
   return { me: s.me, inApp: false, fresh: isFresh(s), companies };
 });
 /** 停止使用的表單與下載：App 不行；公司由表單帶，要是我管理的那幾家之一。needFresh：要剛登入。 */
@@ -75,11 +84,13 @@ export async function forLeaveForm(tenant: unknown, needFresh = false) {
   if (needFresh && !s.fresh) throw new UserError("login_again");
   return enter({ me: s.me, tenant: at.tenant_id });
 }
-/** 表單用：不轉走，讓畫面留著使用者打的字。表單是替哪家公司開的，就只能寫進那一家。browserOnly：App 的登入不能做的事。 */
-export async function forForm(tenant: unknown, browserOnly = false) {
+/** 表單用：不轉走，讓畫面留著使用者打的字。表單是替哪家公司開的，就只能寫進那一家。browserOnly：App 的登入不能做的事。open：沒同意說明與條款也能做的。who.key 只有登入帶著的才有，給 deskCode 用。 */
+export async function forForm(tenant: unknown, browserOnly = false, open?: Open) {
   const s = await current();
   if (!s) throw new UserError("signed_out");
   if (browserOnly && s.device) throw new UserError("browser_only");
   if (!s.here || s.here.tenant_id !== tenant) throw new UserError("other_company");
-  return enter({ me: s.me, tenant: s.here.tenant_id });
+  const why = open === true ? null : await stopped(s.me, s.here.tenant_id, open?.interview);
+  if (why) throw new UserError(why);
+  return enter<{ me: string; tenant: string; key?: string }>({ me: s.me, tenant: s.here.tenant_id, ...(s.key !== undefined && { key: s.key }) });
 }

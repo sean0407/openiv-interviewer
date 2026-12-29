@@ -13,6 +13,8 @@ const LOOK = ["customer_request", "investigate", "security", "legal", "other"], 
 const ON = ["resolved", "maintenance", "our_error", "restored", "other"], HAND = ["ecpay_checked", "customer_request", "duplicate", "our_error", "restored", "legal", "other"];
 export const REASONS: Record<string, string[]> = {
   "orders.reveal": LOOK, "company.reveal": LOOK, refund: ["customer_request", "duplicate", "our_error", "legal", "other"], "company.stop": STOP, "member.stop": STOP, "company.start": START, "member.start": START,
+  "member.unbind": ["customer_request", "our_error", "security", "restored", "legal", "other"],
+  "tax.release": ["customer_request", "abuse", "our_error", "restored", "legal", "other"], "tax.set": ["customer_request", "our_error", "restored", "legal", "other"],
   "ai.stop": ["maintenance", "cost", "abuse", "security", "legal", "other"], "signup.stop": ["maintenance", "abuse", "security", "legal", "other"], "ai.start": ON, "signup.start": ON,
   "invoice-ecpay": ["barcode_invalid", "ecpay_checked", "customer_request", "our_error", "other"], "close-refund": HAND, "set-auth": HAND, "invoice-hand": HAND, "settle-refund": HAND, "close-deleted": HAND
 };
@@ -27,6 +29,9 @@ const HELP = `用法：node scripts/ops.ts <指令>
   refund <訂單編號>
   company-stop｜company-start <訂單編號｜統編｜公司代號>
   member-stop｜member-start <訂單編號｜統編｜公司代號> <帳號代號>
+  member-unbind <訂單編號｜統編｜公司代號> <帳號代號> [all]　　解除 Google 綁定；這個人也在別家公司時要加 all
+  tax-release <公司代號> <統編> <真正公司的 Email>　　統編被別人先註冊：拿掉，保留給那個 Email 開通；Email 打錯，用對的再做一次
+  tax-set <公司代號> <統編>　　改正填錯的統編，或把拿掉的還回去
   ai stop｜start　　signup stop｜start
 處理 stuck 列出的，也要 --reason 與 --yes
   close-refund <訂單編號> refunded｜not-refunded
@@ -38,6 +43,8 @@ stuck 的種類是 deleted 的：公司已經刪了才收到的錢。先到綠�
   close-deleted <訂單編號> refunded
   close-deleted <訂單編號> kept <發票號碼> <開立時間>
 收下之後才退款的不會列在 stuck：在後台退款並作廢那張發票，再用一次 close-deleted <訂單編號> refunded
+種類是 held 的：統編取消了，發票停著。先到綠界後台用訂單編號查；沒開過的自己開好，再用 invoice-hand 記。不處理的話，那家公司刪不掉
+還原之後要照工單重做的統編指令列在 stuck 最後面：從第一行開始，照順序原樣再打一次，理由用 restored，加上那一行的 --redo <編號>；打錯了，用同一個編號再打一次對的。做完才能恢復註冊
 還原之後，或已經在綠界後台退過而這裡對不起來的退款；先在綠界後台看到結果。只改資料庫，不會送退款
   settle-refund <訂單編號> refunded［<綠界交易編號> <付款時間>，這裡還沒付款的才要］
   settle-refund <訂單編號> refunded-kept｜not-refunded
@@ -50,6 +57,7 @@ const LABEL: Record<string, string> = {
   trade_no: "訂單", company: "公司代號", company_name: "公司", tax_id: "統編", buyer_name: "抬頭", email: "Email", plan: "方案", credits: "場次", amount: "金額", status: "狀態",
   created_at: "建立", paid_at: "付款", refund_at: "開始退款", refunded_at: "退款完成", invoice: "發票", invoice_number: "發票號碼", refund_block: "現在不能退款，因為", closings: "處理紀錄",
   name: "名稱", interviews_left: "剩餘場次", ai_limit_micro_usd: "每月 AI 上限（百萬分之一美元）", account: "帳號代號", is_admin: "管理員", can_hire: "可招募", active: "啟用", stopped: "營運停用",
+  orders_paid: "已付款的訂單", orders_pending: "還沒付款的訂單", invoices_todo: "還沒開的發票", leaving: "正在等刪除",
   kind: "種類", since: "從", early: "先後", at: "時間", who: "誰", action: "動作", target: "對象", reason: "理由", ticket: "內部單號", code: "結果"
 };
 /** 公司刪了才收到的錢，付款在刪除的前面還是後面。 */
@@ -63,6 +71,7 @@ function cell(k: string, v: unknown): string {
   if (k === "status") return STATUS[v as string] ?? String(v);
   if (k === "refund_block") return MESSAGES[v as string] ?? String(v);
   if (k === "kind" && v === "deleted") return "deleted（公司已經刪了才收到的錢，用 close-deleted 處理）";
+  if (k === "kind" && v === "held") return "held（統編取消了，發票停著。先到綠界後台用訂單編號查，沒開過的自己開好，再用 invoice-hand 記；沒處理完，這家公司刪不掉）";
   return typeof v === "object" ? JSON.stringify(v) : String(v);
 }
 const show = (r: Row) => Object.entries(r).filter(([, v]) => v !== null).map(([k, v]) => `${LABEL[k] ?? k}：${cell(k, v)}`).join("｜").replaceAll("\n", " ");
@@ -79,11 +88,13 @@ function moment(s: string): Date | null {
 
 /** 退款與處理卡住的只認訂單編號：同一個統編可能有好幾張訂單。 */
 const ORDER = /^IV[0-9A-F]{18}$/;
+/** 統編的指令只收公司代號：真正的公司開通之後，用統編或訂單編號會找到別家。 */
+const COMPANY = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i, TAX = /^\d{8}$/;
 /** look 有的才是會改資料的：先說會改什麼，做不做得到由 go 說；done 是做完要說的。go 在一個交易裡做，只碰資料庫，回傳查到的。 */
 type Plan = { action: string; target: string | null; look?: (q: Query, run: string) => Promise<string[]>; done?: string; go: (q: Query, run: string, reason: string | null) => Promise<string[]> };
 
 /** 看不懂就是 null。 */
-function plan([what, ...a]: string[], reveal: boolean): Plan | null {
+function plan([what, ...a]: string[], reveal: boolean, redo: string | null): Plan | null {
   const [x = "", y = "", z = "", v = ""] = a, n = a.length;
   /** 找不到就沒有東西好說，原因由 go 說。 */
   const change = (from: string, key: string, to: string) => async (q: Query, run: string) => {
@@ -99,6 +110,9 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
       return [];
     }
   });
+  /** 還原後重做時，公司可能是備份之後才註冊的，不在這個資料庫。 */
+  const away = async (q: Query, run: string) => !(await q("select 1 from iv.ops_tax($1, $2)", [run, x])).length;
+  const fix = redo && `打錯的話，做下一項之前（最後一項是恢復註冊之前），用同一個 --redo ${redo} 把對的再打一次，就會改過來。`;
   switch (what) {
     case "orders": return n !== 1 ? null : { action: reveal ? "orders.reveal" : "orders", target: x, go: async (q, run) => (await q("select * from iv.ops_orders($1, $2)", [run, x])).map(show) };
     case "company": return n !== 1 ? null : {
@@ -116,7 +130,9 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
     };
     case "stuck": return n ? null : { action: "stuck", target: null, go: async (q, run) => {
       const rows = await q("select kind, trade_no, since from iv.pay_stuck(now())"), gone = new Map((await q("select * from iv.ops_gone($1)", [run])).map((r) => [r.trade_no, r.early as boolean | null]));
-      return rows.map((r) => show(r.kind === "deleted" ? { ...r, early: GONE[String(gone.get(r.trade_no) ?? null)] } : r));
+      const left = await q("select * from iv.ops_tax_left($1)", [run]);
+      return [...rows.map((r) => show(r.kind === "deleted" ? { ...r, early: GONE[String(gone.get(r.trade_no) ?? null)] } : r)),
+        ...left.map((r) => r.doubt ? `還原後重做時打過兩種，還沒弄清楚，註冊不能恢復：${r.kind === "release" ? "取消" : "改號碼"}｜公司代號：${r.company}｜原本做的時間：${when(r.at)}｜照工單再打一次，加上 --redo ${r.run}` : `還原後照順序重做：tax-${r.kind}｜公司代號：${r.company}｜原本做的時間：${when(r.at)}｜加上 --redo ${r.run}`)];
     } };
     case "log": return n > 1 || (n === 1 && !(/^\d{1,3}$/.test(x) && Number(x) >= 1 && Number(x) <= 500)) ? null : {
       action: "log", target: null,
@@ -143,6 +159,32 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
         go: async (q, run) => { await q("select iv.ops_set_member($1, $2, $3)", [run, key, active]); return []; }
       };
     }
+    case "member-unbind": {
+      const key = `${x}/${y}`, all = z === "all";
+      return n !== 2 && !(n === 3 && all) ? null : {
+        action: "member.unbind", target: key,
+        look: change("ops_people", key, `沒有綁定 Google 帳號，瀏覽器與電腦馬上全部登出${all ? "，他在的每一家公司都一樣" : ""}；下次用受邀的 Email 登入，就綁上那時的 Google 帳號。成員資格與權限不變`),
+        go: async (q, run) => { await q("select iv.ops_unbind($1, $2, $3)", [run, key, all]); return []; }
+      };
+    }
+    case "tax-release": return n !== 3 || !COMPANY.test(x) || !TAX.test(y) || !/^\S+@\S+$/.test(z) ? null : {
+      action: "tax.release", target: x,
+      look: change("ops_tax", x, "沒有統編，不能購買，其他照常；統編保留給你打的那個 Email 開通，別人都不行。已經保留的，是換成這個 Email"),
+      done: fix ?? "統編已經保留。請對方用那個 Email 照一般流程註冊。",
+      go: async (q, run) => {
+        const gone = await away(q, run), [r] = await q("select iv.ops_tax_release($1, $2, $3, $4, $5) as holder", [run, x, y, z, redo]);
+        return !gone ? [] : [`這家公司不在這個資料庫。${r!.holder ? `會改到的是公司代號 ${r!.holder} 的保留，換成你打的 Email。和工單對一下，它是不是這個統編原本的公司；不是，就是統編打錯了` : "這個統編沒有公司保留著，不會改任何資料，只記這一項做過。和工單對一下統編有沒有打錯"}`];
+      }
+    };
+    case "tax-set": return n !== 2 || !COMPANY.test(x) || !TAX.test(y) ? null : {
+      action: "tax.set", target: x, look: change("ops_tax", x, "登記你打的那個統編；原本的統編不保留，誰都能註冊"),
+      ...(fix && { done: fix }),
+      go: async (q, run) => {
+        const gone = await away(q, run);
+        await q("select iv.ops_tax_set($1, $2, $3, $4)", [run, x, y, redo]);
+        return gone ? ["這家公司不在這個資料庫。不會改任何資料，只記這一項做過"] : [];
+      }
+    };
     case "ai": case "signup": return n !== 1 || (x !== "stop" && x !== "start") ? null : {
       action: `${what}.${x}`, target: what,
       look: async (q, run) => [...(await q("select * from iv.ops_status($1)", [run])).filter((r) => r.name === what).map((r) => `${what} 現在：${switched(r.stopped)}`), `會改成：${switched(x === "stop")}`],
@@ -179,22 +221,22 @@ function plan([what, ...a]: string[], reveal: boolean): Plan | null {
 }
 
 /** 打錯是 null：認不得、重複或少了值的參數，都不猜意思。 */
-function read(args: string[]): { p: Plan; yes: boolean; reason: string | null; ticket: string | null } | null {
+function read(args: string[]): { p: Plan; yes: boolean; reason: string | null; ticket: string | null; redo: string | null; typed: string[] } | null {
   const rest: string[] = [], seen = new Set<string>();
-  let reason: string | null = null, ticket: string | null = null;
+  let reason: string | null = null, ticket: string | null = null, redo: string | null = null;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (!a.startsWith("-")) { rest.push(a); continue; }
-    if (!["--yes", "--reveal", "--reason", "--ticket"].includes(a) || seen.has(a)) return null;
+    if (!["--yes", "--reveal", "--reason", "--ticket", "--redo"].includes(a) || seen.has(a)) return null;
     seen.add(a);
-    if (a !== "--reason" && a !== "--ticket") continue;
+    if (a === "--yes" || a === "--reveal") continue;
     const next = args[++i];
     if (next === undefined || next.startsWith("--")) return null;
-    if (a === "--reason") reason = next; else ticket = next;
+    if (a === "--reason") reason = next; else if (a === "--ticket") ticket = next; else redo = next;
   }
-  const yes = seen.has("--yes"), reveal = seen.has("--reveal"), p = rest.includes("") ? null : plan(rest, reveal);
-  if (!p || (yes && !p.look) || (reveal && !p.action.endsWith(".reveal"))) return null;
-  return { p, yes, reason, ticket };
+  const yes = seen.has("--yes"), reveal = seen.has("--reveal"), p = rest.includes("") ? null : plan(rest, reveal, redo);
+  if (!p || (yes && !p.look) || (reveal && !p.action.endsWith(".reveal")) || (redo !== null && !(p.action.startsWith("tax.") && COMPANY.test(redo)))) return null;
+  return { p, yes, reason, ticket, redo, typed: rest.slice(1) };
 }
 
 /** 只認得出自己丟的代碼；其他錯誤的內容一律不印。 */
@@ -215,9 +257,11 @@ export async function ops(args: string[], { on, say: print }: { on: Db; say: (li
   const say = (line: string) => print(line.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, " "));
   const asked = read(args);
   if (!asked) { say(HELP); return 2; }
-  const { p, yes, reason, ticket } = asked, write = !!p.look && yes;
+  const { p, yes, reason, ticket, redo, typed } = asked, write = !!p.look && yes;
+  let hint = "";
   const refuse = (code: string) => {
     say(`沒有做：${MESSAGES[code] ?? MESSAGES.unavailable}`);
+    if (hint) say(hint);
     if (code === "reason_code") say(`這個指令用 --reason 加下面其中一個：${codes(REASONS[p.action] ?? LOOK)}`);
     return 1;
   };
@@ -228,11 +272,25 @@ export async function ops(args: string[], { on, say: print }: { on: Db; say: (li
     run = b!.run;
   } catch (e) { return refuse(codeIn(e) ?? "unavailable"); }
   /** 記結果；false 是已經有結果了。 */
-  const end = (code: string) => on.tx(async (q) => (await q("select iv.ops_end($1, $2) as ok", [run, code]))[0]!.ok as boolean);
+  const end = (code: string) => on.tx(async (q) => {
+    const same = redo !== null && code === "ops_same";
+    if (same) {
+      const left = await q("select * from iv.ops_tax_left($1)", [run]), [now] = left;
+      // 弄清楚要人對過工單：打的原樣印給他看，紀錄不留
+      if (!write && left.some((r) => r.run === redo && r.doubt)) hint = `這只是預覽，還不算確認，註冊仍然不能恢復。要確認的是：公司代號 ${typed[0]}｜統編 ${typed[1]}${typed[2] ? `｜Email ${typed[2]}` : ""}。和這一項的工單逐字對：每一個都一樣，才正式做一次；有一個不一樣，就是打錯的那一次，不要做。`;
+      // 輪到的這一項說已經是這樣：多半是上一項打成了這一項的內容
+      if (now?.run === redo && !now.doubt && now.back) hint = `多半是上一項打成了這一項的統編或 Email。回到上一項：用 --redo ${now.back}，照上一項自己的工單，把對的統編和 Email 再打一次；然後再做這一項（--redo ${redo}）。`;
+    }
+    // 帶著編號的 ops_same 就是弄清楚了（iv.tax_doubt），所以預覽的不帶
+    return (await q("select iv.ops_end($1, $2) as ok", [run, redo && (write || !same) ? `${code}:${redo}` : code]))[0]!.ok as boolean;
+  });
 
   if (!write) {
     try {
-      const lines = await on.tx((q) => (p.look ?? p.go)(q, run, reason)), block = p.look ? await blocked(() => on.tx(async (q) => { await p.go(q, run, reason); throw UNDO; })) : null;
+      const lines = await on.tx((q) => (p.look ?? p.go)(q, run, reason)), more: string[] = [];
+      // 試做時 go 說的，做得到才印
+      const block = p.look ? await blocked(() => on.tx(async (q) => { more.push(...(await p.go(q, run, reason))); throw UNDO; })) : null;
+      lines.push(...more);
       // 先記到結果才印：看過什麼一定查得到
       await end(block ?? (p.look ? "preview" : "done"));
       for (const l of lines.length || block ? lines : ["沒有資料。"]) say(l);

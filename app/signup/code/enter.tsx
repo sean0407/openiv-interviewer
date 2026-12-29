@@ -30,6 +30,7 @@ export function Enter({ email, unsent, unsure }: { email: string; unsent: string
         <button name="again" value="1" formNoValidate>重寄驗證碼</button>
       </Form>
       {last?.data === "login" && <a href="/login" className="button">試著登入</a>}
+      {last?.data === "tick" && <a href="/signup" className="button">重新勾選</a>}
     </>
   );
 }

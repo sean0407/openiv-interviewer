@@ -2,9 +2,12 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Form } from "../../../components/form.tsx";
 import { Shell } from "../../../components/shell.tsx";
+import { callOpen } from "../../../core/call.ts";
+import { given } from "../../../core/candidates.ts";
 import { person, type Person } from "../../../core/closing.ts";
 import { UserError } from "../../../core/errors.ts";
 import { context } from "../../../core/session.ts";
+import { Consents, LiveLinks } from "../../candidates/[id]/given.tsx";
 import { Sure } from "../../candidates/confirm.tsx";
 import { STATUS, TONE, when } from "../../candidates/words.ts";
 import { close } from "../actions.ts";
@@ -37,16 +40,19 @@ function Close({ p }: { p: Person }) {
 }
 
 export default async function One({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params, { run, inApp } = await context();
-  const p = await run((q) => person(q, id)).catch((e) => { if (e instanceof UserError) notFound(); throw e; });
+  const { id } = await params, { run, inApp, stop } = await context(true);
+  // 還沒同意說明與條款：應徵者頁與評分頁會被轉回 /agree，不放連結
+  const free = !(await stop());
+  const { p, g } = await run(async (q) => ({ p: await person(q, id), g: await given(q, id) })).catch((e) => { if (e instanceof UserError) notFound(); throw e; });
+  const live = g.invites.filter((i) => i.state === "active");
   return (
-    <Shell>
+    <Shell open>
       <div>
         <div className="head"><h1>{p.name}</h1><span className={`chip ${TONE[p.status]}`}>{STATUS[p.status]}</span></div>
         <p>應徵：{p.job_title}</p>
-        <p><Link href={`/candidates/${p.id}`}>應徵者資料</Link>　<Link href="/closing">回到結案與刪除</Link></p>
+        <p>{free && <><Link href={`/candidates/${p.id}`}>應徵者資料</Link>　</>}<Link href="/closing">回到結案與刪除</Link></p>
       </div>
-      {p.asked && <p className="note bad">本人要求刪除資料。系統不會自動刪除，請決定怎麼處理。刪除後，本人的連結也會失效，看不到你寫的回覆，所以要用別的方式告訴本人。<Link href={`/candidates/${p.id}#requests`}>看本人的要求</Link></p>}
+      {p.asked && <p className="note bad">本人要求刪除資料。系統不會自動刪除，請決定怎麼處理。刪除後，本人的連結也會失效，看不到你寫的回覆，所以要用別的方式告訴本人。{free && <Link href={`/candidates/${p.id}#requests`}>看本人的要求</Link>}</p>}
       {p.status === "active" ? <Close p={p} /> : (
         <section className="card" aria-labelledby="now">
           <h2 id="now">目前狀態</h2>
@@ -54,13 +60,19 @@ export default async function One({ params }: { params: Promise<{ id: string }> 
             : !p.last_day ? "系統不會自動停用這位應徵者，請自己決定要不要刪除資料。" : p.kept ? `本人同意留用資料，所以不會自動停用。如果本人撤回，${p.last_day < today() ? "會馬上停用" : `過了 ${day(p.last_day)}就會停用`}。` : `可以處理的最後一天是 ${day(p.last_day)}。過了這天還沒處理，系統會停用這位應徵者，不會自動刪除。`}</p>
         </section>
       )}
+      <Consents c={{ id: p.id, status: p.status, consents: g.consents }} call={callOpen()} />
+      {live[0] && <section className="card stack" aria-labelledby="links">
+        <h2 id="links" className={css.tight}>應徵者連結</h2>
+        <p>本人用連結看告知內容、改變選擇、提出要求。不想讓人再打開，就把它作廢。</p>
+        <LiveLinks live={live} />
+      </section>}
       <section className="card stack" aria-labelledby="save">
         <h2 id="save" className={css.tight}>下載</h2>
         <p>給應徵者的副本有履歷、同意與要求的紀錄、逐字稿，沒有評分和決定。系統不會寄出，要由你交給本人。</p>
         {!inApp && <Save id={p.id} kind="copy">下載給應徵者的副本</Save>}
         <p>公司留存檔另外有交過的評分、AI 評分和決定，可以用試算表打開。檔案裡有個人資料，請放在安全的地方。</p>
         {p.status === "disabled" ? <p className="note bad">這位應徵者已停用，公司不能再下載留存檔。</p>
-          : p.locked ? <p className="note bad">{p.status === "active" ? <>你還沒交出自己的評分，不能下載公司留存檔。請先到<Link href="/scores">評分</Link>交出。</> : "你沒有交出自己的評分，結案後也不能再交，所以不能下載公司留存檔。"}</p>
+          : p.locked ? <p className="note bad">{p.status === "active" ? <>你還沒交出自己的評分，不能下載公司留存檔。請先到{free ? <Link href="/scores">評分</Link> : "「評分」"}交出。</> : "你沒有交出自己的評分，結案後也不能再交，所以不能下載公司留存檔。"}</p>
           : !inApp && <Save id={p.id} kind="company">下載公司留存檔</Save>}
         {inApp && <p>OpenSaid App 裡不能下載檔案。請打開電腦的瀏覽器，登入同一個網站再下載。</p>}
         {p.exported_at && <p>上次下載：{when(p.exported_at)}</p>}

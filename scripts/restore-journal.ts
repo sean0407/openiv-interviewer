@@ -6,12 +6,15 @@ import { hostname, uptime } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Db } from "../core/db.ts";
 
+/** install 裝的那一份，和它的雜湊；雜湊寫在 schema iv_restore 的註解。 */
+export const SETUP = readFileSync(new URL("./restore.sql", import.meta.url), "utf8"), SETUP_HASH = createHash("sha256").update(SETUP).digest("hex");
+
 /** 公司停止使用：編號是公司、哪一次要求、那一次的到期日。同一次要求後面的蓋過前面的，見 restore.ts 的 leaving()。 */
 export const LEAVE = ["leave_asked", "leave_canceled", "leave_deleted"];
 /** 公司開始刪之後才收到的錢，和人怎麼處理的。 */
 export const GONE = ["gone_paid", "gone_refunded", "gone_kept"];
-/** 這些做了就不會變回來；從資料庫消失只代表那個人或那家公司被刪了。 */
-const FOREVER = ["deleted", "closed", "disabled", "ended", "invite", "request", "refunded", ...LEAVE, ...GONE];
+/** 這些做了就不會變回來；從資料庫消失只代表那個人或那家公司被刪了，或（unbound）同一個人又解除了一次。 */
+const FOREVER = ["deleted", "closed", "disabled", "ended", "invite", "request", "unbound", "refunded", "tax_op", ...LEAVE, ...GONE];
 export const KINDS = [...FOREVER, "withdrawn", "job_closed", "company", "member", "member_ops", "not_admin", "not_hire", "job", "not_lead", "assignment", "refunding"];
 /** at 是資料庫說的時間。seen 是記到它的那一次，所以最晚那時已經寫進資料庫；還沒記完的是 null。 */
 export type Fact = { kind: string; id: string; at: string; seen: string | null };
@@ -202,6 +205,8 @@ async function write(on: Db, file: string, how?: How) {
   return on.tx(async (q) => {
     await q("set transaction isolation level repeatable read, read only");
     if (!(await q("select pg_try_advisory_xact_lock(hashtext('iv_restore.journal')) as ok"))[0]!.ok) throw new Error("journal_busy");
+    // 裝的是別的版本：可能少記一種，寧可停下來
+    if ((await q("select obj_description(to_regnamespace('iv_restore'), 'pg_namespace') as v"))[0]!.v !== SETUP_HASH) throw new Error("old_install");
     const m = (await q("select * from iv_restore.mark()"))[0] as Mark & { now: string; closed: boolean; redone: string | null };
     if (m.closed) throw new Error("site_closed");
     const old = readJournal(file), known = async (x: Mark) => (await q("select iv_restore.known($1::jsonb, true) as ok", [JSON.stringify([x])]))[0]!.ok as boolean;

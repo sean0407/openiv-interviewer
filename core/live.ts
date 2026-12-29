@@ -7,6 +7,7 @@ import { as, type Query } from "./db.ts";
 import { UserError } from "./errors.ts";
 import { id as uuid } from "./hiring.ts";
 import { redact, type Person } from "./redact.ts";
+import { loginKey } from "./token.ts";
 
 export type Staff = { me: string; tenant: string };
 
@@ -158,9 +159,9 @@ export function request(challenge: unknown, state: unknown): Request | null {
 export const checkCode = (challenge: string) =>
   String(createHash("sha256").update(challenge).digest().readUInt32BE(0) % 1_000_000).padStart(6, "0").replace(/^.../, "$& ");
 
-/** 本人按「允許」之後給的代碼：60 秒，要配上 App 自己的 verifier 才換得到憑證。 */
-export function deskCode(who: Staff, challenge: string, now = Date.now()): string {
-  const body = Buffer.from(JSON.stringify([who.me, who.tenant, challenge, now + SECONDS * 1000, randomBytes(12).toString("base64url")])).toString("base64url");
+/** 本人按「允許」之後給的代碼：60 秒，要配上 App 自己的 verifier 才換得到憑證。key 是瀏覽器登入帶著的（core/token.ts）。 */
+export function deskCode(who: Staff & { key?: string }, challenge: string, now = Date.now()): string {
+  const body = Buffer.from(JSON.stringify([who.me, who.tenant, challenge, now + SECONDS * 1000, randomBytes(12).toString("base64url"), who.key ?? null])).toString("base64url");
   return `${body}.${sign("desk-code", body).toString("base64url")}`;
 }
 
@@ -173,12 +174,17 @@ export async function deskToken(code: unknown, verifier: unknown, system?: unkno
   if (!body || !given || more !== undefined) throw bad();
   const want = sign("desk-code", body), got = Buffer.from(given, "base64url");
   if (got.length !== want.length || !timingSafeEqual(got, want)) throw bad();
-  const [me, tenant, challenge, exp] = JSON.parse(Buffer.from(body, "base64url").toString()) as [string, string, string, number];
+  const [me, tenant, challenge, exp, , key] = JSON.parse(Buffer.from(body, "base64url").toString()) as [string, string, string, number, string, string | null | undefined];
   if (exp <= Date.now() || createHash("sha256").update(verifier).digest("base64url") !== challenge) throw bad();
   // 憑證由代碼算出來，雜湊在資料庫是唯一的：同一個代碼再換一次會撞到，所以只能用一次，好幾台伺服器也一樣
   const token = sign("desk-token", `${body}\0${verifier}`).toString("base64url");
   try {
-    const [row] = await as({ me, tenant }, (q) => q("insert into iv.devices (tenant_id, account_id, token_hash, system) values ($1, $2, $3, $4) returning expires_at", [tenant, me, hashed(token), system === "mac" || system === "windows" ? system : "unknown"]));
+    const row = await as({ me, tenant }, async (q) => {
+      const [made] = await q("insert into iv.devices (tenant_id, account_id, token_hash, system) values ($1, $2, $3, $4) returning expires_at", [tenant, me, hashed(token), system === "mac" || system === "windows" ? system : "unknown"]);
+      // 寫入之後才比：寫入會等正在解除 Google 綁定的人（同一把公司的鎖）；先比的話，等的時候解除的看不到。丟錯，剛寫的也取消
+      if ((await loginKey(q, me)) !== (key ?? undefined)) throw bad();
+      return made;
+    });
     return { token, expires_at: row!.expires_at as Date, me, tenant };
   } catch (e) {
     // 用過了，或這段時間裡被停用（資料列規則不准，或排在停用後面的 iv.check_device 丟 state）；其他照原樣丟，App 才會說暫時不行

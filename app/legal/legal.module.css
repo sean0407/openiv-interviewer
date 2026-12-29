@@ -1,0 +1,10 @@
+/* 說明與條款：/legal、/agree 與註冊的勾選框共用。顏色與間距沿用 globals.css 的變數。直的一排用 flex，不用單欄 grid */
+.tight { margin: 0; }
+.version { font-size: var(--fs-sm); }
+/* 長文一行太寬不好讀。換行照原文 */
+.text { max-width: 45em; display: flex; flex-direction: column; gap: var(--s3); white-space: pre-wrap; }
+.tick { display: flex; align-items: flex-start; gap: var(--s2); padding: var(--s2) 0; font-size: var(--fs-base); font-weight: 400; cursor: pointer; }
+.tick > input { flex: none; margin-top: 3px; }
+.tick > span { min-width: 0; }
+.links { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); }
+.roads { display: flex; flex-direction: column; gap: var(--s2); margin: 0; padding: 0; list-style: none; }
