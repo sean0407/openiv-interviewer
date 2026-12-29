@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { Shell } from "../../../components/shell.tsx";
 import { compare, MOST, type Compared, type Met } from "../../../core/decisions.ts";
 import { messageOf, UserError } from "../../../core/errors.ts";
@@ -10,9 +10,11 @@ import { points } from "../../scores/words.ts";
 import css from "../compare.module.css";
 import { CHOICE, FIRST } from "../words.ts";
 
+/** 連到某一句的要整頁載入：<Link> 換頁時瀏覽器不認 :target，那一句就沒有標示。 */
+const To = (x: ComponentProps<"a"> & { href: string }) => (x.href.includes("#line-") ? <a {...x} /> : <Link {...x} />);
 /** 一個人的分數。有分數就能點回原話；沒有的只寫字。of 是哪位應徵者的哪項能力，給螢幕閱讀器唸。 */
 const Score = ({ of, who, href, children }: { of: string; who: string; href?: string; children: string }) => (
-  <li>{href ? <Link href={href} className={css.score} aria-label={`${of}，${who} ${children}`}><span>{who}</span> <strong>{children}</strong></Link>
+  <li>{href ? <To href={href} className={css.score} aria-label={`${of}，${who} ${children}`}><span>{who}</span> <strong>{children}</strong></To>
     : <div className={css.score}><span>{who}</span> <span className={css.none}>{children}</span></div>}</li>
 );
 function Scores({ of, met, skill }: { of: string; met: Met; skill: string }) {

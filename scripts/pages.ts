@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import type { Page } from "playwright";
+import { unfold } from "../tests/jobs-pages-kit.ts";
 import { openPages, type Pages } from "./pages-kit.ts";
 import { split, which } from "./pages-parts.ts";
 
@@ -43,6 +44,9 @@ async function flow() {
   // 兩個分頁同時改：後存的看到提醒，打的字還在
   const second = await lead.context().newPage();
   await second.goto(made);
+  // 存過的職缺內容會收合，先展開才填得到
+  await unfold(lead);
+  await unfold(second);
   await lead.getByLabel("職缺內容").fill("第一個人改的");
   await lead.getByRole("button", { name: "儲存" }).click();
   await lead.waitForFunction(() => (document.querySelector("input[name=version]") as HTMLInputElement).value === "2");

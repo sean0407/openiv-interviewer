@@ -1,0 +1,20 @@
+/* 職缺頁：下一步、收合的職缺內容。顏色與間距沿用 globals.css 的變數。 */
+.next { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s3) var(--s5); background: var(--soft); border-color: transparent; }
+.next > div { flex: 1 1 260px; min-width: 0; }
+.next h2 { margin: 0; font-size: var(--fs-sm); color: var(--main); }
+.next p { font-size: var(--fs-lg); line-height: 1.5; font-weight: 500; }
+@media (max-width: 720px) { .next > a { flex: 1 0 100%; } }
+.record { display: inline-flex; align-items: center; justify-self: start; min-height: var(--control); font-size: var(--fs-sm); color: var(--mute); text-underline-offset: 3px; }
+
+/* 全站的 details、summary 是給右上角選單用的，這裡蓋掉 */
+.fold { position: static; }
+.fold > summary { display: flex; align-items: center; justify-content: flex-start; gap: var(--s3); max-width: none; min-height: var(--control); padding: 0; margin: calc(-1 * var(--s2)) 0; line-height: 1.5; white-space: normal; overflow: visible; list-style: none; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary h2 { margin: 0; flex: none; }
+.some { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); color: var(--mute); }
+.fold[open] .some { visibility: hidden; }
+.fold[open] .dirty { display: none; }
+.dirty { flex: none; }
+.fold > summary svg { flex: none; fill: none; stroke: var(--mute); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.fold[open] > summary svg { transform: rotate(180deg); }
+.fold > form { margin-top: var(--s4); }
