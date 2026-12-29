@@ -22,7 +22,8 @@ export async function Shell({ children, open }: { children: ReactNode; open?: Op
     <>
       <header>
         <div className="bar">
-          <Link href={usable ? "/" : "/agree"} className="brand"><CompanyName of={here} /></Link>
+          {/* 不用 <CompanyName>：名稱太長要在這裡截掉，包一層就截不到 */}
+          <Link href={usable ? "/" : "/agree"} className="brand">{here.tenant_name}{here.tax && <><br />{here.tax}</>}</Link>
           {(usable || here.is_admin) && <nav aria-label="主選單">
             {usable && <Link href="/">職缺</Link>}
             {usable && (!here.is_admin || on!.meets) && <Link href="/candidates">應徵者</Link>}
