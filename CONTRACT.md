@@ -885,7 +885,7 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 | 函式（都只給 `iv_ops`，第一個參數是 `run`） | 做什麼 | 會丟的代碼 |
 |---|---|---|
 | `iv.ops_begin(action, target, reason, ticket)` → `run, code` | 沒有 `run` 參數。`code` 是空的才能往下做；`reason_code`、`bad_ticket` 用回傳的，不丟錯，紀錄才留得住 | |
-| `iv.ops_end(run, code)` → 有沒有記到 | 已經有結果的回 `false`，不改。先等同一個 `run` 還在做的動作結束（鎖開始那一列），所以回 `true` 時一定沒有做；5 秒等不到就丟資料庫的錯誤、什麼都不記 | |
+| `iv.ops_end(run, code)` → 有沒有記到 | `code` 後面可以接 `:` 與 `--redo` 的編號；在 `iv.tax_redo` 裡的，結果那一列的 `target` 寫那個編號，不寫公司。已經有結果的回 `false`，不改。先等同一個 `run` 還在做的動作結束（鎖開始那一列），所以回 `true` 時一定沒有做；5 秒等不到就丟資料庫的錯誤、什麼都不記 | |
 | `iv.ops_orders(run, 訂單編號或公司登記的統編)` | 會改資料的動作只認訂單編號。新的在前，最多 50 筆。公司、抬頭、統編、Email 只露第一個字；動作是 `orders.reveal` 才給完整的與 `closings`。手機條碼一律不給。`refund_block` 是現在為什麼不能退 | `ops_run` |
 | `iv.ops_company(run, key)`、`iv.ops_people(run, key)` | 公司現況、成員。`key` 是訂單編號、統編或公司代號；完整的要 `company.reveal`。刪除中、刪完的公司不能用統編找，名稱、統編、成員姓名與 Email 都不帶出來。沒有職缺、應徵者與面試 | `ops_run` |
 | `iv.ops_ai_cost(run, 從, 到)` | 每家公司每日的金額（百萬分之一美元）與次數，台灣日期，沒有名稱，最多 92 天 | `bad_range`、`ops_run` |
@@ -896,8 +896,8 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 | `iv.ops_set_member(run, '公司/帳號代號', 啟用)` | 只停這家公司的這個人，公司的管理員不能自己打開（`member_stopped`）；恢復是回到停用前的樣子 | `not_found`、`ops_same`、`last_admin`（唯一的管理員，要停就停公司）、`ops_run` |
 | `iv.ops_unbind(run, '公司/帳號代號', 全部公司)` | 解除 Google 綁定，見下面「解除 Google 綁定」 | `not_found`、`ops_same`、`unbind_shared`、`ops_run` |
 | `iv.ops_tax(run, 公司)`、`iv.ops_tax_release(…)`、`iv.ops_tax_set(…)` | 見下面「統編被別人先註冊」 | |
-| `iv.ops_tax_left(run)` → 每一次一列 `run, company, kind, at`，照時間 | 還原後還沒重做的統編指令；`stuck` 用它 | `ops_run` |
-| `iv.ops_switch(run, 'ai' 或 'signup', 停止)` → 有沒有變 | 已經是那樣也算成功。還原後還有統編指令沒重做時，不能恢復 `signup` | `ops_run`、`tax_by_hand` |
+| `iv.ops_tax_left(run)` → 每一次一列 `run, company, kind, at, doubt, back`，照時間 | 還原後還沒重做的統編指令，最後是說過 `tax_redo_start`、還沒弄清楚的（`doubt`）；`back` 是剛做完的那一項。`stuck` 用它，`tax.*` 說 `ops_same` 時也用它 | `ops_run` |
+| `iv.ops_switch(run, 'ai' 或 'signup', 停止)` → 有沒有變 | 已經是那樣也算成功。還原後還有統編指令沒重做，或有一項還沒弄清楚時，不能恢復 `signup` | `ops_run`、`tax_by_hand`、`tax_redo_start` |
 
 ### 指令（`scripts/ops.ts`）
 匯出 `ops(args: string[], d: { on: Db; say: (line: string) => void }): Promise<number>`，`on` 是 `opsDb()`；直接執行檔案時才連線並用它的回傳值當結束碼：0 做完了（或只看會改什麼、而且可以做），1 被拒絕或沒做成，2 指令打錯（不碰資料庫）。
@@ -938,7 +938,7 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 - 上線順序：先套 0017，再重新 `install`，再上新版網站，之後才能用這個指令；舊版網站不看 `login_key`，解除了也不會登出。
 
 ### 統編被別人先註冊（`db/0019_tax.sql`，回復檔 `db/rollback/0019_tax.sql`）
-註冊只驗統編的格式（見「公司註冊」），所以誰都能先用別人的統編開通，真正的公司就開不了。這裡讓營運人員在系統外核對證明文件之後處理。檢查在 `tests/ops-tax.test.ts`、`tests/tax-parallel.test.ts`、`tests/signup-claim.test.ts`、`tests/tax-invoice.test.ts`、`tests/ops-restore-tax.test.ts`、`tests/pages/tax.ts`。
+註冊只驗統編的格式（見「公司註冊」），所以誰都能先用別人的統編開通，真正的公司就開不了。這裡讓營運人員在系統外核對證明文件之後處理。檢查在 `tests/ops-tax.test.ts`、`tests/tax-parallel.test.ts`、`tests/tax-redo-parallel.test.ts`、`tests/tax-redo-mend.test.ts`、`tests/signup-claim.test.ts`、`tests/tax-invoice.test.ts`、`tests/ops-restore-tax.test.ts`、`tests/pages/tax.ts`。
 
 **決定：把統編放出來，不把公司轉過去。** 原本那家失去統編、其他都留著；真正的公司自己照一般流程註冊，是一家全新的公司。所以真正的公司不會拿到別人的應徵者與面試，原本那家也不會知道是誰、什麼時候來的。
 
@@ -999,11 +999,16 @@ Sean 用自己電腦上的指令 `scripts/ops.ts` 查訂單、退款、停用、
 - **還原**（步驟在 `RESTORE.md`，檢查在 `tests/ops-restore-tax.test.ts`）：只有一條規則——**備份之後做過的每一次 `tax.*`，都照原本的順序、原樣再做一次；做完之前不能恢復註冊。**
   - 記什麼：每一次做完（`done`）的記進 `iv_restore.facts()` 與紀錄檔，種類 `tax_op`，編號是 `公司:run:release` 或 `公司:run:set`，**不寫統編與 Email**。記了就不會變回來，之後還回去的、公司刪掉的都還在。預覽與失敗的不記。
   - 補做**不猜、不改任何一家的統編與保留**，只把資料庫裡沒有的那幾次寫進 `iv.tax_redo(run, company, kind, at, done_runs, claim, done_at)`：不屬於任何公司（那家可能不在還原回來的資料庫），RLS 開著、沒有規則，`iv_app` 沒有權限。每一次列一行 `tax_by_hand`（公司代號，後面括號是哪一種），所有公司一起照時間排。誤操作的還原也一樣：不用決定，也不能選不做（`bad_item`）。
+  - **補做完還有沒重做的，`redo` 自己把註冊停掉**，印一行說明（不是「問題」）；之前恢復過的、做完恢復之後又多出來的都一樣。沒有要重做的就不動它。
   - 還有任何一次沒重做：`signup start` 被擋（`tax_by_hand`，預覽也是），所以備份裡的舊 Email、陌生人都開通不了；那家公司的發票照「停著」處理；那家公司不能開始刪除（資料庫擋，補做時也是，會同時說 `leave_left`），不然就沒有東西可以重做。確認過、寫了理由仍然可以先開放網站，沒做完的在 `stuck` 最後面照順序列出來。
   - 重做就是工單上的那一行指令，理由換成 `restored`，再加 **`--redo <編號>`**：這一次是在重做清單上的哪一項，編號就是原本那一次的 `run`，`stuck` 每一行都印出來。要先 `redo --yes` 過再做，關著或開放之後都可以。
     - 只能是**第一個還沒重做的**（所有公司裡最早的），或**剛做完的那一個**；公司、哪一種也要一樣。其他都是 `tax_redo_other`，不改任何東西。
     - 剛做完的再做一次就是改正：不會用掉下一項，再改幾次都可以，清單上最後一項做完之後也可以。改正 `tax-set` 時，打錯的那個號碼不算這家公司用過的。恢復註冊（`signup start`），或清單做完後又做過別的 `tax.*` 之後，就不能再改。
-    - 打錯的那一次把別的保留換了 Email 或關掉，原本的 Email 已經沒有了，改不回來：改正會換到另一個統編、或那次是 `tax-set` 關掉保留的，丟 `tax_redo_start`，不能說改好了。要用同一份備份重新還原一次。
+    - 還沒做的那一項說 `ops_same`：代碼不變，另外印出剛做完的那一項的編號，說用 `--redo <那個編號>` 把上一項自己的工單再打一次，再做這一項。
+    - 打錯的那一次把別的保留換了 Email 或關掉，原本的 Email 已經沒有了，改不回來：改正會換到另一個統編、或那次是 `tax-set` 關掉保留的，丟 `tax_redo_start`，不能說改好了。
+    - **說過 `tax_redo_start` 的那一項，弄清楚之前 `signup start` 也丟 `tax_redo_start`**，後面的項目做完了也一樣；預覽說的也算。最後一次說的是 `ops_same` 才算弄清楚：本來就對、中間那次打錯的，照工單再打一次就是。後面的做完了還是可以再打，但只會回答 `ops_same` 或 `tax_redo_other`，不能再改。每一次是哪一項，看 `iv.ops_log` 結果那一列的 `target`，不看公司：備份之後才註冊的公司記的是 `unknown`。
+    - 真的改錯的，網站還關著就用同一份備份重新還原；已經開放的，清單做完之後用平常的指令補救：被改錯的那個統編 `tax-set` 拿回來、再 `tax-release` 給當初的 Email，這一項該有的樣子也做好，再照工單打一次 `--redo`。**那個統編在打錯之後重新保留過，而且這一項已經是該有的樣子**，才會說 `ops_same`；差一樣就是 `tax_redo_other`。步驟在 `tests/ops/RESTORE.md`。
+    - 已知的限制：把打錯的那一行再打一次也是 `ops_same`，資料庫分不出哪一行才是工單上的；補救時 Email 對不對也只能靠人看工單。
     - **清單還沒做完，沒有 `--redo` 的 `tax-release`、`tax-set` 一律不做**，哪一家都一樣，預覽也是（`tax_by_hand`）。所以不會有別的指令插進清單，順序不會亂。
     - `--redo` 只能和這兩個指令用，不是代號、重複、少了值都算打錯。
   - **那家公司不在還原回來的資料庫**（備份之後才註冊的）：指令一樣打，一樣要輪到它。`tax-release` 把保留著的同一個統編換成這次的 Email，沒有人保留就只記做過；那個統編有公司登記著，是號碼打錯了，丟 `tax_id_held`；`tax-set` 只記做過。預覽要說這家公司不在，還要說**會改到哪一家（公司代號）的保留**，或沒有人保留。那一家本來就不會是指令上的公司（它不在資料庫，不可能有保留），所以不能因為不一樣就擋，要人看。沒有 `--redo` 就是平常的指令：預覽就說 `not_found`，不說公司不在、也不提示加 `--yes`。
