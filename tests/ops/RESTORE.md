@@ -113,20 +113,21 @@ node scripts/restore.ts journal --new
 
 ## 步驟
 
-灰底的指令照順序打，`<…>` 換成自己的。標了「備份檔」「Neon」「毀損」「誤操作」「要人工退款」的，只有那種情況才打。`scripts/ops.ts` 會改資料的指令都要加 `--reason <理由代碼> --yes`。理由只能用代碼，不能寫文字，打錯會列出能用的；還原時多半用 `restored`（還原後照紀錄補記）或 `ecpay_checked`（在綠界後台核對過）。要追查時加 `--ticket <內部單號>`。`scripts/restore.ts` 的 `decide`、`open` 用另一組：`verified` 核對過、`our_error` 誤操作、`customer_request` 本人或客戶要求、`security`、`legal`、`later` 開放後再處理、`other`。
+灰底的指令照順序打，`<…>` 換成自己的，網址外面的單引號要留著（網址裡的 `&` 沒有引號會把指令切斷）。標了「備份檔」「Neon」「毀損」「誤操作」「要人工退款」的，只有那種情況才打。`scripts/ops.ts` 會改資料的指令都要加 `--reason <理由代碼> --yes`。理由只能用代碼，不能寫文字，打錯會列出能用的；還原時多半用 `restored`（還原後照紀錄補記）或 `ecpay_checked`（在綠界後台核對過）。要追查時加 `--ticket <內部單號>`。`scripts/restore.ts` 的 `decide`、`open` 用另一組：`verified` 核對過、`our_error` 誤操作、`customer_request` 本人或客戶要求、`security`、`legal`、`later` 開放後再處理、`other`。
 
 `stop`、`close`、`redo`、`open` 都會先印主機、資料庫名與最近一次稽核時間：**先看是不是你要的那一個**。Neon 的分支和正式的資料庫名通常一樣，只有主機不同，所以 `close`、`redo`、`open` 真的要做時，要在 `--yes` 後面自己打主機名，和實際連到的不同就什麼都不做。從 Neon 後台那個分支的頁面抄，不要抄指令剛印出來的，不然等於沒有核對。網址用的是連線池（主機第一段結尾是 `-pooler`）時，打不打 `-pooler` 都算同一個分支。
 
 1. **先停止**（約 5 分鐘）。舊的資料庫還連得上就停掉它，網站、收款與排程馬上什麼都讀寫不了；記下它印的時間。等一分鐘，再記最後一次。
 
 ```sh
-export RESTORE_DATABASE_URL=<舊資料庫的網址>
+export RESTORE_DATABASE_URL='<舊資料庫的網址>'
 node scripts/restore.ts stop
 sleep 60
 node scripts/restore.ts journal
 ```
 
    - **從這裡開始，不可以再對舊資料庫下任何營運指令**（退款、停用、恢復都不行）：`stop` 擋不住營運帳號，而最後一次記完之後做的事，不會被補做。
+   - `journal` 說 `old_install`、`install` 又失敗：資料庫還沒更新、程式卻已經是新的。用網站當時那一版的程式執行 `install` 和 `journal`，後面的步驟再換回最新的。
    - 連不上的話，照部署平台的紀錄找最後一次還能用的時間。
    - 只是 AI 或登記有問題、不用還原的，用 `node scripts/ops.ts ai stop`、`signup stop` 就好，不必停整個網站。
    - 在部署平台設 `PAY_SALES=off` 停止下單，關掉 `/pay/sweep`、`/leave/sweep` 與每天結案的排程。
@@ -138,15 +139,28 @@ node scripts/restore.ts journal
    - Neon：從那一刻開一個新分支，**馬上關起來**。沒有做這一步，新分支是開放的，換了網址就等於沒有補做就上線。主機名打錯不會做；只打 `close` 會印出要關的是哪一個，什麼都不做。
 
 ```sh Neon
-export RESTORE_DATABASE_URL=<新資料庫的網址>
+export RESTORE_DATABASE_URL='<新資料庫的網址>'
 node scripts/restore.ts close --yes <新資料庫的主機名>
 ```
 
-   - 邏輯備份：開一個空的資料庫，依序套用備份當時那一版的 `db/*.sql`，再還原。檔案壞了、版本不同、資料庫不是空的都會拒絕，而且什麼都不留；還原好就是關著的。它不含登入帳號，要另外建：網站（只屬於 `iv_app`）、收款（只屬於 `iv_pay`）、每天結案的排程（只屬於 `iv_job`）、每位營運人員（只屬於 `iv_ops`）、記紀錄的（只屬於 `iv_journal`），都是 `NOINHERIT`。
+   - 邏輯備份：開一個空的資料庫，先套用到備份當時的那一個檔，再還原。是哪一個寫在備份資料夾 `manifest.json` 的 `version`（四位數的編號）；是 `null` 的看備份那天的程式有哪些 `db/*.sql`。檔案壞了、版本不同、資料庫不是空的都會拒絕，而且什麼都不留；還原好就是關著的。它不含登入帳號，要另外建：網站（只屬於 `iv_app`）、收款（只屬於 `iv_pay`）、每天結案的排程（只屬於 `iv_job`）、每位營運人員（只屬於 `iv_ops`）、記紀錄的（只屬於 `iv_journal`），都是 `NOINHERIT`。
+
+```sh 空的資料庫
+export MIGRATE_DATABASE_URL='<新資料庫的直接網址>'
+node scripts/migrate.ts --to <備份的版本> --yes <新資料庫的主機名>
+```
 
 ```sh 備份檔
-export RESTORE_DATABASE_URL=<新資料庫的網址>
+export RESTORE_DATABASE_URL='<新資料庫的網址>'
 node scripts/restore.ts load <備份資料夾>
+```
+
+   - **還原到的那一刻比現在的程式舊**（之後又套用過 `db/` 的檔）：上面兩種照樣做，都關得起來。關好之後、補做之前，把資料庫更新到現在的版本；更新不會打開它。沒做的話，`redo` 會說 `schema_old`，什麼都不做。拿不準就只打第二行看會套用哪些，說「沒有要套用的」就不用做。
+
+```sh 舊版
+export MIGRATE_DATABASE_URL='<新資料庫的直接網址>'
+node scripts/migrate.ts
+node scripts/migrate.ts --yes <新資料庫的主機名>
 ```
 
    關著的時候，網站、收款與排程的帳號什麼都讀不到；營運指令照常。
@@ -181,7 +195,7 @@ node scripts/restore.ts redo --stopped <第 1 步的時間> --damaged <第 2 步
 5. **核對**：每張表的筆數、看得到舊的操作紀錄。
 
 ```sh
-export OPS_DATABASE_URL=<新資料庫的營運網址>
+export OPS_DATABASE_URL='<新資料庫的營運網址>'
 node scripts/ops.ts log
 ```
 
@@ -220,7 +234,7 @@ node scripts/restore.ts open --yes <新資料庫的主機名>
 8. **恢復**：先記一次，要成功，紀錄才接得下去（不成功就看「紀錄檔壞掉、不見或接不上」）。重新開排程（`journal`、`/pay/sweep`、結案；`/leave/sweep` 要等 `leave_gap` 的公司都問完），看一次 `stuck`，還有沒重做的統編指令就先做完，不然登記恢復不了；再恢復 AI 與登記，最後把 `PAY_SALES` 改回來。
 
 ```sh
-export JOURNAL_DATABASE_URL=<新資料庫記紀錄的網址>
+export JOURNAL_DATABASE_URL='<新資料庫記紀錄的網址>'
 node scripts/restore.ts journal
 node scripts/ops.ts stuck
 node scripts/ops.ts ai start --reason <理由代碼> --yes

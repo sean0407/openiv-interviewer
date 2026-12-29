@@ -10,6 +10,7 @@ import { branch } from "./restore.ts";
 
 const HELP = `用法：node scripts/migrate.ts　　　　　　　看會套用哪些，什麼都不寫
 　　　node scripts/migrate.ts --yes <主機名>　　真的套用
+　　　node scripts/migrate.ts --to <NNNN> [--yes <主機名>]　　只到這個編號的檔為止，還原舊備份時用
 MIGRATE_DATABASE_URL 是資料庫擁有者的直接連線（不是連線池）。主機名是它連到的那一個，自己打一次。`;
 const SAY: Record<string, string> = {
   no_url: "沒有設 MIGRATE_DATABASE_URL",
@@ -25,6 +26,7 @@ const SAY: Record<string, string> = {
   unknown: "紀錄裡套用過的檔，資料夾裡沒有。先確認程式是不是最新的",
   gap: "中間少一個檔，或後面的套用了、前面的沒有",
   bad_file: "檔名要是 NNNN_名稱.sql（小寫英數與底線），檔裡也不能自己有 begin、commit、rollback",
+  bad_to: "--to 要是四位數的編號，資料夾裡要有這個檔，資料庫也不能已經比它新",
   busy: "另一個人正在套用。等他做完再執行一次",
   failed: "這一個檔整個取消，前面的留著，後面的沒有做。改好再執行一次",
   unsure: "提交時斷線，不知道這一個檔有沒有做完，後面的沒有做。再執行一次（不加 --yes）就看得到"
@@ -63,8 +65,8 @@ function read(folder: string): File[] {
 type Sql = postgres.Sql<any>;
 /** 只有資料庫回的才是 SQLSTATE；斷線沒有（EPIPE 也是五個字）。 */
 const stateOf = (e: unknown) => (e instanceof postgres.PostgresError && /^[0-9A-Z]{5}$/.test(e.code) ? e.code : null);
-/** 每一樣都查過、拿到鎖，回傳還沒套用的。 */
-async function check(sql: Sql, files: File[]): Promise<{ had: number; todo: File[]; pid: number }> {
+/** 每一樣都查過、拿到鎖，回傳還沒套用的。upto：套用到第幾個檔為止；後面的檔也照樣查。 */
+async function check(sql: Sql, files: File[], upto = files.length): Promise<{ had: number; todo: File[]; pid: number }> {
   const [o] = await sql`select session_user = pg_get_userbyid(datdba) as mine, shobj_description(oid, 'pg_database') as mark, pg_backend_pid() as pid from pg_database where datname = current_database()`;
   if (!o!.mine) throw new No("owner");
   if (!(await sql`select pg_try_advisory_lock(hashtext('iv.migrate')) as ok`)[0]!.ok) throw new No("busy");
@@ -74,15 +76,16 @@ async function check(sql: Sql, files: File[]): Promise<{ had: number; todo: File
     exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
       and not exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')) as things`;
   if (h!.iv !== h!.noted || (h!.noted && !h!.shaped)) throw new No("mismatch");
-  if (!h!.noted) { if (h!.things) throw new No("not_ours"); return { had: 0, todo: files, pid: o!.pid }; }
+  if (!h!.noted) { if (h!.things) throw new No("not_ours"); return { had: 0, todo: files.slice(0, upto), pid: o!.pid }; }
   const had = new Map((await sql`select name, hash from public.migrations`).map((r) => [r.name as string, r.hash as string | null]));
   if ([...had.values()].some((x) => !x)) throw new No("mismatch");
   for (const name of [...had.keys()].sort()) if (!files.some((f) => f.name === name)) throw new No("unknown", name);
   for (const f of files) if (had.has(f.name) && had.get(f.name) !== f.hash) throw new No("changed", f.name);
-  const todo = files.filter((f) => !had.has(f.name));
+  const left = files.filter((f) => !had.has(f.name));
   // 連號、每個紀錄都有檔，所以套用過的一定要剛好是前面那幾個
-  if (todo[0] && todo[0] !== files[had.size]) throw new No("gap", todo[0].name);
-  return { had: had.size, todo, pid: o!.pid };
+  if (left[0] && left[0] !== files[had.size]) throw new No("gap", left[0].name);
+  if (had.size > upto) throw new No("bad_to");
+  return { had: had.size, todo: files.slice(had.size, upto), pid: o!.pid };
 }
 /** 換過連線時資料庫丟的代碼。 */
 const MOVED = "IV001";
@@ -112,21 +115,23 @@ end $iv_same$;\n`;
 
 /** 結束碼：0 做完了或可以做，1 被拒絕或沒做成，2 指令打錯（不連線）。 */
 export async function migrate(args: string[], d: { url: string | undefined; folder?: string; say: (line: string) => void }): Promise<number> {
-  const yes = args.length === 2 && args[0] === "--yes" && !args[1]!.startsWith("-");
-  if (args.length && !yes) { d.say(HELP); return 2; }
+  const to = args[0] === "--to" ? args[1] ?? "-" : null, rest = to === null ? args : args.slice(2);
+  const yes = rest.length === 2 && rest[0] === "--yes" && !rest[1]!.startsWith("-");
+  if ((rest.length && !yes) || to?.startsWith("-")) { d.say(HELP); return 2; }
   let sql: Sql | undefined;
   try {
     const url = d.url?.trim(), at = url ? address(url) : null;
     if (!url) throw new No("no_url");
     if (!at) throw new No("bad_url");
     if (at.pooler) throw new No("pooler");
-    const files = read(d.folder ?? join(import.meta.dirname, "../db"));
-    if (yes && branch(args[1]!) !== branch(at.host)) throw new No("wrong_host");
+    const files = read(d.folder ?? join(import.meta.dirname, "../db")), upto = to === null ? files.length : files.findIndex((f) => f.name.slice(0, 4) === to) + 1;
+    if (!upto) throw new No("bad_to");
+    if (yes && branch(rest[1]!) !== branch(at.host)) throw new No("wrong_host");
     sql = single(url, at.port);
     let db: string;
     try { db = (await sql`select current_database() as db`)[0]!.db; } catch { throw new No("connect"); }
     d.say(`主機 ${at.host}｜資料庫 ${db}`);
-    const { had, todo, pid } = await check(sql, files);
+    const { had, todo, pid } = await check(sql, files, upto);
     d.say(`已經套用 ${had} 個${todo.length ? `，${yes ? "要" : "會"}套用 ${todo.length} 個：` : "，沒有要套用的"}`);
     if (!yes) {
       for (const f of todo) d.say(`  ${f.name}`);
