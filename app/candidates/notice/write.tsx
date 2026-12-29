@@ -16,7 +16,7 @@ export function Write({ now }: { now: Now | null }) {
   };
   return (
     <Form action={send} className="stack">
-      <label>告知內容<textarea name="body" rows={12} required defaultValue={now?.body} /></label>
+      <label>告知內容<textarea name="body" autoComplete="off" rows={12} required defaultValue={now?.body} /></label>
       <div className="pair">
         <div className={css.field}>
           <label>備份保留天數<input name="days" type="number" inputMode="numeric" min={0} max={3650} step={1} required defaultValue={now?.backup_days} aria-describedby="days-help" /></label>

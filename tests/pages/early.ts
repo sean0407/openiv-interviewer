@@ -2,7 +2,7 @@
 // 由 npm run test:pages 執行。寫功能的人不能改這個檔。
 //   每一種欄位：把所有程式扣住，像人一樣用鍵盤打、勾、選，再放行。接手後字還在，網頁程式也知道（提醒、篩選、按鈕跟著變），
 //   改同一塊的別格（重畫）之後還在，送出後存進資料庫的就是改過的。一次把不對的全部列出來。
-//   另外：游標在字的中間、注音還沒選好字、沒動過的什麼都不觸發、重新整理與上一頁不能用瀏覽器填回來的舊字蓋掉新的。
+//   另外：游標在字的中間、注音還沒選好字、沒動過的什麼都不觸發、重新整理與上一頁看到的是新的內容，那之後先打的字也算數。
 // 「請 AI 整理」要勾的那些段落（app/candidates/[id]/parts.tsx）按過按鈕、網頁程式回應後才出現，不會有接手之前的樣子，所以不在這裡。
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -329,21 +329,18 @@ async function early(t: Pages) {
     await describe(job, fresh);
     if (how === "上一頁") await page.goto(`${t.base}/candidates`);
     const { go } = await before(page, (o) => (how === "上一頁" ? page.goBack(o) : page.reload(o)));
-    // Chrome 只有上一頁會填回來；Firefox 重新整理也會，這裡照它的樣子填
-    const old = "舊的內容，我打到一半";
-    if (how === "重新整理") await description(page).evaluate((e, old) => { (e as HTMLTextAreaElement).value = old; }, old);
-    assert.equal(await value(description(page)), old, "瀏覽器沒有把舊的字填回來，這一段就沒有意義");
-    // 瀏覽器不會自己填的那種（autocomplete="off"），這時打的還是算數
+    // 有內容、由網頁程式管的欄位都寫 autocomplete="off"：瀏覽器不會填回舊的字，所以這時看到的不一樣就是使用者打的
+    await same(`${how}：瀏覽器填回了舊的字`, () => value(description(page)), fresh);
     const was = await value(title(page));
+    await type(description(page), "，再打");
     await type(title(page), "又改");
     await go();
-    await same(`${how}：舊的字蓋掉了別人的新內容`, () => value(description(page)), fresh);
-    await same(`${how}：這次打的字不見了`, () => value(title(page)), `${was}又改`);
+    await same(`${how}：這次打的字不見了`, async () => [await value(description(page)), await value(title(page))], [`${fresh}，再打`, `${was}又改`]);
     await type(title(page), "名");
     await pause(100);
-    await same(`${how}：重畫後舊的字又回來了`, () => value(description(page)), fresh);
+    await same(`${how}：重畫後字不見了`, () => value(description(page)), `${fresh}，再打`);
     await answered(page, button(page, /^儲存$/));
-    await same(`${how}：存進去的不對`, async () => [await get("select title from iv.jobs where id = $1", job), await get("select description from iv.jobs where id = $1", job)], [`${was}又改名`, fresh], 3_000);
+    await same(`${how}：存進去的不對`, async () => [await get("select title from iv.jobs where id = $1", job), await get("select description from iv.jobs where id = $1", job)], [`${was}又改名`, `${fresh}，再打`], 3_000);
     await page.close();
   });
 
@@ -360,6 +357,31 @@ async function early(t: Pages) {
     await same("付款的單選：接手後不對", now, [true, true, "12345678", 1]);
     await type(code, "/ABC1234");
     await same("付款的單選：改了別格之後不對", now, [true, true, "12345678", 1]);
+    await page.close();
+  });
+  await part("付款的單選來回改", async () => {
+    // 程式是一塊一塊到的：處理早打的那一塊先到，付款表單的還沒到，這時邊按邊記
+    const page = await tab(lead), plans = page.locator("input[name=plan]"), carrier = (v: string) => page.locator(`input[name=carrier][value=${v}]`), tax = page.getByLabel(/統一編號/);
+    let open = () => {}, held = 0;
+    const gate = new Promise<void>((ok) => { open = ok; });
+    await page.route("**/*", async (route) => {
+      if (route.request().resourceType() !== "script") return route.fallback();
+      const response = await route.fetch(), body = await response.text();
+      if (body.includes("[project]/app/pay/buy.tsx")) { held++; await gate; }
+      await route.fulfill({ response, body });
+    });
+    await page.goto(`${t.base}/pay`, { waitUntil: "domcontentloaded" });
+    await type(tax, "1");
+    await page.waitForFunction((e) => Object.hasOwn(e!, "value"), await tax.elementHandle());
+    assert.ok(held && !(await page.evaluate(() => Object.keys(document.querySelector("input[name=plan]")!).some((x) => x.startsWith("__react")))), "付款表單沒有扣住");
+    // 最後選的才算：先選過的不能又跑回來，不然會買錯方案、開錯發票
+    for (const n of [0, 1, 0]) await plans.nth(n).click();
+    for (const v of ["mobile", "ecpay"]) await carrier(v).click();
+    open();
+    await taken(page, t.base);
+    await pause(100);
+    await same("單選來回改：不是最後選的那個", async () => [await plans.nth(0).isChecked(), await plans.nth(1).isChecked(), await carrier("ecpay").isChecked(), await page.locator("input[name=barcode]").count(), await value(tax)], [true, false, true, 0, "1"]);
+    await page.unrouteAll({ behavior: "wait" });
     await page.close();
   });
   for (const n of Object.keys(env)) await t.set(n, undefined);

@@ -31,7 +31,7 @@ export function Decide({ id, name, seen }: { id: string; name: string; seen: str
       <Form action={send} className="stack">
         <input type="hidden" name="candidate" value={id} /><input type="hidden" name="seen" value={seen} />
         <label>決定
-          <select name="decision" value={row.decision} onChange={(e) => setRow({ ...row, decision: e.target.value })}>
+          <select name="decision" autoComplete="off" value={row.decision} onChange={(e) => setRow({ ...row, decision: e.target.value })}>
             <option value="">請選擇</option>
             {Object.entries(CHOICE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>

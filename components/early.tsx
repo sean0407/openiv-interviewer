@@ -30,7 +30,12 @@ function changed(e: Field) {
   const all = [...e.options], first = all.findIndex((o) => o.defaultSelected);
   return e.selectedIndex !== (first < 0 ? all.findIndex((o) => !o.disabled) : first);
 }
-const onInput = (e: Event) => { if (isField(e.target)) note(e.target); };
+/** 正在用輸入法選字的那一格。 */
+let composing: EventTarget | null = null;
+const onInput = (e: Event) => {
+  composing = (e as InputEvent).isComposing ? e.target : null;
+  if (isField(e.target)) note(e.target);
+};
 const EVENTS = ["input", "change"];
 
 let waiting = typeof document !== "undefined";
@@ -44,15 +49,15 @@ if (waiting) {
 function back(e: Field, was: string | boolean) {
   const tell = () => { for (const name of EVENTS) e.dispatchEvent(new Event(name, { bubbles: true })); };
   if (typeof was === "boolean") {
-    // 先當成還沒按，再真的按一下。單選只管選到的那個：按了別的，它自己會取消
-    if (e instanceof HTMLInputElement && !e.disabled && was !== e.defaultChecked && (was || e.type !== "radio")) { e.checked = !was; e.click(); }
+    // 先當成還沒按，再真的按一下
+    if (e instanceof HTMLInputElement && !e.disabled && was !== e.defaultChecked) { e.checked = !was; e.click(); }
   } else if (e instanceof HTMLSelectElement) {
     e.value = was;
     tell();
   } else if (guarded.delete(e)) {
     delete (e as { value?: string }).value; // 不再擋；內容還是使用者打的
     tell();
-  } else {
+  } else if (e !== composing) { // 選字選到一半就不動：選好時 React 自己會收到
     // React 已經記了它的內容：讓它記的先變成別的，再放回去，它才看得出有變
     const { selectionStart: from, selectionEnd: to } = e;
     e.value = `${was} `;
@@ -63,8 +68,10 @@ function back(e: Field, was: string | boolean) {
 }
 function finish() {
   for (const name of EVENTS) document.removeEventListener(name, onInput, true);
-  // 一格一格來：同一張表單的好幾格共用一份狀態，一起送出會互相蓋掉
-  for (const [e, was] of kept) flushSync(() => back(e, was));
+  // 單選只有選到的會通知，被換掉的不會：現在沒選到的，就是後來又改選了別的
+  for (const e of kept.keys()) if (isTick(e) && e.type === "radio" && !e.checked) kept.delete(e);
+  // 一格一格來：同一張表單的好幾格共用一份狀態，一起送出會互相蓋掉。一格出錯不能連累別格，也不能一直擋著
+  for (const [e, was] of kept) try { flushSync(() => back(e, was)); } catch (x) { reportError(x); }
   kept.clear();
 }
 

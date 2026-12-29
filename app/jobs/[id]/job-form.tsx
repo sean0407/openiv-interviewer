@@ -21,7 +21,7 @@ export function JobForm({ job }: { job: Pick<Job, "id" | "title" | "description"
     <Form action={save} className="stack">
       <input type="hidden" name="job" value={now.id} /><input type="hidden" name="version" value={now.version} />
       <label>職缺名稱<input name="title" required maxLength={120} value={now.title} onChange={(e) => set((n) => ({ ...n, title: e.target.value }))} autoComplete="off" /></label>
-      <label>職缺內容<textarea name="description" rows={10} maxLength={20000} value={now.description} onChange={(e) => set((n) => ({ ...n, description: e.target.value }))} /></label>
+      <label>職缺內容<textarea name="description" autoComplete="off" rows={10} maxLength={20000} value={now.description} onChange={(e) => set((n) => ({ ...n, description: e.target.value }))} /></label>
       <button className="main">儲存</button>
     </Form>
   );

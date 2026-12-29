@@ -15,7 +15,7 @@ export function People({ list }: { list: One[] }) {
       {list.length > 8 && (
         <div className="card row">
           <label>找姓名或 Email<input value={find} onChange={(e) => setFind(e.target.value)} autoComplete="off" /></label>
-          {jobs.length > 1 && <label>職缺<select value={job} onChange={(e) => setJob(e.target.value)}><option value="">全部</option>{jobs.map((j) => <option key={j}>{j}</option>)}</select></label>}
+          {jobs.length > 1 && <label>職缺<select autoComplete="off" value={job} onChange={(e) => setJob(e.target.value)}><option value="">全部</option>{jobs.map((j) => <option key={j}>{j}</option>)}</select></label>}
         </div>
       )}
       <p role="status">{seen.length === list.length ? `共 ${list.length} 位` : seen.length ? `找到 ${seen.length} 位` : "沒有符合的應徵者。換個字再找找看。"}</p>

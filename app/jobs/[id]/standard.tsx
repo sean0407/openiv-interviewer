@@ -234,7 +234,7 @@ function Editor({ job, board, setBoard, send, once, turn, said, say, noAi }: {
         <div className={css.label}><label htmlFor={at}>{label}</label>{extra}</div>
         {part === "name"
           ? <input {...props} maxLength={120} autoComplete="off" onChange={(e) => type(i, part, index, e.target.value)} />
-          : <textarea {...props} rows={2} maxLength={part === "description" ? 4000 : 5000} onChange={(e) => type(i, part, index, e.target.value)} />}
+          : <textarea {...props} autoComplete="off" rows={2} maxLength={part === "description" ? 4000 : 5000} onChange={(e) => type(i, part, index, e.target.value)} />}
         {why && (
           <div id={`${at}-why`} className={css.why}>
             {bad.map((p) => <p key={p.message} className="note bad">{p.message}</p>)}
