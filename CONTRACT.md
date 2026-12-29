@@ -1073,7 +1073,11 @@ checkMail(env = process.env): void;                                             
 - **設定**：`MAIL_KEY`（金鑰，只收看得見的英數符號）與 `MAIL_FROM`（一個寄件人：`信箱` 或 `名稱 <信箱>`，名稱不能有換行、控制字元、`<`、`>`、`,`、`;`、`@`、`"`）。前後空白去掉。
   - 都沒設：和以前一樣，註冊是 `signup_off`，通知只記次數。
   - 只設一半或寫錯：也是不能寄，啟動時印一行，只有變數名稱、沒有值。之後每次通知不再重複印。
-- **只有正式網站會寄**：`NODE_ENV` 是 `production`，而且 `VERCEL_ENV` 沒設或是 `production`（和收款同一個判斷）。開發、測試與預覽部署都當作沒設，也不印；預覽上註冊是 `signup_off`，不會寄給真的人，也不會用掉額度。開發的假信箱照舊。
+  - 信箱（`ALERT_TO`、`CLAIM_EMAIL`、`MAIL_FROM` 裡的、收件人）有控制字元就是寫錯，`mailbox()` 回 `null`。`ALERT_TO` 寫錯時，正式環境啟動就印一行 `[alert] ALERT_TO is invalid`，不等到第一次通知。
+- **只有正式網站會寄**：`NODE_ENV` 是 `production`，而且 `VERCEL_ENV` 剛好是 `production`。比收款嚴（收款沒有 `VERCEL_ENV` 也算正式）：在自己電腦 `next build` 再 `next start` 也是 `NODE_ENV=production`，還會讀 `.env.local`，不能因此寄給真的人。
+  - 正式環境、`MAIL_KEY` 或 `MAIL_FROM` 有設，但 `VERCEL_ENV` 沒設或空白：不寄，啟動那一行說 `VERCEL_ENV is missing`。換到別的主機時才不會悄悄關著。
+  - `VERCEL_ENV` 是別的值（預覽、開發）與 `NODE_ENV` 不是 `production`：當作沒設，也不印。預覽上註冊是 `signup_off`，不會用掉額度。開發的假信箱照舊。
+  - `VERCEL_ENV` 由平台自己給，不要自己寫進 `.env.local`；從平台把正式環境的設定整份抓到本機也會帶到它，那樣就真的會寄。
 - **接在哪裡**：`core/signup.ts` 的 `site()`（沒有假信箱時）與 `core/alert.ts` 的 `current()`。
 - **要求**：`POST https://api.resend.com/emails`，`Authorization: Bearer <MAIL_KEY>`，JSON 只有 `from`、`to`、`subject`、`text`。主旨有換行或控制字元、收件人不是剛好一個信箱，就不送、當作沒寄成，不自己改成能送的。
 - **算寄出**：只有狀態 200 而且 JSON 的 `id` 是有字的文字。服務收下不代表信到了；被退信這裡不知道，要到服務的後台看。
@@ -1088,9 +1092,9 @@ checkMail(env = process.env): void;                                             
 1. 選定服務與方案，開帳號。不是 Resend 就先改 `core/mail.ts` 與它的檢查。
 2. 選寄信用的網域（建議子網域，例如 `mail.<網域>`），照服務給的內容加 DNS 紀錄（SPF、DKIM；另外加 DMARC），等後台顯示驗證通過。關掉開信與點擊追蹤。
 3. 開一把只能寄信、只限這個網域的金鑰。不經過聊天、不進 git。
-4. 決定 `MAIL_FROM` 與 `ALERT_TO`，和 `MAIL_KEY` 一起只設在正式環境，重新部署；啟動的記錄不能有 `[mail]`。信箱會交給這家服務，信的內容也可能留在它的後台：隱私說明要寫到。
+4. 決定 `MAIL_FROM` 與 `ALERT_TO`，和 `MAIL_KEY` 一起只設在正式環境，重新部署。啟動的記錄有 `[mail]` 或 `[alert]` 就是有錯，照它說的變數改；是 `VERCEL_ENV is missing` 就到平台打開「提供系統環境變數」。**沒有這兩行不代表設好了**：兩個都沒設、只設到預覽，也不會印。真的收到第 5、6 步的信才算。信箱會交給這家服務，信的內容也可能留在它的後台：隱私說明要寫到。
 5. 試通知：趁還沒開放付款，把 `PAY_SALES` 暫時設成 `test`、重新部署，帶 `CRON_SECRET` 叫一次 `/pay/sweep`（這次會回 500），`ALERT_TO` 要收到一封 `pay_config`。改回來再部署。不另做寄測試信的指令：那要把金鑰放到自己的電腦，也試不到正式網站的設定。
-6. 試驗證信：用自己的公司 Email 註冊一次，看信到了、不在垃圾信、寄件人正確。
+6. 試驗證信：要先把核准過的說明與條款放進 `core/legal-text.ts` 並部署，不然註冊還是 `signup_off`，和沒設寄信看起來一樣（記錄會有 `[legal]`）。用自己的公司 Email 註冊一次，看信到了、不在垃圾信、寄件人正確。
 
 ### 備份與還原
 總表（哪些決定會倒退、怎麼補、資料從哪裡來）、步驟與時間見 `tests/ops/RESTORE.md`。`tests/ops-restore.test.ts` 查備份與還原；`tests/ops-restore-redo.test.ts` 真的走一次：備份、做完總表每一件事、還原、補做、開放，再用每個人的身分比對，看得到的與算數的同意都不能比出事前多；`tests/ops-restore-decide.test.ts` 查誤操作、紀錄檔壞掉、連錯資料庫；`tests/ops-restore-leave.test.ts` 查刪掉、取消、等待刪除的公司與刪除後收到的錢；`tests/ops-restore-walk.test.ts` 照文件灰底的指令真的走兩遍，文件改了要一起改。真的 Neon 演練在上線前做。
