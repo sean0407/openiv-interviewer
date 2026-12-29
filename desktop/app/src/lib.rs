@@ -1,4 +1,4 @@
-//! OpenSaid 面試官桌面 App 的外殼。畫面是公司網站的網頁，規則在 opensaid-live；這裡只管視窗、指令、登入與系統。
+//! OpenSaid 桌面 App 的外殼。畫面是公司網站的網頁，規則在 opensaid-live；這裡只管視窗、指令、登入與系統。
 mod commands;
 mod system;
 

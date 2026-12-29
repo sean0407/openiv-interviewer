@@ -1,6 +1,6 @@
 [package]
 name = "opensaid-app"
-description = "OpenSaid 面試官桌面 App 的外殼：視窗、指令、鑰匙圈、登入連結"
+description = "OpenSaid 桌面 App 的外殼：視窗、指令、鑰匙圈、登入連結"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
