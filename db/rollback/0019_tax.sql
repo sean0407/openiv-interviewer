@@ -10,7 +10,7 @@ do $$ begin
 end $$;
 drop trigger tax_forget on iv.tenants;
 drop trigger tax_wait on iv.tenants;
-drop function iv.ops_tax(uuid, text), iv.tax_wait(), iv.tax_open(), iv.tax_turn(uuid, text, text), iv.tax_redone(uuid, uuid, uuid), iv.ops_tax_left(uuid), iv.ops_tax_release(uuid, text, text, text, uuid), iv.ops_tax_set(uuid, text, text, uuid), iv.tax_change(uuid, text), iv.tax_close(uuid), iv.tax_forget(), iv.tax_lost(), iv.tax_held(uuid, text);
+drop function iv.ops_tax(uuid, text), iv.tax_wait(), iv.tax_open(), iv.tax_doubt(uuid), iv.tax_ready(uuid), iv.tax_mended(iv.tax_redo), iv.tax_turn(uuid, text, text), iv.tax_redone(uuid, uuid, uuid), iv.ops_tax_left(uuid), iv.ops_tax_release(uuid, text, text, text, uuid), iv.ops_tax_set(uuid, text, text, uuid), iv.tax_change(uuid, text), iv.tax_close(uuid), iv.tax_forget(), iv.tax_lost(), iv.tax_held(uuid, text);
 -- 換回 0006、0011、0015、0017 的樣子，一字不差
 create or replace function iv.pay_draft(p_plan text, p_carrier text, p_barcode text, p_tax_id text, p_buyer_name text, p_now timestamptz, out v_credits integer, out v_amount integer, out v_tax text, out v_buyer text)
 language plpgsql volatile set search_path = pg_catalog, pg_temp as $$
@@ -130,5 +130,15 @@ alter table iv.ops_log drop constraint ops_log_action_check;
 alter table iv.ops_log add constraint ops_log_action_check check (action in ('orders', 'orders.reveal', 'company', 'company.reveal', 'ai-cost', 'status', 'stuck', 'log',
     'refund', 'company.stop', 'company.start', 'member.stop', 'member.start', 'member.unbind', 'ai.stop', 'ai.start', 'signup.stop', 'signup.start',
     'close-refund', 'set-auth', 'invoice-ecpay', 'invoice-hand', 'settle-refund', 'close-deleted'));
+create or replace function iv.ops_end(p_run uuid, p_code text) returns boolean language plpgsql security definer set search_path = pg_catalog, pg_temp set lock_timeout = '5s' as $$
+begin
+  perform 1 from iv.ops_log l where l.run = p_run and l.code is null and l.who = session_user for update;
+  if not found then return false; end if;
+  insert into iv.ops_log (run, action, target, code)
+    select l.run, l.action, l.target, case when p_code ~ '^[A-Za-z0-9_]{1,40}$' then p_code else 'unavailable' end
+      from iv.ops_log l where l.run = p_run and l.code is null and l.who = session_user
+    on conflict do nothing;
+  return found;
+end $$;
 drop table iv.tax_claims, iv.tax_redo;
 reset role;

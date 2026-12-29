@@ -132,7 +132,7 @@ function plan([what, ...a]: string[], reveal: boolean, redo: string | null): Pla
       const rows = await q("select kind, trade_no, since from iv.pay_stuck(now())"), gone = new Map((await q("select * from iv.ops_gone($1)", [run])).map((r) => [r.trade_no, r.early as boolean | null]));
       const left = await q("select * from iv.ops_tax_left($1)", [run]);
       return [...rows.map((r) => show(r.kind === "deleted" ? { ...r, early: GONE[String(gone.get(r.trade_no) ?? null)] } : r)),
-        ...left.map((r) => `還原後照順序重做：tax-${r.kind}｜公司代號：${r.company}｜原本做的時間：${when(r.at)}｜加上 --redo ${r.run}`)];
+        ...left.map((r) => r.doubt ? `還原後重做時打過兩種，還沒弄清楚，註冊不能恢復：${r.kind === "release" ? "取消" : "改號碼"}｜公司代號：${r.company}｜原本做的時間：${when(r.at)}｜照工單再打一次，加上 --redo ${r.run}` : `還原後照順序重做：tax-${r.kind}｜公司代號：${r.company}｜原本做的時間：${when(r.at)}｜加上 --redo ${r.run}`)];
     } };
     case "log": return n > 1 || (n === 1 && !(/^\d{1,3}$/.test(x) && Number(x) >= 1 && Number(x) <= 500)) ? null : {
       action: "log", target: null,
@@ -221,7 +221,7 @@ function plan([what, ...a]: string[], reveal: boolean, redo: string | null): Pla
 }
 
 /** 打錯是 null：認不得、重複或少了值的參數，都不猜意思。 */
-function read(args: string[]): { p: Plan; yes: boolean; reason: string | null; ticket: string | null } | null {
+function read(args: string[]): { p: Plan; yes: boolean; reason: string | null; ticket: string | null; redo: string | null } | null {
   const rest: string[] = [], seen = new Set<string>();
   let reason: string | null = null, ticket: string | null = null, redo: string | null = null;
   for (let i = 0; i < args.length; i++) {
@@ -236,7 +236,7 @@ function read(args: string[]): { p: Plan; yes: boolean; reason: string | null; t
   }
   const yes = seen.has("--yes"), reveal = seen.has("--reveal"), p = rest.includes("") ? null : plan(rest, reveal, redo);
   if (!p || (yes && !p.look) || (reveal && !p.action.endsWith(".reveal")) || (redo !== null && !(p.action.startsWith("tax.") && COMPANY.test(redo)))) return null;
-  return { p, yes, reason, ticket };
+  return { p, yes, reason, ticket, redo };
 }
 
 /** 只認得出自己丟的代碼；其他錯誤的內容一律不印。 */
@@ -257,9 +257,11 @@ export async function ops(args: string[], { on, say: print }: { on: Db; say: (li
   const say = (line: string) => print(line.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, " "));
   const asked = read(args);
   if (!asked) { say(HELP); return 2; }
-  const { p, yes, reason, ticket } = asked, write = !!p.look && yes;
+  const { p, yes, reason, ticket, redo } = asked, write = !!p.look && yes;
+  let hint = "";
   const refuse = (code: string) => {
     say(`沒有做：${MESSAGES[code] ?? MESSAGES.unavailable}`);
+    if (hint) say(hint);
     if (code === "reason_code") say(`這個指令用 --reason 加下面其中一個：${codes(REASONS[p.action] ?? LOOK)}`);
     return 1;
   };
@@ -270,7 +272,14 @@ export async function ops(args: string[], { on, say: print }: { on: Db; say: (li
     run = b!.run;
   } catch (e) { return refuse(codeIn(e) ?? "unavailable"); }
   /** 記結果；false 是已經有結果了。 */
-  const end = (code: string) => on.tx(async (q) => (await q("select iv.ops_end($1, $2) as ok", [run, code]))[0]!.ok as boolean);
+  const end = (code: string) => on.tx(async (q) => {
+    // 輪到的這一項說已經是這樣：多半是上一項打成了這一項的內容
+    if (redo && code === "ops_same") {
+      const [now] = await q("select * from iv.ops_tax_left($1)", [run]);
+      if (now?.run === redo && !now.doubt && now.back) hint = `多半是上一項打成了這一項的統編或 Email。回到上一項：用 --redo ${now.back}，照上一項自己的工單，把對的統編和 Email 再打一次；然後再做這一項（--redo ${redo}）。`;
+    }
+    return (await q("select iv.ops_end($1, $2) as ok", [run, redo ? `${code}:${redo}` : code]))[0]!.ok as boolean;
+  });
 
   if (!write) {
     try {
