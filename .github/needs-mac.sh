@@ -89,6 +89,16 @@ compare() {
   [ -n "$some" ] || runs "沒有差別" "$base"
 }
 
+# 這個分支開著的 PR，放進 `count` 與 `pulls`。
+ask() {
+  # 先寫有幾個，少了才看得出來。
+  gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f "head=${GITHUB_REPOSITORY%%/*}:$branch" -f per_page=100 \
+    --jq 'if type == "array" then length, (.[] | "\(.head.repo.full_name) \(.head.ref) \(.base.ref)") else error("no list") end' \
+    > "$work/pulls" || runs "問不到 PR"
+  { IFS= read -r count && mapfile -t pulls; } < "$work/pulls" || runs "看不懂的 PR 清單"
+  { [[ $count =~ ^[0-9]{1,2}$ ]] && [ "$count" = "${#pulls[@]}" ]; } || runs "看不懂的 PR 清單"
+}
+
 [ "${GITHUB_RUN_ATTEMPT:-}" = 1 ] || runs "人工整個重跑"
 [ -n "${DEFAULT_BRANCH:-}" ] || runs "不知道預設分支"
 [ "$(git rev-parse --is-shallow-repository)" = false ] || runs "歷史不完整"
@@ -104,12 +114,15 @@ case ${GITHUB_EVENT_NAME:-} in
     [[ ${GITHUB_REF:-} == refs/heads/?* ]] || runs "不是分支"
     branch=${GITHUB_REF#refs/heads/}
     [ "$branch" != "$DEFAULT_BRANCH" ] || runs "預設分支一律測"
-    # 先寫有幾個，少了才看得出來。
-    gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f "head=${GITHUB_REPOSITORY%%/*}:$branch" -f per_page=100 \
-      --jq 'if type == "array" then length, (.[] | "\(.head.repo.full_name) \(.head.ref) \(.base.ref)") else error("no list") end' \
-      > "$work/pulls" || runs "問不到 PR"
-    { IFS= read -r count && mapfile -t pulls; } < "$work/pulls" || runs "看不懂的 PR 清單"
-    { [[ $count =~ ^[0-9]{1,2}$ ]] && [ "$count" = "${#pulls[@]}" ]; } || runs "看不懂的 PR 清單"
+    # PR 常在推送後幾秒才開：最多問一分鐘。
+    # 就算和預設分支比起來用不到 Mac，也不能省掉這段等待：它可能要併入別的分支，
+    # 在那裡把 Mac 的改動還原，或帶進新的。
+    for ((left = 6; ; left--)); do
+      ask
+      if [ "$count" != 0 ] || [ "$left" = 0 ]; then break; fi
+      echo "還沒有 PR：10 秒後再問"
+      sleep 10
+    done
     for pull in "${pulls[@]}"; do
       read -r repo head base rest <<< "$pull"
       { [ "$repo" = "$GITHUB_REPOSITORY" ] && [ "$head" = "$branch" ] && [ -n "$base" ] && [ -z "$rest" ]; } || runs "看不懂的 PR"

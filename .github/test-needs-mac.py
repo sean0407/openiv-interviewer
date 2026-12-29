@@ -29,7 +29,12 @@ FINE = []
 FOLDER = {"desktop/app/tests/licenses.rs": 1}
 MAC_JOBS = {"desktop-mac"}
 
+# ANSWER 每一行是一次的答案，最後一行給之後的每一次。
 GH = """#!/usr/bin/env bash
+echo asked >> "$HOME/calls"
+n=$(grep -c asked "$HOME/calls")
+mapfile -t all <<< "${ANSWER:-}"
+ANSWER=${all[n > ${#all[@]} ? ${#all[@]} - 1 : n - 1]}
 [ "${ANSWER:-}" != fails ] || { echo '{"message":"no"}'; exit 1; }
 [[ " $* " == *" repos/o/r/pulls "* && " $* " == *" state=open "* && " $* " == *" head=o:$BRANCH "* && " $* " == *" per_page=100 "* ]] || exit 1
 while [ "$1" != --jq ]; do shift; done
@@ -52,6 +57,9 @@ class Decides(unittest.TestCase):
         (top / "bin").mkdir()
         (top / "bin/gh").write_text(GH)
         (top / "bin/gh").chmod(0o755)
+        # 不會真的等。
+        (top / "bin/sleep").write_text('#!/bin/sh\necho "slept $*" >> "$HOME/calls"\n')
+        (top / "bin/sleep").chmod(0o755)
         self.top, self.dir = top, top / "repo"
         self.env = {"PATH": f"{top}/bin:{os.environ['PATH']}", "HOME": str(top), "GIT_CONFIG_NOSYSTEM": "1",
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
@@ -87,11 +95,13 @@ class Decides(unittest.TestCase):
     def answer(self, script=SCRIPT, **more):
         out = self.top / "out"
         out.write_text("")
+        (self.top / "calls").write_text("")
         env = {**self.env, "GITHUB_OUTPUT": str(out), "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/work", "GITHUB_REPOSITORY": "o/r",
                "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": self.git("rev-parse", "HEAD"), "DEFAULT_BRANCH": "main", "ANSWER": "[]", "BRANCH": "work", **more}
         r = subprocess.run([str(script)], cwd=self.dir, env={k: v for k, v in env.items() if v is not None}, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.said = r.stdout + r.stderr
+        self.calls = (self.top / "calls").read_text().splitlines()
         self.assertIn(out.read_text(), ("mac=true\n", "mac=false\n"), self.said)
         return out.read_text() == "mac=true\n"
 
@@ -146,6 +156,52 @@ class Decides(unittest.TestCase):
         # 每一個 PR 都同意才算。
         self.runs(ANSWER=pulls("next", "main"))
         self.runs(ANSWER=pulls("main", "next"))
+
+    def test_a_pull_request_that_comes_later(self):
+        self.change(MAC)
+        self.target("next")
+        self.change(LISTED)
+        again = ["slept 10", "asked"]
+        self.skips(ANSWER="[]\n[]\n" + pulls("next"))
+        self.assertEqual(self.calls, ["asked"] + again * 2)
+        # 一次就有：不用等。
+        self.skips(ANSWER=pulls("next"))
+        self.assertEqual(self.calls, ["asked"])
+        # 一直沒有：一分鐘後用預設分支。
+        self.runs()
+        self.assertEqual(self.calls, ["asked"] + again * 6)
+        self.target("main", "origin/next")
+        self.skips()
+        self.assertEqual(self.calls, ["asked"] + again * 6)
+        for bad in ("fails", "cut", "{}"):
+            self.runs(ANSWER=f"[]\n{bad}\n[]")
+            self.assertEqual(self.calls, ["asked"] + again, bad)
+
+    def test_nothing_against_the_default_branch_but_against_the_target(self):
+        """為什麼這時候也要等。"""
+        old = self.git("rev-parse", "HEAD")
+        self.change(MAC)
+        self.target("next")
+        # 把目標分支的改動還原。
+        self.git("checkout", "-q", "origin/main", "--", MAC)
+        self.change(LISTED)
+        self.skips()
+        self.runs(ANSWER="[]\n" + pulls("next"))
+        # 帶進預設分支有、目標分支沒有的改動。
+        self.target("next", old)
+        self.git("checkout", "-q", "--detach", old)
+        self.change(MAC)
+        self.target("main")
+        self.change(LISTED)
+        self.skips()
+        self.runs(ANSWER="[]\n" + pulls("next"))
+
+    def test_no_waiting_where_it_cant_matter(self):
+        self.change(LISTED)
+        self.runs(GITHUB_REF="refs/heads/main", BRANCH="main")
+        self.assertEqual(self.calls, [])
+        self.runs(GITHUB_RUN_ATTEMPT="2")
+        self.assertEqual(self.calls, [])
 
     def test_the_target_went_on(self):
         self.change(LISTED)
