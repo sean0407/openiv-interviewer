@@ -1,7 +1,8 @@
-// 並行與隔離測試共用的連線層。資料庫在別的地方時，每多一趟來回就多幾十毫秒，所以把不必等的一起送。
-// 帶參數的查詢，套件會先問一趟型別再執行。這裡把文字、數字、真假、時間、空值直接寫進句子，這種句子固定一趟；帶陣列或物件的還是兩趟。同一句在哪條連線上都一樣多趟。
-// 不用套件的「記住問過的句子」：記過的連線一趟、沒記過的兩趟，兩邊搶的時候會變成一邊先做完，鎖壞了也測不出來。
-// 交易怎麼開、照什麼順序做、什麼時候提交，都和 core/db.ts 一樣；只少掉「等上一句的回覆，再送下一句」。
+// 並行與隔離測試共用的連線層，有兩種走法：
+// - 平常（本機與 CI，用內建的 Postgres）：被驗的動作和 core/db.ts 的正式連線一模一樣，一句等一句。每一條測試都這樣跑過，才證明正式的路是對的。
+// - 有設 TEST_DATABASE_URL（資料庫在別的地方）：每一趟來回幾十毫秒，所以把不必等的一起送。同樣的句子、順序、交易與提交，只少掉「等上一句的回覆，再送下一句」；這時驗的是那一台資料庫守不守得住規則。
+// 兩種走法裡，搶的兩邊每一句的趟數都一樣。不用套件的「記住問過的句子」：記過的連線一趟、沒記過的兩趟，會變成一邊先做完，鎖壞了也測不出來。
+// 帶參數的查詢，套件會先問一趟型別再執行。準備、核對與遠端的走法，把文字、數字、真假、時間、空值直接寫進句子，這種句子固定一趟；帶陣列或物件的還是兩趟。
 import type postgres from "postgres";
 import type { Db, Query, Row } from "../core/db.ts";
 import type { NewPerson } from "../core/tenants.ts";
@@ -31,8 +32,12 @@ export function put(text: string, params: unknown[] = []): Sent {
 const early = (text: string, params?: unknown[]): string | null =>
   /^set local role [a-z_]+$/.test(text) || text === "select set_config('app.me', $1, true), set_config('app.tenant', $2, true)" ? put(text, params)[0] : null;
 
-export const wire = (sql: postgres.Sql<any>): Db => ({
-  tx: async (run) => {
+/** 資料庫在別的地方嗎 */
+export const far = () => !!process.env.TEST_DATABASE_URL?.trim();
+/** 和 core/db.ts 的正式連線同一種寫法。 */
+const plain = (sql: postgres.Sql<any>): Db["tx"] => (run) => sql.begin((t) => run(async (text, params) => [...(await t.unsafe(text, (params ?? []) as any[]))] as Row[])) as Promise<any>;
+export const wire = (sql: postgres.Sql<any>, away = far()): Db => ({
+  tx: !away ? plain(sql) : async (run) => {
     let first: { error: unknown } | undefined;
     const sent: Promise<unknown>[] = [];
     try {

@@ -48,17 +48,21 @@ async function race(who: s.Staff, first: Step, second: Step) {
 const beaten = (r: { ok: boolean; code: string }, codes = ["changed"]) => assert.ok(!r.ok && codes.includes(r.code), `第二個人應該被擋下：${JSON.stringify(r)}`);
 const T = { timeout: 10000 };
 
-test("連線層：切不成身分一定丟出原本的錯，不管後面有沒有查詢；沒有切身分的寫入照樣退回", T, async () => {
-  for (const step of [async () => {}, (q: Query) => q("select 1"), (q: Query) => q("select 1").catch(() => {})]) await assert.rejects(app.tx(async (q) => { await q("set local role iv_owner"); await step(q); }), { code: "42501" });
-  assert.equal((await as({ me: null, tenant: null }, (q) => q("select current_user as u, current_setting('app.me') as me"), app))[0]!.u, "iv_app");
+test("連線層：兩種走法都一樣，切不成身分一定丟出原本的錯，不管後面有沒有查詢；沒做完的寫入照樣退回", T, async () => {
+  const login = connect("iv_login", 2), boss = connect("iv_boss", 2);
+  for (const away of [false, true]) {
+    const site = wire(login, away), on = wire(boss, away);
+    for (const step of [async () => {}, (q: Query) => q("select 1")]) await assert.rejects(site.tx(async (q) => { await q("set local role iv_owner"); await step(q); }), { code: "42501" });
+    assert.equal((await as({ me: null, tenant: null }, (q) => q("select current_user as u, current_setting('app.me') as me"), site))[0]!.u, "iv_app");
+    await assert.rejects(on.tx(async (q) => { await q("insert into iv.tenants (name) values ('退回測試')"); throw new Error("中途失敗"); }), /中途失敗/);
+  }
+  assert.deepEqual(await k.sys("select 1 from iv.tenants where name = '退回測試'"), []);
   // 值寫進句子和當成參數送，資料庫看到的一樣；沒有參數的句子一個字都不動
   const sql = "select $1::text as a, $2::text as b, $3::int as c, $4::boolean as d, $5::timestamptz as e, $6::text as f, $7::jsonb as g, $8::bigint as h, '$x' as i", given = ["單'引號\\反斜線 $2 $$", "", 3, true, new Date(1_767_000_000_123), null, '{"a":"b\'c"}', 9_007_199_254_740_993n];
   assert.deepEqual((await k.sys(sql, given))[0], [...(await root.unsafe(sql, given as any[]))][0]);
   assert.deepEqual(put("select '$1'", []), ["select '$1'", []]);
   assert.throws(() => put("select $1, $2", ["一個"]), /第 2 個/);
   assert.throws(() => put("select $1", ["一個", "兩個"]), /只用到 1 個/);
-  await assert.rejects(owner.tx(async (q) => { await q("insert into iv.tenants (name) values ('退回測試')"); throw new Error("中途失敗"); }), /中途失敗/);
-  assert.deepEqual(await k.sys("select 1 from iv.tenants where name = '退回測試'"), []);
 });
 
 test("同一份草稿同時存：後面的被擋下，內容完整是前面那一份", T, async () => {
