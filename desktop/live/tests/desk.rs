@@ -428,6 +428,52 @@ fn words_that_the_new_language_replaces_never_reach_the_server() {
     w.page_is_true();
 }
 
+// interview-audio 9c2301b 起，換語言時還沒定稿的那一句從頭重聽，最早約 45 秒前：舊語言在換好之前把它定稿了也一樣
+#[test]
+fn a_long_sentence_heard_again_from_its_beginning_is_kept_once() {
+    for asked_twice in [false, true] {
+        let mut w = World::live();
+        w.say("早就說完的", 3.0);
+        w.run(1.0);
+        let from = w.t();
+        w.run(25.0);
+        w.partial("很長的一句", from, w.t());
+        w.settle();
+        w.desk.set_lang(Lang::EnUs);
+        w.run(2.0);
+        let end = w.t();
+        w.settled("很長的一句舊的", from, end);
+        // 換好之前就等得夠久，會先送出去的話這時已經送了
+        w.run(4.0);
+        if asked_twice { w.desk.set_lang(Lang::EnUs); w.run(4.0); }
+        assert_eq!(w.shown(), ["早就說完的", "很長的一句舊的"], "畫面照樣馬上看得到");
+        w.hear(Event::Lang { speaker: ROOM_SPEAKER, lang: Lang::EnUs, from });
+        w.settled("one long sentence", from, end);
+        w.settle();
+        w.run(20.0);
+        assert_eq!(w.shown(), ["早就說完的", "one long sentence"]);
+        w.all_once(&["早就說完的", "one long sentence"].map(String::from));
+        w.page_is_true();
+    }
+}
+
+#[test]
+fn a_long_sentence_settled_during_a_change_is_sent_if_the_change_fails_or_the_microphone_stops() {
+    for stop in [false, true] {
+        let mut w = World::live();
+        let from = w.t();
+        w.run(25.0);
+        w.desk.set_lang(Lang::EnUs);
+        w.run(2.0);
+        w.settled("很長的一句", from, w.t());
+        w.run(4.0);
+        if stop { w.desk.stop(); } else { w.hear(Event::LangFailed { speaker: ROOM_SPEAKER, lang: Lang::EnUs }); }
+        w.settle();
+        w.run(3.0);
+        w.all_once(&["很長的一句"].map(String::from));
+    }
+}
+
 #[test]
 fn if_the_language_cannot_change_everything_stays() {
     let mut w = World::live();

@@ -213,7 +213,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 `desk_open`（用裝置憑證進網站）、`desk_sign_out` 只給 App 自己的本機頁。網頁要登出就放連結 `tauri://localhost/sign-out`：App 攔下來，不換頁，直接走登出流程，網頁沒辦法跳過「還有字沒送出」那一問。Tauri 自帶的只開「聽事件」，不開送事件、檔案、shell、http。要加指令先改這張表與 `desktop/app/tests/shell.rs`。
 
 事件 `live` 和 `live_state` 同一個形狀：`{seq, interview, phase, problem, dropped, sending, waiting, downloading, speaking, lang, partial, lines, gone, others, others_ending, expiring, expired, unkept, revoked, way, partials, sides}`。
-- 事件的 `lines` 只有新增或改過的句子，`gone` 是作廢的 `client_id`（換語言會重聽最後幾秒）。`seq` 每次加 1，跳號就重新叫 `live_state`。先聽事件再要狀態。
+- 事件的 `lines` 只有新增或改過的句子，`gone` 是作廢的 `client_id`（換語言會重聽最後幾秒，和還沒說完的那一整句）。`seq` 每次加 1，跳號就重新叫 `live_state`。先聽事件再要狀態。
 - `lines` 是 `{client_id, speaker, text, start_ms, end_ms, saved}`；`phase` 是 `idle／starting／listening／stopping／ended`；`sending` 是 `ok／offline／signed_out`；`waiting` 是還沒存的句數。
 - `way`、`partials`、`sides` 見「線上會議」；舊版 App 沒有這三個，網頁就照面對面顯示。
 - `problem`：`no_permission`、`permission_unknown`（按了開始，系統 3 秒內沒回答能不能收音，沒有開始）、`no_device`、`no_sound_permission`、`no_sound_device`（後兩個是電腦的聲音）、`no_model`、`hearing_failed`、`missed`（停止時漏了一點）、`slept`、`lang_failed`、`no_consent`（`dropped` 是刪掉幾句）、`no_call_consent`（沒有線上會議的同意，`dropped` 同上）、`consent_unknown`（線上會議 2 分鐘問不到同意）、`offline`（開始不了）、`signed_out`、`revoked`（這台被登出了）、`still_open`（停下來再查，發現還能記錄）、`no_interviews_left`，或伺服器代碼原樣（`other_device` 是另一台電腦正在收這一場；`taken_over` 是中途有另一台接手過，現在沒有人在收）。每一種都要說發生什麼、接下來怎麼做，已有的字留在畫面上。
@@ -301,7 +301,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 
 ### 離線佇列與接續
 - 每句第一次出現就給固定的 `client_id`（uuid v4），重送永遠用同一個。伺服器照 `client_id` 略過存過的，所以沒收到回覆就整批再送。
-- 一次一批、最多 50 句、照說的順序。一句話開始 11 秒後才送：換語言最多會作廢前 10 秒的字，送出去就收不回來。這只影響存檔，畫面馬上顯示。
+- 一次一批、最多 50 句、照說的順序。一句話開始 11 秒後才送：換語言最多會作廢前 10 秒的字，送出去就收不回來。換語言時還沒定稿的那一句例外，會從開頭重聽（最早約 45 秒前），所以換語言途中才定稿的句子，不管多久以前開始，都等換好、換不成或停止收音後才送。這只影響存檔，畫面馬上顯示。
 - **送字與送結束不等固定的查詢**（每 10 分鐘那一次、`not_found` 或 `candidate_closed` 後再問的那一次）：查詢還沒回、或一直失敗，別場的字與結束、這一場的字與結束都照送；只有等著再問的那一場自己先不送。
 - **一場失敗不擋別場**：查詢、存字、結束，哪一場連不上或 5xx，就那一場照下面的間隔再試，別場照常。不是畫面上這一場的失敗，`sending` 不變成 `offline`；上一場的結束還沒送出，也可以開始別場。
 - 連不上、5xx、看不懂的回覆 → 留著，1、2、4、8、15 秒後再試，不停收音。固定的查詢失敗也會再試，最久隔 10 分鐘，不會放棄。401 → 照樣收音、停止送，登入後接著送。400 `refused` → 改成一句一句送，只留下有問題的那句標「還沒存」。`candidate_closed` → 停止收音，馬上再查一次這一場才決定刪不刪，見「收音中被結案或刪除」。`agree_first`、`agree_admin`、`legal_missing` → 停止收音，字與結束留著，照同樣的間隔再試，見「使用者的說明與條款」。其他代碼 → 停止收音、不再送，字留在畫面上。
