@@ -104,6 +104,7 @@ class Decides(unittest.TestCase):
     def test_only_listed_files(self):
         self.change(LISTED, *ALSO_LISTED)
         self.skips()
+        self.assertRegex(self.said, rf"main.*{self.git('rev-parse', 'HEAD~1')}\.\.{self.git('rev-parse', 'HEAD')}")
 
     def test_a_mac_file(self):
         self.change(LISTED, MAC)
@@ -289,6 +290,18 @@ class Decides(unittest.TestCase):
         self.runs(GITHUB_BASE_REF="", **fork)
 
 
+def code(text):
+    """去掉 `//` 註解；可能在字串裡的留著。"""
+    out = []
+    for line in text.splitlines():
+        for m in re.finditer(r"(?:^|(?<=\s))//", line):
+            if re.sub(r"\\.|'\"'", "", line[:m.start()]).count('"') % 2 == 0:
+                line = line[:m.start()]
+                break
+        out.append(line)
+    return "\n".join(out)
+
+
 class Listed(unittest.TestCase):
     """清單可以放什麼。"""
 
@@ -308,15 +321,20 @@ class Listed(unittest.TestCase):
         程式自己拼出來的路徑看不出來，見 test_who_goes_through_folders。"""
         packages = {str(Path(f).parent) for f in files if Path(f).name == "Cargo.toml"}
         folders = {str(p) for f in listed for p in Path(f).parents if str(p) != "."}
-        names = {Path(f).name for f in listed}
+        names = {}
+        for f in listed:
+            names.setdefault(Path(f).name, set()).add(Path(f).parent.name)
         found = []
         for f in files:
             if f in listed or not f.startswith(MAC_FILES) or f.startswith(NOT_MAC) or Path(f).suffix not in (".rs", ".swift", ".toml", ".json", ".sh", ".py", ".plist", ".yml", ".html", ".js"):
                 continue
-            code = "\n".join(l for l in text(f).splitlines() if not re.match(r"\s*(//|#(?!\[)|<!--)", l))
+            now = "\n".join(l for l in text(f).splitlines() if not re.match(r"\s*(//|#(?!\[)|<!--)", l))
+            if f.endswith((".rs", ".swift", ".js")):
+                now = code(now)
             near = [str(Path(f).parent)] + [p for p in packages if p == "." or f.startswith(p + "/")]
-            quoted = set(re.findall(r'"([^"\n]+)"', code))
-            for word in quoted | set(re.findall(r"[^\s\"'`=:,;(){}<>|&]+", code)):
+            quoted = set(re.findall(r'"([^"\n]+)"', now))
+            parts = {p for q in quoted for p in q.split("/")} | ({".."} if re.search(r"\.(parent|ancestors|pop)\(\)", now) else set())
+            for word in quoted | set(re.findall(r"[^\s\"'`=:,;(){}<>|&]+", now)):
                 word = word.removeprefix("$PWD/")
                 if word.startswith("/") or word == "." or len(word) > 300:
                     continue
@@ -324,35 +342,42 @@ class Listed(unittest.TestCase):
                     to = os.path.normpath(os.path.join(at, word))
                     if to in listed or to in folders and word in quoted:
                         found.append(f"{f}: {word}")
-                if word in quoted and word in names:
+                # 只有檔名時，程式裡也要有它資料夾的名字，或有往上層走，才算。
+                if word in quoted and word in names and (names[word] | {".."}) & parts:
                     found.append(f"{f}: {word}")
         return sorted(set(found))
 
     def test_nothing_on_the_mac_reads_them(self):
         text = lambda f: (ROOT / f).read_text(errors="replace")
         found = [x for x in self.reads(self.files, self.listed, text) if x not in FINE]
-        self.assertEqual(found, [], "把檔案移出 needs-mac.sh 的清單；確定沒關係才加進 FINE")
+        self.assertEqual(found, [], "每一行是「檔案: 名字」。那個檔案真的會讀清單裡的它，就把它移出 needs-mac.sh 的 UNRELATED；其實是別的東西，就把這一行加進 FINE")
 
     def test_the_search_finds_them(self):
         at = CODE_AT.rsplit("/", 1)[0]
         up = os.path.relpath(REAL_LISTED, at)
         package = os.path.relpath(REAL_LISTED, PACKAGE)
         folder, name = package.rsplit("/", 1) if "/" in package else (".", package)
-        for code in (f'include_str!("{up}")', f'Path::new(env!("CARGO_MANIFEST_DIR")).join("{package}")', f'read(root.join("x").join("{name}"))', f'fs::read_dir(root.join("{folder}/"))' if folder != "." else f'include_bytes!("{up}")'):
-            with self.subTest(code):
+        for says in (f'include_str!("{up}")', f'Path::new(env!("CARGO_MANIFEST_DIR")).join("{package}")', f'read(root.join("{Path(REAL_LISTED).parent.name}").join("{name}"))', f'read(here.parent().join("{name}"))', f'fs::read_dir(root.join("{folder}/"))' if folder != "." else f'include_bytes!("{up}")'):
+            with self.subTest(says):
                 files = [CODE_AT, REAL_LISTED, f"{PACKAGE}/Cargo.toml".removeprefix("./")]
-                self.assertTrue(self.reads(files, {REAL_LISTED}, lambda f: code if f == CODE_AT else ""))
-                self.assertFalse(self.reads(files, {REAL_LISTED}, lambda f: f"// {code}" if f == CODE_AT else ""))
+                self.assertTrue(self.reads(files, {REAL_LISTED}, lambda f: says if f == CODE_AT else ""))
+                for quiet in (f"// {says}", f"    let a = 1; // {says}"):
+                    self.assertFalse(self.reads(files, {REAL_LISTED}, lambda f: quiet if f == CODE_AT else ""))
+        self.assertFalse(self.reads(files, {REAL_LISTED}, lambda f: f'dir.join("{name}")' if f == CODE_AT else ""))
+
+    def test_what_a_comment_is(self):
+        for text, left in (("a() // b", "a() "), ("// b", ""), ('x("https://a") // b', 'x("https://a") '), ('x(" // b")', 'x(" // b")'), ('x("\\" // b")', 'x("\\" // b")'), ("x('\"') // b", "x('\"') ")):
+            self.assertEqual(code(text), left)
 
     def test_who_goes_through_folders(self):
         """拿專案資料夾來用、後面沒接固定名稱的，什麼都可能讀到。"""
         found = {}
         for f in self.files:
             if f.startswith(MAC_FILES) and f.endswith(".rs"):
-                n = len(re.findall(r'env!\("CARGO_MANIFEST_DIR"\)\)?(?!\)?\s*\.join\(")', (ROOT / f).read_text()))
+                n = len(re.findall(r'env!\("CARGO_MANIFEST_DIR"\)\)?(?!\)?\s*\.join\(")', code((ROOT / f).read_text())))
                 if n:
                     found[f] = n
-        self.assertEqual(found, FOLDER, "可能讀到清單裡的檔案：看過沒問題再改 FOLDER")
+        self.assertEqual(found, FOLDER, "有檔案用 CARGO_MANIFEST_DIR 的次數變了。去看那裡：可能讀到 needs-mac.sh 清單裡的檔案，就把它移出 UNRELATED；再把新的次數寫進 FOLDER")
 
 
 class Workflow(unittest.TestCase):
@@ -360,12 +385,22 @@ class Workflow(unittest.TestCase):
 
     def setUp(self):
         self.text = (ROOT / ".github/workflows/test.yml").read_text()
-        parts = re.split(r"(?m)^  ([\w-]+):\n", self.text.split("\njobs:\n")[1])
+        parts = re.split(r"(?m)^  ([\w-]+):.*\n", self.text.split("\njobs:\n")[1])
         self.jobs = dict(zip(parts[1::2], parts[2::2]))
+
+    def test_when_each_job_runs(self):
+        """`all` 少了 always()，前面有工作失敗時它會被略過，而 GitHub 把略過當成通過。"""
+        event = "github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository"
+        for j, t in self.jobs.items():
+            want = "needs.decide.outputs.mac == 'true'" if j in MAC_JOBS else f"always() && ({event})" if j == "all" else event
+            self.assertEqual(re.findall(r"(?m)^    if: (.*)$", t), [want], f"test.yml 的工作 `{j}` 的 `if` 要剛好是這樣；規則真的改了才兩邊一起改")
+        self.assertEqual(self.jobs["all"].count("if:"), 1, "`all` 的步驟不能略過：把步驟的 `if` 拿掉")
+        for line in ("      mac: ${{ steps.mac.outputs.mac }}\n", "      - id: mac\n", "        run: .github/needs-mac.sh\n"):
+            self.assertIn(line, self.jobs["decide"], "needs-mac.sh 的答案要從 `decide` 傳出來")
 
     def test_who_waits_for_the_answer(self):
         macs = {j for j, t in self.jobs.items() if "runs-on: macos" in t}
-        self.assertEqual(macs, MAC_JOBS)
+        self.assertEqual(macs, MAC_JOBS, "在 Mac 上跑的工作多了或少了：改 MAC_JOBS，還有 `all` 的 `needs` 與 `case`")
         for j, t in self.jobs.items():
             if j in macs:
                 self.assertIn("    needs: decide\n    if: needs.decide.outputs.mac == 'true'\n", t)
@@ -376,7 +411,7 @@ class Workflow(unittest.TestCase):
     def test_all_passes_only_if_all_did(self):
         job = self.jobs["all"]
         others = [j for j in self.jobs if j != "all"]
-        self.assertEqual(re.search(r"needs: \[(.*)\]", job)[1].split(", "), others)
+        self.assertEqual(re.search(r"needs: \[(.*)\]", job)[1].split(", "), others, "`all` 要等其他每一個工作，順序也一樣：改它的 `needs`")
         env = dict(re.findall(r"(?m)^          (\w+): \$\{\{ needs\.([\w.-]+) \}\}$", job))
         run = re.sub("(?m)^          ", "", job.split("run: |\n")[1])
         rest = [j for j in others if j != "decide"]
@@ -389,7 +424,7 @@ class Workflow(unittest.TestCase):
                 if r.returncode == 0:
                     passed.append(now)
         good = {f"{j}.result": "success" for j in others}
-        self.assertEqual(passed, [good | {"decide.outputs.mac": "true"}, good | {"decide.outputs.mac": "false"} | {f"{j}.result": "skipped" for j in rest if j in MAC_JOBS}])
+        self.assertEqual(passed, [good | {"decide.outputs.mac": "true"}, good | {"decide.outputs.mac": "false"} | {f"{j}.result": "skipped" for j in rest if j in MAC_JOBS}], "看 `all` 的 `env` 與 `case`：只有這兩種情況可以通過")
 
     def test_main_ends_no_run(self):
         self.assertIn("\n  group: test-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}\n  cancel-in-progress: true\n", self.text)
