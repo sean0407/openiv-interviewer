@@ -221,7 +221,7 @@ function plan([what, ...a]: string[], reveal: boolean, redo: string | null): Pla
 }
 
 /** 打錯是 null：認不得、重複或少了值的參數，都不猜意思。 */
-function read(args: string[]): { p: Plan; yes: boolean; reason: string | null; ticket: string | null; redo: string | null } | null {
+function read(args: string[]): { p: Plan; yes: boolean; reason: string | null; ticket: string | null; redo: string | null; typed: string[] } | null {
   const rest: string[] = [], seen = new Set<string>();
   let reason: string | null = null, ticket: string | null = null, redo: string | null = null;
   for (let i = 0; i < args.length; i++) {
@@ -236,7 +236,7 @@ function read(args: string[]): { p: Plan; yes: boolean; reason: string | null; t
   }
   const yes = seen.has("--yes"), reveal = seen.has("--reveal"), p = rest.includes("") ? null : plan(rest, reveal, redo);
   if (!p || (yes && !p.look) || (reveal && !p.action.endsWith(".reveal")) || (redo !== null && !(p.action.startsWith("tax.") && COMPANY.test(redo)))) return null;
-  return { p, yes, reason, ticket, redo };
+  return { p, yes, reason, ticket, redo, typed: rest.slice(1) };
 }
 
 /** 只認得出自己丟的代碼；其他錯誤的內容一律不印。 */
@@ -257,7 +257,7 @@ export async function ops(args: string[], { on, say: print }: { on: Db; say: (li
   const say = (line: string) => print(line.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, " "));
   const asked = read(args);
   if (!asked) { say(HELP); return 2; }
-  const { p, yes, reason, ticket, redo } = asked, write = !!p.look && yes;
+  const { p, yes, reason, ticket, redo, typed } = asked, write = !!p.look && yes;
   let hint = "";
   const refuse = (code: string) => {
     say(`沒有做：${MESSAGES[code] ?? MESSAGES.unavailable}`);
@@ -273,12 +273,16 @@ export async function ops(args: string[], { on, say: print }: { on: Db; say: (li
   } catch (e) { return refuse(codeIn(e) ?? "unavailable"); }
   /** 記結果；false 是已經有結果了。 */
   const end = (code: string) => on.tx(async (q) => {
-    // 輪到的這一項說已經是這樣：多半是上一項打成了這一項的內容
-    if (redo && code === "ops_same") {
-      const [now] = await q("select * from iv.ops_tax_left($1)", [run]);
+    const same = redo !== null && code === "ops_same";
+    if (same) {
+      const left = await q("select * from iv.ops_tax_left($1)", [run]), [now] = left;
+      // 弄清楚要人對過工單：打的原樣印給他看，紀錄不留
+      if (!write && left.some((r) => r.run === redo && r.doubt)) hint = `這只是預覽，還不算確認，註冊仍然不能恢復。要確認的是：公司代號 ${typed[0]}｜統編 ${typed[1]}${typed[2] ? `｜Email ${typed[2]}` : ""}。和這一項的工單逐字對：每一個都一樣，才正式做一次；有一個不一樣，就是打錯的那一次，不要做。`;
+      // 輪到的這一項說已經是這樣：多半是上一項打成了這一項的內容
       if (now?.run === redo && !now.doubt && now.back) hint = `多半是上一項打成了這一項的統編或 Email。回到上一項：用 --redo ${now.back}，照上一項自己的工單，把對的統編和 Email 再打一次；然後再做這一項（--redo ${redo}）。`;
     }
-    return (await q("select iv.ops_end($1, $2) as ok", [run, redo ? `${code}:${redo}` : code]))[0]!.ok as boolean;
+    // 帶著編號的 ops_same 就是弄清楚了（iv.tax_doubt），所以預覽的不帶
+    return (await q("select iv.ops_end($1, $2) as ok", [run, redo && (write || !same) ? `${code}:${redo}` : code]))[0]!.ok as boolean;
   });
 
   if (!write) {
