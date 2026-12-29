@@ -2,7 +2,7 @@ import { messageOf } from "../../core/errors.ts";
 import { devLogin } from "../../core/session.ts";
 import { signInDev } from "../actions.ts";
 import css from "./login.module.css";
-import logo from "./logo.svg";
+import logo from "../icon.svg"; // 和瀏覽器分頁的小圖示是同一個檔
 
 export const dynamic = "force-dynamic";
 const TRY = [["lead@a.test", "甲公司負責人"], ["admin@a.test", "甲公司管理員"], ["iv@a.test", "甲公司面試官"], ["admin@b.test", "乙公司管理員"], ["both@x.test", "兩家公司的面試官"], ["both.admin@x.test", "兩家公司的管理員"]];

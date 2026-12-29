@@ -50,6 +50,7 @@ describe("內容與合併", () => {
     const [m] = b.mails;
     assert.equal(m!.to, TO);
     for (const x of ["pay_error", o.no, "1", "2027-03-03", "12:05"]) assert.ok(m!.text.includes(x), `信裡沒有 ${x}：${m!.text}`);
+    assert.match(m!.subject, /^OpenSaid 網站有錯誤：/);
     assert.match(`${m!.subject}${m!.text}`, /[一-鿿]{4,}/, "要有看得懂的說明");
     clean("通知", b.mails, f.secrets);
   });

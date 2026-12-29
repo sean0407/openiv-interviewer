@@ -81,7 +81,7 @@ function current(): Alerts | null {
 const time = (d: Date) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei", dateStyle: "short", timeStyle: "medium" }).format(d);
 const letter = (to: string, list: Item[]): Mail => ({
   to,
-  subject: `面試官網站有錯誤：${list.map((x) => `${x.code} ${x.count} 次`).join("、")}`,
+  subject: `OpenSaid 網站有錯誤：${list.map((x) => `${x.code} ${x.count} 次`).join("、")}`,
   text: list.map((x) => [`${SAY[x.code] ?? SAY.other}（${x.code}）`, `次數：${x.count}`, `第一次：${time(x.first_at)}`, `最後一次：${time(x.last_at)}`,
     ...(x.orders.length ? [`訂單編號：${x.orders.join("、")}`] : [])].join("\n")).join("\n\n")
 });

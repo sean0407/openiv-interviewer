@@ -23,7 +23,7 @@ const mod = () => part<Mod>("core/mail.ts", "mailService", "mailWrong", "checkMa
 const T = { timeout: 20_000 }, root = join(import.meta.dirname, "..");
 const KEY = "re_fake_KEY_0123456789", FROM = "面試官 <no-reply@mail.example.com>", TO = "someone@corp.example.com";
 const SET = { MAIL_KEY: KEY, MAIL_FROM: FROM }, PROD = { NODE_ENV: "production", VERCEL_ENV: "production" }, LIVE: Env = { ...PROD, ...SET };
-const MAIL: Mail = { to: TO, subject: "面試官：註冊公司的驗證碼", text: "你的驗證碼是 918273\n\n請用最新的一封。" };
+const MAIL: Mail = { to: TO, subject: "OpenSaid：註冊公司的驗證碼", text: "你的驗證碼是 918273\n\n請用最新的一封。" };
 /** 服務的錯誤常常把整個要求帶出來。 */
 const LEAK = `provider says: ${KEY} ${TO} 918273`, SECRETS = [KEY, TO, "no-reply@mail.example.com", "918273", "provider says"];
 const ok = (body: unknown = { id: "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794" }, status = 200) => new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });

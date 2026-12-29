@@ -57,7 +57,7 @@ const line = (s: string) => s.replace(/[\p{Cc}\p{Cf}\p{Z}]+/gu, " ");
 const time = (d: Date) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei", dateStyle: "short", timeStyle: "short" }).format(d);
 /** 只有公司、誰、什麼時候、把誰、職缺與身分。沒有應徵者或面試的內容。 */
 const letter = (to: string, mine: Due[]): Mail => ({
-  to, subject: `面試官：${mine.length} 件人員變動`,
+  to, subject: `OpenSaid：${mine.length} 件人員變動`,
   text: [`公司：${line(mine[0]!.company)}`, ...mine.map((n) => `${time(n.at)}\n${line(n.actor_name)}（${line(n.actor_email)}）把 ${line(n.name)}（${line(n.email)}）${change({ ...n, job_id: n.job_title })}${n.job_title ? `\n職缺：${line(n.job_title)}` : ""}`),
     "如果你不知道這件事，請登入後查看，並向公司的人確認。"].join("\n\n")
 });
