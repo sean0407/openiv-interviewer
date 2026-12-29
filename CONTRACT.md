@@ -407,7 +407,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 | 刪除停止使用的公司 | `GET /leave/sweep` | 每天 UTC 17:30；回 500 而且 `failed` 是 0，代表還沒做完，再叫一次就會接著做 | `LEAVE_CRON_SECRET` |
 
 - 不靠 Vercel 內建的排程：它只會自動帶 `CRON_SECRET` 這一把。上線時改用能自己填標頭的排程服務，每一個都帶 `Authorization: Bearer <自己那一把>`。密鑰只放主機與排程服務的設定，不放網址、不進 git。
-- **密鑰的規則**（`core/cron.ts`，四個都一樣；檢查在 `tests/cron.test.ts`）：每一把至少 32 字，而且和另外三把、`AUTH_SECRET`、`LEAVE_MARK_KEY` 都不同。沒設、太短或一樣就回 401、什麼都不做，平台的記錄印一行變數名稱（例如 `[pay] CRON_SECRET must differ from JOB_CRON_SECRET`），不印值。設定對、只是帶的不對：401，不印。
+- **密鑰的規則**（`core/cron.ts`，四個都一樣；檢查在 `tests/cron.test.ts`）：每一把至少 32 字，而且和另外三把、`AUTH_SECRET`、`LEAVE_MARK_KEY` 都不同。沒設、太短或一樣就回 401、什麼都不做，平台的記錄印一行變數名稱（例如 `[pay] CRON_SECRET must differ from JOB_CRON_SECRET`），不印值；有設但不能用的另外通知一次（`other`），沒設的不通知。設定對、只是帶的不對：401，不印。
 - 回覆不是 200，或時間到了卻沒有叫，都要有人收到通知。
 - 上線前每一個都實際叫一次：對的密鑰是 200；別的排程的密鑰是 401。
 
@@ -442,7 +442,7 @@ App 是網頁的外殼（Tauri 2）：畫面全部是 `/interviews` 底下的網
 - 不能登入 Google 的 Email 也驗證得過，開通後卻登不進去：註冊頁要先說明「之後要用這個 Email 以 Google 登入」；已經發生的由管理工具處理。
 - 不洩漏：統編或 Email 註冊過沒有，`signup_start` 與 `signup_check` 的回答都一樣；`tax_id_taken` 只有驗證過 Email 的人看得到。
 - 個資：申請（公司、統編、Email、姓名）開通就刪，沒完成的留 1 小時；寄送紀錄只有 Email 的雜湊與統編，留 24 小時；次數限制只有比對值與時間，留 1 小時。都要等下一次清除才真的刪掉。
-- **清除的排程**：`GET /signup/sweep`，帶 `Authorization: Bearer <SIGNUP_CRON_SECRET>`（至少 32 字的隨機字串，在 `.env.example`）。這一把是自己的，不沿用 `CRON_SECRET`、`JOB_CRON_SECRET` 或 `LEAVE_CRON_SECRET`：這條路徑隨時都有人叫，也最不重要，不能因為它外流就叫得動收款、停用與刪除公司。沒設、不對、和另外三把任何一把一樣，都是 401，什麼都不做。
+- **清除的排程**：`GET /signup/sweep`，帶 `Authorization: Bearer <SIGNUP_CRON_SECRET>`（至少 32 字的隨機字串，在 `.env.example`）。這一把是自己的，不沿用 `CRON_SECRET`、`JOB_CRON_SECRET` 或 `LEAVE_CRON_SECRET`：這條路徑隨時都有人叫，也最不重要，不能因為它外流就叫得動收款、停用與刪除公司。不對，或不合「上線要做：排程」的密鑰規則，都是 401，什麼都不做。
   - 用網站的連線、沒有身分（`{ me: null, tenant: null }`）只叫 `iv.signup_purge()`，不另開資料庫身分：網站本來就能執行它，它只刪得掉過期的申請（1 小時）、次數（1 小時）與寄送紀錄（24 小時），碰不到已經開通的公司。
   - 做完回 200 與 `{ done: true }`，出錯回 500；`Cache-Control: no-store`。回覆與紀錄不寫 Email、統編、公司、密鑰。重跑、同時跑都安全。檢查在 `tests/signup-sweep.test.ts`。
 - 開通的人是管理員，也有招募權限（不然只有一個人的公司開不了職缺）。
@@ -599,7 +599,7 @@ AI 不替人決定：不排名、不算總分或平均、不預選、不寫「�
 **30 天**：用資料庫時鐘、台灣日期。結案當天不算，加 30 天是「最後一天」，那天整天還可以處理，隔天才到期。3 月 1 日結案，最後一天是 3 月 31 日，4 月 1 日停用。（應徵者連結的 720 小時是另一回事，不變。）
 
 **每天的排程**
-- `GET /closing/sweep`，帶 `Authorization: Bearer <JOB_CRON_SECRET>`；沒設密鑰、不對，或和別的排程任何一把一樣，都是 401。每個排程的密鑰都分開，付款另外用自己的資料庫身分，一個壞掉別的照跑。每天台灣時間 0:30（UTC 16:30）叫一次。做完回 200 與 `{ disabled, reminded, done }`，沒做完或出錯回 500，再叫一次就會接著做。
+- `GET /closing/sweep`，帶 `Authorization: Bearer <JOB_CRON_SECRET>`；不對，或不合「上線要做：排程」的密鑰規則，都是 401。每個排程的密鑰都分開，付款另外用自己的資料庫身分，一個壞掉別的照跑。每天台灣時間 0:30（UTC 16:30）叫一次。做完回 200 與 `{ disabled, reminded, done }`，沒做完或出錯回 500，再叫一次就會接著做。
 - 用專用身分 `iv_job`：只能執行 `iv.closing_run(limit)`，讀不到任何一張表。`core/db.ts` 的 `jobDb()` 讀 `JOB_DATABASE_URL`；正式環境或已設 `DATABASE_URL` 時沒設就報錯，不退回用別的連線。登入帳號要是只屬於 `iv_job` 的一般帳號（NOINHERIT、沒有管理權），不是就拒絕。
 - 補記到期的；最後 7 天還沒處理的記一次 `reminded_at`；停用時保留先前提醒的時間，沒提醒過才記當下。一次最多 200 位，照 `more` 續做。重跑、同時跑兩個、跑到一半斷掉都安全。公司停權時照樣跑。
 - 提醒只在畫面上，不寄信。
@@ -1079,8 +1079,8 @@ idle(): Promise<void>;                                           // 所有還沒
 - **別人亂送的不算錯誤**（`tests/junk-forms.test.ts`、`tests/junk-errors.test.ts`）：動作的網址不用登入就送得到，不能因為有人亂送就通知，不然真的錯誤會被蓋過。
   - 收到的不是表單：`act()`、`actInBrowser()`、`actLeave()` 直接回 `refused` 那一句，不查資料庫、不通知。自己先讀 `f.get` 的動作，第一行要寫 `if (!isForm(f)) return NOT_FORM;`（用在 `<form action>` 的改成轉頁）；檢查會自動掃到新的動作。
   - Next 讀內容時自己丟的錯（`core/junk.ts` 逐字列出）：不通知，也不印 `page_error`。Next 升級後字變了，就會變回照樣通知。
-  - 仍然通知：表單是好的但程式出錯；自己網站的頁面（`sec-fetch-site: same-origin`）送來卻被當成別的網站或太大，那是設定錯了或真的有人貼太長；付款通知有檢查碼但不對，可能是金鑰設錯。`/pay/notify` 收到沒有檢查碼的只回 `0|Error`。
-  - 存心偽造這些標頭的人仍然能讓它多通知，次數照舊合併。分不出來時寧可多通知，不能漏掉真的。
+  - 仍然通知：表單是好的但程式出錯；自己網站的頁面（`sec-fetch-site: same-origin`）送來卻被當成別的網站或太大，那是設定錯了或真的有人貼太長；付款通知有檢查碼但不對，可能是金鑰設錯。`/pay/notify` 收到沒有檢查碼、`MerchantID` 也不是我們的，只回 `0|Error`；是我們的就通知，可能是綠界改了格式。
+  - 存心偽造標頭、檢查碼，或送出沒列到的壞格式的人，仍然能讓它多通知，次數照舊合併。分不出來時寧可多通知，不能漏掉真的。
 
 ### 寄信服務（`core/mail.ts`）
 驗證信與錯誤通知共用這一份。服務還沒最後定，先照 Resend 寫；網址、欄位、怎樣算成功都只寫在這個檔，換一家只改它。用 `fetch`，不裝套件。檢查在 `tests/mail.test.ts`，不寄信、不連外。

@@ -28,7 +28,7 @@ const TOO_BIG = "Body exceeded 1 MB limit.\nTo configure the body size limit for
 const INVALID = "Invalid Server Actions request.";
 const READING = ["Unexpected end of form", "Multipart: Boundary not found", "Malformed part header", "Malformed content type", "Malformed urlencoded form", "Missing Content-Type", TOO_BIG, "Body exceeded 10mb limit."];
 /** React 讀動作內容時丟的：只有帶 next-action 的才算。 */
-const REACT = ["Connection closed.", "Invalid Map initializer."];
+const REACT = ["Connection closed.", "Invalid Map initializer.", "Invalid reference.", "Referenced Blob is not a Blob."];
 const syntax = () => { try { JSON.parse("[{"); } catch (e) { return e; } throw new Error("unreachable"); };
 type Case = [string, unknown, Request];
 const YES: Case[] = [
@@ -52,7 +52,9 @@ const NO: Case[] = [
   ["TypeError", new TypeError("a.get is not a function"), req({ ...ACTION, "content-type": PLAIN })],
   ["資料庫錯誤", Object.assign(new Error("terminating connection due to administrator command"), { code: "57P01" }), req({ ...ACTION, "content-type": PLAIN })],
   ...["Invalid Server Actions request", "invalid server actions request.", "Invalid Server Actions request. ", "Unexpected end of form.", "xUnexpected end of form", "Unexpected end of file", "Unexpected end of form data from the database",
-    "Multipart: Boundary not found in database", "Malformed content type header", "Malformed part", "Missing Content-Type header", "Body exceeded", "Body exceeded 1 MB", "The Body exceeded 1 MB limit.", "Connection closed", "Connection closed. ", "The Connection closed.", "Invalid Map initializer", "Invalid Set initializer."]
+    "Multipart: Boundary not found in database", "Malformed content type header", "Malformed part", "Missing Content-Type header", "Body exceeded", "Body exceeded 1 MB", "The Body exceeded 1 MB limit.", "Connection closed", "Connection closed. ", "The Connection closed.", "Invalid Map initializer", "Invalid Set initializer.",
+    "Invalid reference", "invalid reference.", "Invalid reference. ", "The Invalid reference.", "Invalid reference. Please reload.", "Invalid references.",
+    "Referenced Blob is not a Blob", "referenced blob is not a blob.", "Referenced Blob is not a Blob. ", "The Referenced Blob is not a Blob.", "Referenced Blob is not a File."]
     .map((m): Case => [`相近的「${m}」`, new Error(m), req({ ...ACTION, "content-type": MULTI })])
 ];
 const shown = (cases: Case[]) => cases.map(([what]) => what.split("\n")[0]);

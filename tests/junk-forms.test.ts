@@ -140,10 +140,23 @@ describe("付款通知", () => {
       try { await f(what); } finally { for (const k of Object.keys(ENV)) delete process.env[k]; }
     }
   };
-  test("沒有 CheckMacValue 這一欄：只回 0|Error，不通知、不印", { timeout: 30_000 }, async () => {
+  const MINE = ENV.ECPAY_MERCHANT_ID!;
+  test("沒有 CheckMacValue、商店編號不是我們的或沒有：只回 0|Error，不通知、不印", { timeout: 30_000 }, async () => {
     await both(async (what) => {
-      for (const body of ["", "a=1", "[{", "%=%%", "checkmacvalue=1", "XCheckMacValue=1", "a=CheckMacValue", "CheckMacValue%20=1", "RtnCode=1&MerchantTradeNo=IV000000000000000000", "x".repeat(19_000)])
+      for (const body of ["", "a=1", "[{", "%=%%", "checkmacvalue=1", "XCheckMacValue=1", "a=CheckMacValue", "CheckMacValue%20=1", "RtnCode=1&MerchantTradeNo=IV000000000000000000", "x".repeat(19_000),
+        "MerchantID=", "MerchantID=9999999", `MerchantID=${MINE}1`, `MerchantID=x${MINE}`, `MerchantID=%20${MINE}`, `MerchantID=${MINE}+`, `merchantid=${MINE}`, `XMerchantID=${MINE}`, `a=MerchantID%3D${MINE}`])
         assert.deepEqual(await post(body), { answer: [400, "0|Error"], told: [], said: [] }, `${what} ${body.slice(0, 40)}`);
+    });
+  });
+  test("沒有 CheckMacValue、但商店編號是我們的：印 [pay]、通知 pay_error（可能是綠界改了格式）", { timeout: 30_000 }, async () => {
+    await both(async (what) => {
+      for (const body of [`MerchantID=${MINE}`, `RtnCode=1&MerchantTradeNo=IV000000000000000000&MerchantID=${MINE}`, `MerchantID=${MINE}&checkmacvalue=${"A".repeat(64)}`]) {
+        const got = await post(body);
+        // 沒開放收款時沒有商店編號可比：維持安靜
+        if (what === "沒開放") { assert.deepEqual(got, { answer: [400, "0|Error"], told: [], said: [] }, `${what} ${body}`); continue; }
+        assert.deepEqual([got.answer, got.told], [[400, "0|Error"], ["pay_error"]], `${what} ${body}`);
+        assert.ok(got.said.length === 1 && got.said[0]!.startsWith("[pay] notify ") && !got.said[0]!.includes(MINE), `${what} ${body}：${got.said.join("|")}`);
+      }
     });
   });
   test("有這一欄但檢查碼不對：照舊印 [pay]、通知 pay_error（可能是金鑰設錯）", { timeout: 30_000 }, async () => {

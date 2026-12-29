@@ -277,8 +277,9 @@ const DECLINED = ["10100248", "10100251", "10100252", "10100254", "10100255", "1
 
 /** 綠界的付款結果通知。收下才回 1|OK，其他一律同一句，不說原因；綠界會再送。不丟錯。 */
 export async function notify(d: Deps, body: string): Promise<string> {
-  // 沒有檢查碼的不會是綠界送的：誰都能亂送，不必通知。有檢查碼但不對的照樣通知，可能是金鑰設錯
-  if (!new URLSearchParams(body).has("CheckMacValue")) return "0|Error";
+  // 沒有檢查碼、也不是給我們商店的，不會是綠界送的：誰都能亂送，不必通知。其他不對的照樣通知，可能是金鑰設錯或綠界改了格式
+  const sent = new URLSearchParams(body);
+  if (!sent.has("CheckMacValue") && !(d.config && sent.get("MerchantID") === d.config.shop.merchant)) return "0|Error";
   try {
     if (!d.config || body.length > 20_000) throw new Unclear("refused");
     const f = verified(body, d.config);

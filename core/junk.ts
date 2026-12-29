@@ -3,7 +3,7 @@ type Sent = { path: string; method: string; headers: Record<string, string | str
 /** 都是 Next 和它內附的 busboy 丟的，逐字照抄；Next 升級後對不上時會變回照樣通知，不會漏掉真的錯誤。 */
 const SAID = ["Unexpected end of form", "Multipart: Boundary not found", "Malformed part header", "Malformed content type", "Malformed urlencoded form", "Missing Content-Type"];
 /** React 讀動作內容時丟的：參照不存在、沒送完。 */
-const REACT = ["Connection closed.", "Invalid Map initializer."];
+const REACT = ["Connection closed.", "Invalid Map initializer.", "Invalid reference.", "Referenced Blob is not a Blob."];
 /** 不確定的一律 false：寧可多通知。不丟錯。 */
 export function junk(error: unknown, request: Sent, _context?: { routeType?: string }): boolean {
   try {
