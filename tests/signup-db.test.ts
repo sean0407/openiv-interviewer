@@ -267,7 +267,7 @@ for (const kind of ["PGlite", "Postgres"] as const) describe(kind, () => {
       "insert into iv.quota_ledger (tenant_id, kind, amount) values (gen_random_uuid(), 'trial', 3)", "select iv.free_email('a@gmail.com')", "select iv.tax_id_ok('04595257')"])
       assert.equal(((await settle(run((q) => q(sql)))).error as { code?: string } | undefined)?.code, "42501", sql);
     const mine = await sys("select proname from pg_proc where pronamespace = 'iv'::regnamespace and proname like 'signup%' and has_function_privilege('iv_app', oid, 'execute') order by 1");
-    assert.deepEqual(mine.map((r: Row) => r.proname), ["signup_check", "signup_open", "signup_purge", "signup_start"]);
+    assert.deepEqual(mine.map((r: Row) => r.proname), ["signup_check", "signup_hit", "signup_open", "signup_purge", "signup_start"]);
   });
 });
 

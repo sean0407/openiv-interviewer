@@ -12,7 +12,20 @@
   "commit": "b4167b582b2f75f9a1be75495c41b765344fd03c",
   "fetched": "2026-12-28",
   "full": false,
-  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人",
+  "later": {
+   "file": "objc2-LICENSE-MIT.txt",
+   "url": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt",
+   "commit": "ee9a7ada2131f5944b8750428e265c15632f2a19",
+   "fetched": "2026-12-29"
+  },
+  "before": [
+   {
+    "project": "https://github.com/SSheldon/rust-block",
+    "checked": "block 0.1.6"
+   }
+  ],
+  "before_from": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/README.md"
  },
  "dispatch2 0.3.1": {
   "file": "objc2-LICENSE.md",
@@ -28,7 +41,32 @@
   "commit": "d7d2fa23ceaa5e6096c923b081040e5d81b3b9df",
   "fetched": "2026-12-28",
   "full": false,
-  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人",
+  "later": {
+   "file": "objc2-LICENSE-MIT.txt",
+   "url": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt",
+   "commit": "ee9a7ada2131f5944b8750428e265c15632f2a19",
+   "fetched": "2026-12-29"
+  },
+  "before": [
+   {
+    "project": "https://github.com/SSheldon/rust-objc",
+    "file": "rust-objc-LICENSE.txt",
+    "url": "https://github.com/SSheldon/rust-objc/blob/c8696b0cd1932fdf1b5b22c03af86f32a934f42f/LICENSE.txt",
+    "commit": "c8696b0cd1932fdf1b5b22c03af86f32a934f42f",
+    "fetched": "2026-12-29",
+    "checked": "objc 0.2.7"
+   },
+   {
+    "project": "https://github.com/SSheldon/rust-objc-id",
+    "checked": "objc_id 0.1.1"
+   },
+   {
+    "project": "https://github.com/SSheldon/rust-objc-exception",
+    "checked": "objc_exception 0.1.2"
+   }
+  ],
+  "before_from": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/README.md"
  },
  "objc2-app-kit 0.3.2": {
   "file": "objc2-LICENSE.md",
@@ -116,7 +154,20 @@
   "commit": "8d214f5477365ffcbcbb7de058c86ed9a518efb7",
   "fetched": "2026-12-28",
   "full": false,
-  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人",
+  "later": {
+   "file": "objc2-LICENSE-MIT.txt",
+   "url": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt",
+   "commit": "ee9a7ada2131f5944b8750428e265c15632f2a19",
+   "fetched": "2026-12-29"
+  },
+  "before": [
+   {
+    "project": "https://github.com/SSheldon/rust-objc-encode",
+    "checked": "objc-encode 1.1.0"
+   }
+  ],
+  "before_from": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/README.md"
  },
  "objc2-exception-helper 0.1.1": {
   "file": "objc2-LICENSE.md",
@@ -132,7 +183,20 @@
   "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
   "fetched": "2026-12-28",
   "full": false,
-  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人"
+  "reason": "官方庫在這個提交只有授權說明（LICENSE.md），沒有授權全文與版權人",
+  "later": {
+   "file": "objc2-LICENSE-MIT.txt",
+   "url": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt",
+   "commit": "ee9a7ada2131f5944b8750428e265c15632f2a19",
+   "fetched": "2026-12-29"
+  },
+  "before": [
+   {
+    "project": "https://github.com/SSheldon/rust-objc-foundation",
+    "checked": "objc-foundation 0.1.1"
+   }
+  ],
+  "before_from": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/README.md"
  },
  "objc2-image-io 0.3.2": {
   "file": "objc2-LICENSE.md",

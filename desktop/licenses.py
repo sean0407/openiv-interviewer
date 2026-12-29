@@ -166,6 +166,14 @@ def main():
                     anonymous.append(who)
                 else:
                     lines.append(f"沒有全文：{src['reason']}。")
+                    # 只多附聲明，不代表已經符合授權：仍然算沒有全文的
+                    if not (src.get("later") and src.get("before")):
+                        sys.exit(f"{who} 沒有全文：先查官方庫後來有沒有補、有沒有前身專案，記在 sources.json")
+                    late = src["later"]
+                    lines.append(f"官方庫後來補上的全文（我們用的版本發布時沒有附）：{refs([(late['file'], upstream(late['file']))], who)}，取自 {link(late['url'])}（{late['fetched']} 取得）。")
+                    for old in src["before"]:
+                        lines.append(f"改自前身專案 {link(old['project'])}" + (f"，它的授權聲明：{refs([(old['file'], upstream(old['file']))], who)}，取自 {link(old['url'])}（{old['fetched']} 取得）。" if "file" in old else f"；它最後發布的 {html.escape(old['checked'])} 是 MIT，套件裡沒有附授權檔。"))
+                    lines.append(f"前身是哪些，依官方庫的說明 {link(src['before_from'])}。")
                     missing.append(who)
         entries.append((who, p["license"], " AND ".join(chosen), lines))
 
@@ -198,7 +206,7 @@ def main():
         "<p>這個 App 用了下列開放原始碼軟體。授權全文在頁面下半部。</p>",
         "<p>語音辨識用的是 macOS 內建的 Speech 框架；App 沒有附任何語音模型或第三方語音函式庫。收音與呼叫辨識的程式是 interview-audio（見清單）。</p>",
         f"<p>MPL-2.0 的套件：{'、'.join(mpl) or '無'}。</p>",
-        f"<p>沒有授權全文的套件（{len(missing)} 個，原因見清單）：{'、'.join(missing) or '無'}。</p>",
+        f"<p>發布時沒有附授權全文的套件（{len(missing)} 個，原因見清單）：{'、'.join(missing) or '無'}。</p>",
         f"<p>只有標準條款、官方來源沒有寫版權人的套件（{len(anonymous)} 個）：{'、'.join(anonymous) or '無'}。</p>",
         "<h2>套件</h2>",
         "<ul>",
