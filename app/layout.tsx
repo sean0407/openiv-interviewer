@@ -3,7 +3,7 @@ import { cookies } from "next/headers";
 import type { ReactNode } from "react";
 import "./globals.css";
 
-export const metadata: Metadata = { title: "面試官", robots: { index: false, follow: false } };
+export const metadata: Metadata = { title: "OpenSaid", robots: { index: false, follow: false } };
 export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover" };
 
 export default async function Root({ children }: { children: ReactNode }) {

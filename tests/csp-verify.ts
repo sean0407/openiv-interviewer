@@ -177,7 +177,7 @@ const log = await site("live", async () => {
     await page.getByRole("heading", { name: "暫時無法使用" }).waitFor();
     assert.deepEqual(await page.evaluate(() => (window as unknown as Seen).refused), [], `${engine} 最外層的錯誤頁`);
     await page.getByRole("button", { name: "再試一次" }).click();
-    await page.getByRole("heading", { name: "面試官" }).waitFor();
+    await page.getByRole("heading", { name: "OpenSaid" }).waitFor();
     await ctx.close();
     ok(`${engine}：最外層的錯誤頁按得動`);
   });

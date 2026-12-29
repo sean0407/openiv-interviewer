@@ -1,0 +1,9 @@
+/* 三步驟：寬的畫面排成三欄，窄的一步一行。顏色與間距沿用 globals.css 的變數。 */
+.steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: var(--s4); }
+.steps li { counter-increment: step; position: relative; min-height: 28px; padding-left: 40px; }
+.steps li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 28px; height: 28px; border-radius: 50%; background: var(--soft); font-size: var(--fs-sm); font-weight: 600; line-height: 28px; text-align: center; }
+.steps strong { display: block; font-weight: 600; line-height: 28px; }
+.steps span { display: block; font-size: var(--fs-sm); color: var(--mute); }
+.go { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s3); margin-top: var(--s5); padding-top: var(--s4); border-top: 1px solid var(--line); }
+@media (min-width: 721px) { .steps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s5); } }
+@media (max-width: 720px) { .go > a { flex: 1 0 100%; } }

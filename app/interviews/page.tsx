@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Form } from "../../components/form.tsx";
 import { Shell } from "../../components/shell.tsx";
+import { Steps } from "../../components/steps.tsx";
 import { ENDED, interviews, ready } from "../../core/live.ts";
 import { context } from "../../core/session.ts";
 import { schedule } from "./actions.ts";
@@ -27,8 +28,10 @@ export default async function Interviews() {
           <button className="main">安排面試</button>
         </Form>
       )}
-      {leads && people.length === 0 && <p className="card">你負責的職缺還沒有進行中的應徵者。<Link href="/candidates/new">新增應徵者</Link>之後，就能安排面試。</p>}
+      {leads && people.length === 0 && list.length === 0 && <Steps><p>你負責的職缺還沒有進行中的應徵者。先新增一位，就能安排面試。</p><Link href="/candidates/new" className="button main">新增應徵者</Link></Steps>}
+      {leads && people.length === 0 && list.length > 0 && <p className="card">你負責的職缺還沒有進行中的應徵者。<Link href="/candidates/new">新增應徵者</Link>之後，就能安排面試。</p>}
       {list.length === 0 && (!leads || people.length > 0) && <p className="card">{leads ? "還沒有面試。選一位應徵者，按「安排面試」開始。" : "還沒有面試。負責人安排並指派給你之後，會出現在這裡。"}</p>}
+      {list.length === 0 && leads && people.length > 0 && <Steps />}
       <ul className="list">
         {list.map((i) => (
           <li key={i.id}><Link href={`/interviews/${i.id}`}>
