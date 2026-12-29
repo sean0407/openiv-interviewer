@@ -37,6 +37,13 @@ jobs:
   part:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
+    # 要開瀏覽器的四份用 Playwright 官方映像：WebKit、系統套件與中文字型都在裡面，不用每次從 Ubuntu 套件站下載（慢的時候 20 分鐘還裝不完）。
+    # 版本要和 package-lock.json 的 playwright 相同，升級時一起換。image 是空字串就不用映像，直接在主機上跑。
+    # 映像沒有正式版 Chrome，用主機原本就裝好的那一個
+    container:
+      image: ${{ (startsWith(matrix.run, 'test:pages') || matrix.run == 'test:csp') && 'mcr.microsoft.com/playwright:v1.66.1-resolute@sha256:07fc423d482c7c7f6d901f2f0ed3b1c8d091210f10d413a4ea03d8d3a24ec8d7' || '' }}
+      volumes: ["/opt/google/chrome:/opt/google/chrome:ro"]
+      options: --ipc=host
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -57,9 +64,9 @@ jobs:
       - run: npm ci
       - if: matrix.run == 'typecheck'
         run: npx next typegen
-      # 主機已有 Chrome；這一步補上中文字型（截圖才看得到字）和 WebKit（iPhone 瀏覽器的核心）
+      # 映像裡已經有，這一步什麼都不用下載；映像和套件的版本不同時，會補上對的瀏覽器
       - if: startsWith(matrix.run, 'test:pages') || matrix.run == 'test:csp'
-        run: npx playwright install --with-deps chromium webkit
+        run: npx playwright install chromium webkit
       - run: npm run ${{ matrix.run }} | tee out.txt
         shell: bash
       # 本機沒有 WebKit 可以略過，雲端不行
