@@ -35,13 +35,13 @@ async function run(t: Pages) {
   await button(page, "用 AI 產生").click();
   await count(page, 5);
   await field(group(page, 2), "3 分").fill("");
-  await page.getByText("還有 1 格沒填").waitFor();
+  await page.getByText(/；[^；]*還有 1 格沒填/).waitFor();
   await button(group(page, 2), "刪除能力").click();
   assert.deepEqual(await names(), [0, 2, 3, 4].map((i) => NAMES[i]));
   await page.getByText("都填好了").waitFor();
   await button(page, "復原").click();
   assert.deepEqual(await names(), NAMES.slice(0, 5));
-  await page.getByText("還有 1 格沒填").waitFor();
+  await page.getByText(/；[^；]*還有 1 格沒填/).waitFor();
   await button(group(page, 2), "刪除題目 1").click();
   assert.match(await field(group(page, 2), "題目 1").inputValue(), /第 2 個情境/);
   await button(page, "復原").click();

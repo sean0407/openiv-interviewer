@@ -52,6 +52,18 @@ async function one(q: Query, id: string): Promise<Row> {
 export const interviews = async (q: Query): Promise<Listed[]> =>
   (await q(`${SEEN} order by i.started_at desc nulls last, i.created_at desc, i.id`)).map((r) => ({ ...shown(r), mine: progress(r) }));
 
+/** 職缺頁的「下一步」用：這個職缺（我負責的）有沒有應徵者、有沒有我看得到的分數。
+ * 我還欠分的應徵者整位不算（和 core/decisions.ts 的 waiting 一樣），所以從這裡看不出別人或 AI 打了沒。別人的草稿也不算。
+ * 結案、停用的人不算：比較頁只列進行中的人，不然點進去是空的。 */
+export async function onJob(q: Query, job: unknown): Promise<{ people: boolean; scored: boolean }> {
+  const [r] = await q(`select exists (select 1 from iv.candidates c where c.job_id = j.id) as people,
+    exists (select 1 from iv.candidates c join iv.interviews i on i.candidate_id = c.id where c.job_id = j.id and c.status = 'active' and not iv.owes_scores(c.id)
+      and (exists (select 1 from iv.scores x where x.interview_id = i.id and x.submitted_at is not null) or exists (select 1 from iv.ai_scores x where x.interview_id = i.id))) as scored
+    from iv.jobs j where j.id = $1 and iv.leads(j.id)`, [uuid(job)]);
+  if (!r) throw new UserError("not_found");
+  return { people: r.people, scored: r.scored };
+}
+
 const skillsOf = async (q: Query, r: Row) => (await q("select id, name, description, questions, levels from iv.skills where standard_id = $1 order by position, id", [r.standard_id])) as Skill[];
 const linesOf = async (q: Query, r: Row) => (await q("select id, speaker, text, start_ms, end_ms from iv.lines where interview_id = $1 order by start_ms, end_ms, created_at, id", [r.id])) as Said[];
 type Own = Item & { submitted_at: Date | null };

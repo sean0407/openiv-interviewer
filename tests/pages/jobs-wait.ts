@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import type { Page } from "playwright";
 import type { Pages } from "../../scripts/pages-kit.ts";
-import { button, field, group, hold, NAMES, newJob, press, ready, reply, said, save, versions } from "../jobs-pages-kit.ts";
+import { button, field, group, hold, NAMES, newJob, press, ready, reply, said, save, unfold, versions } from "../jobs-pages-kit.ts";
 import { strict } from "../pages-strict.ts";
 
 async function run(t: Pages) {
@@ -26,6 +26,7 @@ async function run(t: Pages) {
       assert.ok(i < 100, `第 ${n} 項沒有變成「${text}」`);
       await page.waitForTimeout(100);
     }
+    await unfold(page); // AI 填好後只展開第一項
   };
   const add = async (text: string) => {
     await button(page, "新增能力").click();

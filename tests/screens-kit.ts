@@ -90,6 +90,17 @@ export async function icon(button: Locator, label: string) {
   }, { shot, label });
 }
 
+/** 瀏覽器交給螢幕閱讀器的名稱。 */
+export async function spoken(at: Locator): Promise<string> {
+  const cdp = await at.page().context().newCDPSession(at.page());
+  try {
+    await at.evaluate((e) => { (window as unknown as { spoken: Element }).spoken = e; });
+    const { result } = await cdp.send("Runtime.evaluate", { expression: "window.spoken" });
+    const { nodes } = await cdp.send("Accessibility.getPartialAXTree", { objectId: result.objectId!, fetchRelatives: false });
+    return String(nodes[0]?.name?.value ?? "").replace(/\s+/g, " ").trim();
+  } finally { await cdp.detach(); }
+}
+
 /** 只用 Tab 走到 target，而且走到時看得出來：有焦點和沒有焦點的畫面要不一樣。 */
 export async function tabTo(page: Page, target: Locator, what: string) {
   await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); getSelection()?.removeAllRanges(); });
