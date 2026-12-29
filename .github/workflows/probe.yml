@@ -1,0 +1,34 @@
+# 暫時的：找出兩個偶發失敗的原因，看是不是映像造成的。找到就拿掉。
+name: Probe
+on:
+  push:
+    branches: [claude/ci-browser-image]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ matrix.where == 'image' && 'mcr.microsoft.com/playwright:v1.66.1-resolute@sha256:07fc423d482c7c7f6d901f2f0ed3b1c8d091210f10d413a4ea03d8d3a24ec8d7' || '' }}
+      volumes: ["/opt/google/chrome:/opt/google/chrome:ro", "/usr/share/fonts/truetype/dejavu:/usr/share/fonts/truetype/dejavu:ro"]
+      options: --ipc=host
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        where: [image, host]
+        file: [live-call, candidates-visit]
+        n: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install ${{ matrix.where == 'host' && matrix.file == 'candidates-visit' && '--with-deps' || '' }} chromium webkit
+      - run: for i in 1 2 3 4 5 6; do ROUNDS=8 timeout 100 node tests/probe/run.ts . ${{ matrix.file }}.ts || true; done
+        shell: bash
+        timeout-minutes: 12
