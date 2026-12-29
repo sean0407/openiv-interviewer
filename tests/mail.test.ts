@@ -267,7 +267,8 @@ describe("什麼才算寄出", () => {
 describe("註冊用它", () => {
   /** 不碰資料庫：每一句都回同一列。 */
   const on: Db = { end: async () => {}, tx: (run) => run(async () => [{ token: "token-1", code: "918273", email: TO }]) };
-  const start = (env: Env) => s.start({ ...s.site(env), ip: null, on }, { company: "虛構公司", tax: "04595257", email: TO, name: "王測試" });
+  // 這裡測的是寄信，不是次數
+  const start = (env: Env) => s.start({ ...s.site(env), limits: { hit: () => true }, ip: null, on }, { company: "虛構公司", tax: "04595257", email: TO, name: "王測試" });
   test("正式網站設好了：開放註冊，驗證信從它寄出；沒有假信箱", T, async () => {
     const x = s.site(LIVE);
     assert.ok(x.mailer, "site() 還沒有接上寄信服務");

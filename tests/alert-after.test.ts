@@ -113,3 +113,26 @@ test("只看會改什麼：真的做一次再取消，訂單、場次、通知�
   assert.equal(await state(), was);
   assert.deepEqual([calls, sender.mails.length], [0, 0]);
 });
+test("頁面打不開：平台記錄剛好一行 [page] page_error，沒有錯誤內容與網址；通知寫不進資料庫也有；不是 nodejs 不印", { timeout: 30_000 }, async () => {
+  const { onRequestError } = (await import("../instrumentation.ts")) as unknown as { onRequestError: (...a: unknown[]) => Promise<void> };
+  const { log: out, warn } = console, was = process.env.NEXT_RUNTIME;
+  const open = async (runtime: string | undefined, more: Partial<Alert.Alerts> = {}) => {
+    await start({ sender: null, ...more });
+    if (runtime === undefined) delete process.env.NEXT_RUNTIME; else process.env.NEXT_RUNTIME = runtime;
+    await onRequestError(new Error("虛構秘密王小明"), { path: "/c/secret-token" }, { routePath: "/c/[token]" });
+    await alert.idle();
+    for (const secret of ["虛構秘密", "王小明", "secret-token", "/c/"]) assert.ok(!said.join("\n").includes(secret), `記錄裡有 ${secret}`);
+    return [...said];
+  };
+  console.log = console.warn = console.error;
+  try {
+    assert.deepEqual(await open("nodejs"), ["[page] page_error"]);
+    assert.deepEqual((await rows()).map((r) => [r.code, r.count]), [["page_error", 1]]);
+    const dead: Db = { end: async () => {}, tx: async () => { throw new Error("connection lost to 虛構秘密"); } };
+    assert.deepEqual((await open("nodejs", { on: dead })).filter((x) => x.includes("page_error")), ["[page] page_error"], "通知寫不進資料庫時");
+    for (const runtime of ["edge", undefined]) assert.deepEqual(await open(runtime), [], String(runtime));
+  } finally {
+    Object.assign(console, { log: out, warn });
+    if (was === undefined) delete process.env.NEXT_RUNTIME; else process.env.NEXT_RUNTIME = was;
+  }
+});

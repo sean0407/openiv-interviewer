@@ -9,5 +9,8 @@ export async function register() {
 }
 // 有一頁打不開：只通知代碼，錯誤內容與網址都不帶。
 export async function onRequestError() {
-  if (process.env.NEXT_RUNTIME === "nodejs") void (await import("./core/alert.ts")).tell("page_error");
+  if (process.env.NEXT_RUNTIME === "nodejs") {
+    console.error("[page] page_error"); // 通知寫不進資料庫，或程序馬上被停掉時，平台的記錄裡也要有代碼
+    void (await import("./core/alert.ts")).tell("page_error");
+  }
 }
