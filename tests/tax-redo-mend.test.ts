@@ -2,6 +2,7 @@
 // 其他的重做在 tests/ops-restore-tax.test.ts。
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { firm, openOps, type World } from "./ops-kit.ts";
 import { mailTo, taxId } from "./signup-kit.ts";
@@ -92,4 +93,40 @@ check("兩項本來就一樣：先用別的 Email 做、再改對，走得到最
   await t.ok(args, one); await t.no("ops_same", args, two); await t.no("ops_same", args, one);
   await t.ok(["tax-release", f.tenant, f.tax, mailTo()], two); await t.ok(args, two); await t.ok(t.start);
   assert.equal(await t.mail(f.tax, mail), true);
+});
+check("預覽說已經是這個狀態不算弄清楚，正式做才算；預覽要說清楚是哪一家、哪個統編、哪個 Email", async (w, t) => {
+  const f = await firm(w), g = await firm(w), h = await firm(w), away = randomUUID(), [a, b, mine, kept] = [mailTo(), mailTo(), mailTo(), mailTo()], next = taxId();
+  await t.release(f.tenant, f.tax, a); await t.release(g.tenant, g.tax, mine); await t.release(h.tenant, h.tax, kept);
+  const preview = async (args: string[], redo: string) => {
+    const r = await t.run([...args, "--redo", redo, ...WHY]);
+    assert.deepEqual([r.exit, r.log.at(-1)?.[3]], [1, "ops_same"], r.text);
+    for (const x of args.slice(1)) assert.ok(r.text.includes(x), `預覽沒有說 ${x}：${r.text}`);
+    assert.match(r.text, /工單/);
+    assert.ok(!JSON.stringify(r.log).includes(args[2]!), "統編寫進紀錄了");
+    await t.no("tax_redo_start", t.start);
+  };
+  const [one, two] = await t.list(["release", away], ["set", h.tenant]), right = ["tax-release", away, f.tax, b];
+  // 打錯的是第一次：預覽打錯的那一行，不能就這樣放行
+  await t.ok(["tax-release", away, g.tax, b], one); await t.no("tax_redo_start", right, one);
+  await t.ok(["tax-set", h.tenant, next], two); await t.no("tax_redo_start", t.start);
+  await preview(["tax-release", away, g.tax, b], one);
+  // 正式做才清掉；改號碼的那一種也一樣
+  await t.no("ops_same", ["tax-release", away, g.tax, b], one);
+  await t.ok(["tax-set", h.tenant, h.tax], two); await t.no("tax_redo_start", ["tax-set", h.tenant, next], two);
+  await preview(["tax-set", h.tenant, h.tax], two);
+});
+check("補救會蓋掉後來做的：照步驟文件，恢復註冊之前要把同一個統編後來的工單照順序再做一次", async (w, t) => {
+  const f = await firm(w), d = await firm(w), away = randomUUID(), [a, e1, mine] = [mailTo(), mailTo(), mailTo()], x = f.tax;
+  await t.release(f.tenant, x, a); await t.release(d.tenant, d.tax, mine);
+  const [one, two] = await t.list(["release", away], ["set", f.tenant]), right = ["tax-release", away, x, e1], later = ["tax-set", f.tenant, x];
+  await t.ok(["tax-release", away, d.tax, e1], one); await t.no("tax_redo_start", right, one); await t.ok(later, two);
+  await t.ok(["tax-set", d.tenant, d.tax]); await t.ok(["tax-release", d.tenant, d.tax, mine]); // 第 2 步
+  await t.ok(["tax-release", f.tenant, x, e1]); // 第 3 步
+  await t.no("ops_same", right, one); // 第 4 步
+  await t.ok(later); await t.no("ops_same", later); // 第 5 步：再做一次，再看一次
+  await t.ok(t.start);
+  assert.equal(await t.taxOf(f.tenant), x);
+  assert.deepEqual([await t.signUp(x, e1), await t.mail(d.tax, mine)], ["tax_id_taken", true]);
+  const steps = readFileSync(new URL("./ops/RESTORE.md", import.meta.url), "utf8").split("\n").filter((l) => /^ {6}\d\. /.test(l)), last = steps.findIndex((l) => /後來/.test(l) && /順序/.test(l) && /不加 `--redo`/.test(l) && /已經是這個狀態/.test(l)), begin = steps.findIndex((l) => l.includes("signup start"));
+  assert.ok(last >= 0 && begin >= last, "RESTORE.md 沒有寫恢復註冊之前要把後來的再做一次");
 });
