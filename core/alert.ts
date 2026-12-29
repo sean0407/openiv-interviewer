@@ -65,6 +65,11 @@ export function use(a: Alerts | null): void {
   memory().clear();
   kept.ivAlertQueue = kept.ivAlertOpen = kept.ivAlertBatch = kept.ivAlertPosting = undefined;
 }
+/** 網站啟動時檢查一次（instrumentation.ts）：ALERT_TO 寫錯只記一行，不等到第一次通知。 */
+export function checkAlert(): void {
+  const { wrong } = setup(process.env);
+  if (wrong && process.env.NODE_ENV === "production") broken(wrong);
+}
 function current(): Alerts | null {
   if (kept.ivAlerts) return kept.ivAlerts;
   if (process.env.NODE_ENV !== "production") return null;
