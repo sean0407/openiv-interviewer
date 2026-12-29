@@ -59,6 +59,14 @@ fn problems(shipped: &BTreeMap<String, String>, page: &str) -> Vec<String> {
         let Some((_, (_, item))) = listed.iter().find(|(n, _)| n.starts_with(name)) else { continue };
         for word in ["沒有全文：", "我們用的版本發布時沒有附", "/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt", "改自前身專案"] { if !item.contains(word) { bad.push(format!("{name}：少了「{word}」")); } }
     }
+    if let Some((_, (_, item))) = listed.iter().find(|(n, _)| n.starts_with("objc2 ")) {
+        for old in ["rust-objc<", "rust-objc-id<", "rust-objc-exception<"] { if !item.contains(old) { bad.push(format!("objc2：少了前身 {old}")); } }
+    }
+    // 頁面上的全文要和取回來的檔案一字不差
+    for text in [include_str!("../../licenses-upstream/objc2-LICENSE-MIT.txt"), include_str!("../../licenses-upstream/rust-objc-LICENSE.txt")] {
+        let text = text.replace("\r\n", "\n").trim().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;");
+        if !page.contains(&format!("<pre>{text}</pre>")) { bad.push(format!("全文和取回來的不一樣：{}", text.lines().next().unwrap())); }
+    }
     for word in ["Copyright 2026 Mads Marquart", "Copyright (c) Steven Sheldon"] { if !page.contains(word) { bad.push(format!("沒有這個聲明：{word}")); } }
     for link in page.split("href=\"#t").skip(1) {
         let id = link.split('"').next().unwrap();
@@ -80,7 +88,7 @@ fn the_license_page_lists_exactly_what_ships() {
     assert_eq!(problems(&shipped, &short), [format!("{first}：清單沒有")]);
     let silent = PAGE.replacen("沒有全文：", "", 1);
     assert!(problems(&shipped, &silent).iter().any(|b| b.contains("沒寫原因")), "沒寫原因沒有被擋下");
-    for word in ["Copyright 2026 Mads Marquart", "Copyright (c) Steven Sheldon", "我們用的版本發布時沒有附"] { assert!(!problems(&shipped, &PAGE.replace(word, "")).is_empty(), "少了「{word}」沒有被擋下"); }
+    for word in ["Copyright 2026 Mads Marquart", "Copyright (c) Steven Sheldon", "我們用的版本發布時沒有附", "rust-objc-id<", "The above copyright notice"] { assert!(!problems(&shipped, &PAGE.replace(word, "")).is_empty(), "少了「{word}」沒有被擋下"); }
     for license in ["GPL-3.0-only", "AGPL-3.0", "MIT OR LGPL-2.1", ""] {
         let mut other = shipped.clone();
         other.insert(first.clone(), license.into());

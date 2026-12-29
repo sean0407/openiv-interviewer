@@ -167,10 +167,13 @@ def main():
                 else:
                     lines.append(f"沒有全文：{src['reason']}。")
                     # 只多附聲明，不代表已經符合授權：仍然算沒有全文的
-                    if late := src.get("later"):
-                        lines.append(f"官方庫後來補上的全文（我們用的版本發布時沒有附）：{refs([(late['file'], upstream(late['file']))], who)}，取自 {link(late['url'])}（{late['fetched']} 取得）。")
-                    if old := src.get("before"):
-                        lines.append(f"改自前身專案 {link(old['project'])}" + (f"，它的授權聲明：{refs([(old['file'], upstream(old['file']))], who)}，取自 {link(old['url'])}（{old['fetched']} 取得）。" if "file" in old else "；它發布的套件裡沒有附授權檔。"))
+                    if not (src.get("later") and src.get("before")):
+                        sys.exit(f"{who} 沒有全文：先查官方庫後來有沒有補、有沒有前身專案，記在 sources.json")
+                    late = src["later"]
+                    lines.append(f"官方庫後來補上的全文（我們用的版本發布時沒有附）：{refs([(late['file'], upstream(late['file']))], who)}，取自 {link(late['url'])}（{late['fetched']} 取得）。")
+                    for old in src["before"]:
+                        lines.append(f"改自前身專案 {link(old['project'])}" + (f"，它的授權聲明：{refs([(old['file'], upstream(old['file']))], who)}，取自 {link(old['url'])}（{old['fetched']} 取得）。" if "file" in old else f"；它最後發布的 {html.escape(old['checked'])} 是 MIT，套件裡沒有附授權檔。"))
+                    lines.append(f"前身是哪些，依官方庫的說明 {link(src['before_from'])}。")
                     missing.append(who)
         entries.append((who, p["license"], " AND ".join(chosen), lines))
 

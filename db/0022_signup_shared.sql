@@ -29,12 +29,12 @@ begin
   return true;
 end $$;
 
--- 和 0005 的一樣，多清一張表
+-- 和 0005 的一樣，多清一張表。iv.signup_start 也會叫它，所以一次最多一萬列，別人的申請才不會等太久；剩的下一次再清
 create or replace function iv.signup_purge() returns void language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 begin
   delete from iv.signup_sends where at <= clock_timestamp() - interval '24 hours';
   delete from iv.signups where created_at <= clock_timestamp() - interval '1 hour';
-  delete from iv.signup_hits where key in (select h.key from iv.signup_hits h where h.last <= clock_timestamp() - interval '1 hour' for update skip locked);
+  delete from iv.signup_hits where key in (select h.key from iv.signup_hits h where h.last <= clock_timestamp() - interval '1 hour' limit 10000 for update skip locked);
 end $$;
 
 revoke all on function iv.signup_hit(text, text) from public;

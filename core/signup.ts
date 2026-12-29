@@ -184,7 +184,10 @@ export function memoryLimits({ now = Date.now, store = new Map(), most = 10_000 
 export function sharedLimits({ on, secret = process.env.AUTH_SECRET }: { on?: Db; secret?: string } = {}): Limiter {
   return {
     async hit(what, ip) {
-      if (!secret || secret.length < 32) throw new Error("AUTH_SECRET is missing or too short");
+      if (!secret || secret.length < 32) {
+        console.error("[signup] AUTH_SECRET is missing or too short");
+        throw new Error("no secret");
+      }
       const key = createHmac("sha256", secret).update(`signup-ip ${what} ${source(ip)}`).digest("base64url");
       return (await as({ me: null, tenant: null }, (q) => q("select iv.signup_hit($1, $2) as ok", [what, key]), on))[0]!.ok === true;
     }
