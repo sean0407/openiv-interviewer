@@ -120,6 +120,7 @@ export function Work({ id, body: firstBody, follow_ups, mark: firstMark, person,
       <section className="card stack">
         <h2 className={css.tight}>面試時要追問的地方</h2>
         <p>一格寫一條。可以全部自己寫，也可以請 AI 先整理草稿，再由你修改。儲存後，被指派的面試官也看得到。</p>
+        <p>自己寫的追問，系統不會檢查有沒有問到私事，請自己留意。AI 草稿會先拿掉認得出來的，但只抓得到一部分。</p>
 
         <div className={css.ai}>
           <Form action={look} className="stack">

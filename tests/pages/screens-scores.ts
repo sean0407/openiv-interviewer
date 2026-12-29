@@ -235,7 +235,7 @@ async function screens(t: Pages) {
     assert.ok((await region(me, "其他面試官").innerText()).includes("還沒有其他面試官的分數。"));
     const box = region(me, "AI 參考分數"), please = box.getByRole("button", { name: "請 AI 評分", exact: true });
     assert.ok(flat(await box.innerText()).includes(flat(ONLY)));
-    assert.match(await box.innerText(), /程式可能會漏/);
+    assert.match(await box.innerText(), /兩種都可能漏：羅馬拼音的姓名、說得含蓄的私事，可能照樣送出。按下後會直接送出，不會先讓你看過。/);
     assert.deepEqual(await names(me), [1, 2, 3, 4].map((n) => `我，${title(n)}`), "還沒請 AI 就沒有 AI 的格子");
     await t.look(me, "screens-scores-alone");
     t.answer("score", reply([4, 5, 3, 4], "剛評好的理由"));

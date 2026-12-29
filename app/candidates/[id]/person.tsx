@@ -28,7 +28,7 @@ export function EditPerson({ id, now }: { id: string; now: Person }) {
       <Form action={save} className="card stack">
         <NameField value={name} onEdit={(v) => edit({ name: v })} />
         <label>Email<input name="email" type="email" required maxLength={254} autoComplete="off" value={email} onChange={(e) => edit({ email: e.target.value })} /></label>
-        <p>送 AI 之前，會用這兩欄找出履歷裡要遮蔽的地方，請確認沒有打錯。</p>
+        <p>送 AI 之前，會用這兩欄找出履歷裡要遮蔽的地方，請確認沒有打錯。羅馬拼音的姓名可能遮不掉。</p>
         <button className="main">儲存姓名與 Email</button>
       </Form>
     </details>
