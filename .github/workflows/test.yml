@@ -64,6 +64,9 @@ jobs:
       - run: npm ci
       - if: matrix.run == 'typecheck'
         run: npx next typegen
+      # 主機哪天沒有這套字型，Docker 只會掛上空資料夾、不會說，所以自己看
+      - if: startsWith(matrix.run, 'test:pages') || matrix.run == 'test:csp'
+        run: test -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
       # 映像裡已經有，這一步什麼都不用下載；映像和套件的版本不同時，會補上對的瀏覽器，但不會補系統套件
       - if: startsWith(matrix.run, 'test:pages') || matrix.run == 'test:csp'
         run: npx playwright install chromium webkit
