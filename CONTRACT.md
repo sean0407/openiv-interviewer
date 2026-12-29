@@ -1169,7 +1169,7 @@ checkMail(env = process.env): void;                                             
 | 代碼 | 什麼時候 |
 |---|---|
 | `test_url` | 不是 Postgres 網址、關掉 TLS，或是連線池主機 |
-| `same_server` | 和 `DATABASE_URL`、`JOB_`、`PAY_`、`OPS_`、`JOURNAL_`、`RESTORE_`、`MIGRATE_DATABASE_URL` 任何一個同一台主機（含埠；連線池主機算同一台） |
+| `same_server` | 和 `DATABASE_URL`、`JOB_`、`PAY_`、`OPS_`、`JOURNAL_`、`RESTORE_`、`MIGRATE_`、`STAGING_DATABASE_URL` 任何一個同一台主機（含埠；連線池主機算同一台） |
 | `connect` | 連不上，包括遠端沒有 TLS |
 | `test_owner` | 登入的不是這個資料庫的擁有者，或不能開資料庫與身分 |
 | `not_empty` | 沒有註解而且不是空的（表、檢視、函式、型別或 schema 有一個就算），或已經有別的註解 |
@@ -1178,6 +1178,16 @@ checkMail(env = process.env): void;                                             
 
 - 上一次中途斷掉留下的（有註解的 `iv_test_*` 與 `iv_*` 身分）下次開始時清掉。剛好停在「開好資料庫」和「加註解」之間的，會留下一個沒有註解的 `iv_test_*`：工具不刪沒有註解的，要自己確認是空的再手動刪；它的擁有者是 `iv_boss`，刪掉之前會一直說 `shared_server`。
 - **還不能說在 Neon 通過**：現在只用另一台本機 Postgres 當外部的試過。Neon 對密碼強度、看別人連線與切斷連線的權限可能不同，拿到帳號後要真的跑一次。
+
+## 測試環境（`scripts/staging.ts`、`docs/STAGING.md`）
+只給測試環境，正式的不能用。檢查在 `tests/staging.test.ts`（資料庫與拒絕的情況）與 `tests/staging-verify.ts`（照 `docs/STAGING.md` 灰底的指令走一遍：真的建置、真的 Postgres、真的瀏覽器；文件改了要一起改；標「雲端」的不走）。匯出 `staging(args, { env, say, folder? }): Promise<number>`；結束碼 0 做完、1 被拒絕或沒做成、2 指令打錯（不連線）。印出來的規則和 `migrate.ts` 一樣：網址、帳號、密碼、密鑰、Email 都不印。
+
+- `build`：把 `core/legal-text.ts` 換成虛構文字、`next build`、不管成敗或中途按停都換回來。文字要讓人看得出是虛構的測試環境。只在平台的預覽（`VERCEL_ENV` 剛好是 `preview`）或不在平台上（沒有 `VERCEL`、`VERCEL_ENV`）才做，其他一律 `not_preview`，什麼都不換。建置沒過或中途被停是 `not_built`；`core/legal-text.ts` 已經是虛構文字（另一個正在跑，或上次被強制關掉）是 `not_restored`，什麼都不動。執行時沒有任何開關：`core/legal.ts` 不改。
+- `setup --yes <主機名> <設定檔>`：`STAGING_DATABASE_URL` 是擁有者的直接連線，規則與代碼和 `migrate.ts` 一樣（`no_url`、`bad_url`、`pooler`、`connect`、`owner`、`throwaway`、`wrong_host`、`busy`）。`db/` 的檔沒有全部套用是 `not_migrated`；資料庫名稱沒有 `staging`（還沒有人註冊的正式資料庫也是空的，只看公司分不出來），或有不是它開的公司，是 `not_staging`；`STAGING_SITE` 不是 `https://` 的網站根（本機可以是 `http://127.0.0.1:埠`）是 `bad_site`；`STAGING_EMAILS` 寫錯、重複或超過四個是 `bad_emails`；設定檔名不是 `.env` 開頭、已經存在或寫不進去是 `bad_file`；同名的登入帳號已經在、但權限比該有的多是 `bad_login`，不自己修（權限剛好、只是不能切換身分的會補成可以，不然網站連不上）；其他做到一半的錯是 `failed`，提交時斷線是 `unsure`（檔案照樣刪掉，再打一次就會換新密碼）。`STAGING_EMAILS` 沒設就全部用假信箱；`STAGING_SITE` 結尾有斜線也是 `bad_site`。全部在一個交易，失敗就什麼都不留，兩個檔也不留。
+  - 登入帳號：`NOINHERIT`、不能開角色或資料庫、只屬於一個群組，`core/db.ts` 收得下。再跑一次換新密碼與密鑰；公司與成員照舊，不重開、不改 Email。不能靠名稱認是不是它開的公司。密碼明文送（Neon 不收雜湊過的），隨機、夠長。
+  - 寫進設定檔的網站連線用連線池的主機（`.neon.tech` 才加 `-pooler`）；檔案權限 600。
+- `.vercelignore`：從自己電腦部署時不上傳 `.env*`。`vercel deploy` 不看 `.gitignore`，少了它，設定檔與 `.ops` 的密碼會進部署的原始檔。
+- `check <設定檔>`：設定檔不在或缺欄位是 `bad_settings`。只讀，連 `PUBLIC_BASE_URL`；有 `STAGING_BYPASS` 就每個要求帶 `x-vercel-protection-bypass`。不跟著轉址到別的網站，密鑰不送到別的地方。每一項不對都列出來，不只第一項。全過印 `STAGING ok`。排程會真的叫一次，所以只對這個設定檔的網站。
 
 ## 範圍
 `db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`core/legal.ts`、`core/legal-text.ts`、`app/agree/`、`app/legal/`、`scripts/`、`components/`、`next.config.mjs`、`proxy.ts`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。

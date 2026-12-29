@@ -1,0 +1,6 @@
+# 用 vercel deploy 從自己電腦部署時不上傳的。它不看 .gitignore，少了這些密碼檔會一起傳上去。
+.env*
+.data
+.git
+desktop
+shots
