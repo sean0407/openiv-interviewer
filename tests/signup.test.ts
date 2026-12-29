@@ -109,7 +109,7 @@ test("信裡有驗證碼、期限、不是本人怎麼辦；沒有使用者填�
   for (const bad of ["免費領獎", "點我領獎", a.token]) assert.ok(!all.includes(bad), bad);
   assert.match(a.mail.text, /10 ?分鐘/);
   assert.match(a.mail.text, /不是你|沒有申請/);
-  assert.match(a.mail.subject, /\S/);
+  assert.match(a.mail.subject, /^OpenSaid：\S/);
   assert.ok(!/[\r\n]/.test(a.mail.subject + a.mail.to));
 });
 

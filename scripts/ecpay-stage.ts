@@ -130,7 +130,7 @@ async function browse(fields: Record<string, string>, action: string, run: (p: P
 const tradeNo = () => `IVST${randomBytes(8).toString("hex").toUpperCase()}`;
 /** 和 buy() 送的欄位一樣 */
 const checkout = (no: string, at = Date.now(), amount = 2490) => inner.signed!({
-  MerchantID: config.shop.merchant, MerchantTradeNo: no, MerchantTradeDate: inner.taipei!(at), PaymentType: "aio", TotalAmount: String(amount), TradeDesc: "面試官場次", ItemName: "面試場次 20 場",
+  MerchantID: config.shop.merchant, MerchantTradeNo: no, MerchantTradeDate: inner.taipei!(at), PaymentType: "aio", TotalAmount: String(amount), TradeDesc: "OpenSaid 面試場次", ItemName: "面試場次 20 場",
   ReturnURL: `${config.base}/pay/notify`, ClientBackURL: `${config.base}/pay`, ChoosePayment: "Credit", EncryptType: "1", NeedExtraPaidInfo: "Y", UnionPay: "2"
 }, config) as Record<string, string>;
 const ACTION = `https://${HOSTS[0]}/Cashier/AioCheckOut/V5`;

@@ -926,7 +926,7 @@ describe("寄信：core/roles.ts 的 deliver", () => {
       const whole = `${m.subject}\n${m.text}`;
       for (const has of [c.name, "a同事", c.email("a"), "i同事", c.email("i"), "門市主管", "負責人", "11:07"]) assert.ok(m.text.includes(has), has);
       for (const no of [secret, "cand@", "03:07", c.tenant, c.job, c.i.me, c.a.me]) assert.ok(!whole.includes(no), no);
-      assert.doesNotMatch(m.subject, /[\r\n]/);
+      assert.match(m.subject, /^OpenSaid：[^\r\n]+$/);
     }
   });
 });

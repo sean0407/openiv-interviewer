@@ -42,7 +42,7 @@ function raw(v: unknown, code: string) {
 }
 /** 不放使用者填的公司與姓名，不然別人可以借這封信寄垃圾內容。 */
 const letter = (to: string, code: string): Mail => ({
-  to, subject: "面試官：註冊公司的驗證碼",
+  to, subject: "OpenSaid：註冊公司的驗證碼",
   text: `你的驗證碼是 ${code}\n\n請在 10 分鐘內，回到註冊的畫面輸入。如果收到好幾封，請用最新的一封。\n\n如果不是你申請的，請不用理會這封信，也不要把驗證碼告訴別人。`
 });
 async function deliver(mailer: Mailer, mail: Mail, wait: number): Promise<boolean> {

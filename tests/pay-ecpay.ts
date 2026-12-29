@@ -69,7 +69,7 @@ export function ecpay({ live = false, now = Date.now }: { live?: boolean; now?: 
     if (action !== `${hosts.pay}/Cashier/AioCheckOut/V5`) bad(`付款網址不對：${action}`);
     needs("產生訂單", f, {
       MerchantID: new RegExp(`^${SHOP.merchant}$`), MerchantTradeNo: /^[A-Za-z0-9]{1,20}$/, MerchantTradeDate: /^\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d$/, PaymentType: /^aio$/, TotalAmount: /^[1-9]\d*$/,
-      TradeDesc: /^[^<>&%'"]{1,200}$/, ItemName: /^[^<>&%'"]{1,400}$/, ReturnURL: /^https?:\/\/[^/]+\/.{1,190}$/, ChoosePayment: /^Credit$/, EncryptType: /^1$/,
+      TradeDesc: /^OpenSaid [^<>&%'"]{1,190}$/, ItemName: /^[^<>&%'"]{1,400}$/, ReturnURL: /^https?:\/\/[^/]+\/.{1,190}$/, ChoosePayment: /^Credit$/, EncryptType: /^1$/,
       // 授權單號（gwsr）要有這個才會給，退款時用來核對是不是同一筆
       NeedExtraPaidInfo: /^Y$/
     });

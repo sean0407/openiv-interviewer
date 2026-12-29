@@ -250,7 +250,7 @@ export async function buy(d: Deps, who: Staff, input: Record<string, unknown>): 
       ok: true, id: o.id, action: `${hosts(config).pay}/Cashier/AioCheckOut/V5`,
       fields: signed({
         MerchantID: config.shop.merchant, MerchantTradeNo: o.trade_no, MerchantTradeDate: taipei(o.created_at.getTime()), PaymentType: "aio", TotalAmount: String(o.amount),
-        TradeDesc: "面試官場次", ItemName: item(o.credits), ReturnURL: `${config.base}/pay/notify`, ClientBackURL: `${config.base}/pay`, ChoosePayment: "Credit", EncryptType: "1",
+        TradeDesc: "OpenSaid 面試場次", ItemName: item(o.credits), ReturnURL: `${config.base}/pay/notify`, ClientBackURL: `${config.base}/pay`, ChoosePayment: "Credit", EncryptType: "1",
         // 退款要用通知裡的授權單號。銀聯卡關帳前不能取消，所以不收
         NeedExtraPaidInfo: "Y", UnionPay: "2"
       }, config)
