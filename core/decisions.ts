@@ -5,6 +5,7 @@ import type { Query, Row } from "./db.ts";
 import { UserError } from "./errors.ts";
 import { id as uuid } from "./hiring.ts";
 import type { AiScore, Item, Other, Staff } from "./scores.ts";
+import { count } from "./words.ts";
 
 export type Choice = "hire" | "again" | "no";
 /** by 是做決定的人的姓名。previous_id 是改之前的那一筆，第一筆是 null。 */
@@ -115,8 +116,6 @@ export async function compare(q: Query, job: unknown, ids?: unknown): Promise<Co
 // ---- 人做決定 ----
 /** 資料庫存得進去的樣子；不去頭尾空白，存的就是使用者打的。 */
 const clean = (s: string) => s.replace(/\r\n?/g, "\n").replaceAll("\0", "").replace(/\p{Surrogate}/gu, "\ufffd");
-/** 有幾個字：空白、標點、看不見的字元都不算。 */
-const words = (s: string) => [...s.replace(/[\s\p{P}\p{Z}\p{C}\p{M}\p{Sm}\p{Sk}]/gu, "")].length;
 
 export async function decide(q: Query, who: Staff, x: Input): Promise<Decision> {
   const candidate = uuid(x.candidate);
@@ -126,7 +125,7 @@ export async function decide(q: Query, who: Staff, x: Input): Promise<Decision> 
   if (locked) throw new UserError("own_scores_first");
   if (x.decision !== "hire" && x.decision !== "again" && x.decision !== "no") throw new UserError("bad_decision");
   const reason = typeof x.reason === "string" ? clean(x.reason) : "";
-  if (words(reason) < 5 || [...reason].length > 4000) throw new UserError("bad_reason");
+  if (count(reason) < 5 || [...reason].length > 4000) throw new UserError("bad_reason");
   // 沒收到回覆又重送：看到的是最後一筆的前一筆。看過最後一筆再送同樣的內容，是新的一筆
   if (last?.decision === x.decision && last.reason === reason && last.previous_id === x.seen && (await q("select 1 from iv.decisions where id = $1 and decided_by = iv.me()", [last.id]))[0]) return last;
   if (status !== "active") throw new UserError("candidate_closed");

@@ -1,7 +1,7 @@
 // 真的模型：把一次 Send 變成一次 Claude Messages API 呼叫。同意、遮蔽、上限、重試與記帳都在 core/ai.ts。
 //
-// 取消之後，請求會在背景跑完才知道費用。無伺服器平台可能在回應送出後就把背景工作停掉，那一筆就記不到；
-// 部署到那種平台時，要用平台的「回應後繼續執行」（例如 Next 的 after）撐到跑完。
+// 取消之後，請求會在背景跑完才知道費用。core/ai.ts 用 Next 的 after() 請平台等到記好費用、還了位子；
+// 平台等的時間上限要比一次最久的 3 分鐘長，不然那一筆還是記不到。
 import { subscribe } from "node:diagnostics_channel";
 import Anthropic from "@anthropic-ai/sdk";
 import { jsonSchemaOutputFormat } from "@anthropic-ai/sdk/helpers/json-schema";

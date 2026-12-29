@@ -4,6 +4,8 @@ import { useState } from "react";
 import { Form } from "../../../../components/form.tsx";
 import { sure } from "../../../../components/sure.ts";
 import type { Result } from "../../../../core/act.ts";
+import { messageOf } from "../../../../core/errors.ts";
+import { count } from "../../../../core/words.ts";
 import { useUnsaved } from "../../../jobs/[id]/unsaved.ts";
 import { decide } from "../../actions.ts";
 import css from "../../compare.module.css";
@@ -13,7 +15,10 @@ const EMPTY = { decision: "", reason: "" };
 export function Decide({ id, name, seen }: { id: string; name: string; seen: string }) {
   const [row, setRow] = useState(EMPTY);
   useUnsaved(row.decision !== "" || row.reason !== "");
+  // 太短的先說太短，不用先問確定。空的照舊由伺服器說
+  const short = row.reason.trim() !== "" && count(row.reason) < 5;
   const send = async (f: FormData): Promise<Result> => {
+    if (row.decision && short) return { error: messageOf("reason_too_short")! };
     const r = await decide(f);
     // 等的時候又改過就留著
     if (r.ok) setRow((now) => (now === row ? EMPTY : now));
@@ -33,7 +38,7 @@ export function Decide({ id, name, seen }: { id: string; name: string; seen: str
         </label>
         <label>理由<textarea name="reason" rows={5} value={row.reason} autoComplete="off" aria-describedby="care" onChange={(e) => setRow({ ...row, reason: e.target.value })} /></label>
         <p id="care" className={css.by}>至少 5 個字，只寫和工作有關的事。不要寫年齡、婚育、健康等私人事項。</p>
-        <button className="main" onClick={(e) => { if (row.decision && row.reason.trim() && !sure(ask, e.currentTarget)) e.preventDefault(); }}>送出決定</button>
+        <button className="main" onClick={(e) => { if (row.decision && row.reason.trim() && !short && !sure(ask, e.currentTarget)) e.preventDefault(); }}>送出決定</button>
       </Form>
     </section>
   );

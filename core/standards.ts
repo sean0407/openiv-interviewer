@@ -39,7 +39,7 @@ export type Saved = { ok: true; board: Board } | { ok: false; message: string; p
  */
 export type Made =
   | { ok: true; skills: Skill[]; outdated: boolean }
-  | { ok: false; why: "limit" | "stopped" | "failed" | "bad_reply" | "no_description"; message: string; problems: Problem[] };
+  | { ok: false; why: "limit" | "busy" | "stopped" | "failed" | "bad_reply" | "no_description"; message: string; problems: Problem[] };
 
 // ---- 內容檢查 ----
 const NAME = 120, DESCRIPTION = 4000, TEXTS = 5000; // 資料庫的上限，和 db/0002_hiring.sql 一致
@@ -266,7 +266,7 @@ export async function generate({ who, jobId, ai, signal, on }: { who: Staff; job
     });
   } catch (e) {
     if (!(e instanceof AiOff)) throw e;
-    if (e.why === "limit" || e.why === "stopped") return { ok: false, why: e.why, message: messageOf(`ai_${e.why}`)!, problems: [] };
+    if (e.why === "limit" || e.why === "busy" || e.why === "stopped") return { ok: false, why: e.why, message: messageOf(`ai_${e.why}`)!, problems: [] };
     if (!wrong) return { ok: false, why: "failed", message: messageOf("ai_failed")!, problems: [] };
     return {
       ok: false, why: "bad_reply", problems: [...(wrong as Problem[]), ...personal],

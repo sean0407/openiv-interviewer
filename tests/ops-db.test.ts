@@ -1,6 +1,6 @@
 // PB8 的資料庫：操作紀錄、查詢與遮住、代為退款、停用、AI 費用、權限。約定見 CONTRACT.md「營運工具」。寫功能的人不能改 tests/ops*。
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import postgres from "postgres";
@@ -392,6 +392,8 @@ test("回復檔：套用再回復，函式、欄位、權限、觸發器和原�
     union all select 'r', relname, relacl::text from pg_class where relnamespace = 'iv'::regnamespace and relkind = 'r' order by 1, 2`)));
   try {
     const up = readFileSync(sqlFile("0011_ops.sql"), "utf8"), down = readFileSync(sqlFile("rollback/0011_ops.sql"), "utf8");
+    // 0020 的 iv.ai_start 用到這裡的開關，編號更大的要先回復
+    if (existsSync(sqlFile("rollback/0020_ai_running.sql"))) await run(readFileSync(sqlFile("rollback/0020_ai_running.sql"), "utf8"));
     await run(down);
     const without = await shape();
     assert.ok(!/ops_begin|ops_switches|switch_on|ops_was_active|iv\.alert/.test(without), "還有 0011 的東西");

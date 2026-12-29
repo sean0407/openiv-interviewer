@@ -2,6 +2,7 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { TenantProvider } from "../../../components/form.tsx";
+import { CompanyName } from "../../../components/shell.tsx";
 import { messageOf, UserError } from "../../../core/errors.ts";
 import { checkCode, request } from "../../../core/live.ts";
 import { forForm, signedIn } from "../../../core/session.ts";
@@ -62,7 +63,7 @@ export default async function Device({ searchParams }: { searchParams: Promise<A
       {here && <>
         <ul className={`card ${css.facts}`}>
           <li><strong>帳號</strong><span>{here.email}</span></li>
-          <li><strong>公司</strong><span>{here.tenant_name}</span></li>
+          <li><strong>公司</strong><CompanyName of={here} /></li>
           <li><strong>允許之後</strong><span>顯示這組數字的那個 App，30 天內可以用你的身分看和修改這家公司的職缺（包括指派）、應徵者與面試，也能收音、寫逐字稿。它不能管理成員、購買或退款、發布告知頁，也不能換公司。</span></li>
         </ul>
         <TenantProvider id={here.tenant_id}><Allow key={here.tenant_id}>{hidden}</Allow></TenantProvider>
@@ -72,7 +73,7 @@ export default async function Device({ searchParams }: { searchParams: Promise<A
         <form action={choose} className="card stack">
           <p>{here ? "要改用另一家公司登入：" : "App 要用哪一家公司登入？選好之後，下一步再決定要不要允許。"}</p>
           {hidden}
-          {others.map((c) => <button key={c.tenant_id} name="tenant" value={c.tenant_id}>{c.tenant_name}</button>)}
+          {others.map((c) => <button key={c.tenant_id} name="tenant" value={c.tenant_id}><CompanyName of={c} /></button>)}
         </form>
       )}
     </main>

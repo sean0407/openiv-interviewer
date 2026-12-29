@@ -138,17 +138,33 @@ export async function candidate(q: Query, id: unknown): Promise<Candidate> {
 }
 /** 遮蔽靠這兩欄，所以新增與修改用同一套規則。 */
 const person = (name: unknown, address: unknown) => ({ name: text(name, 120, "bad_name").replace(/\s+/g, " "), email: email(address) });
-/** 回傳新應徵者的 id。 */
+// 同一個職缺不能有兩位 Email 一樣（不分大小寫）、進行中的。只在新增與改 Email 時查，以前就重複的照舊能用。
+/** 同一個職缺一個一個來，寫入之前叫。編號大小寫都收，鎖要是同一把。 */
+const turn = (q: Query, job: string) => q("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`iv.candidates:${job.toLowerCase()}`]);
+/** 寫入之後才查：不是負責人的在寫入那一步就擋下，問不出這個 Email 在不在。丟錯，整個交易就取消。 */
+async function only(q: Query, id: string) {
+  if ((await q(`select 1 from iv.candidates c join iv.candidates o on o.job_id = c.job_id and o.id <> c.id and o.status = 'active' and lower(o.email) = lower(c.email)
+    where c.id = $1 and c.status = 'active' limit 1`, [id]))[0]) throw new UserError("candidate_exists");
+}
+/** 回傳新應徵者的 id。同一個職缺已經有這個 Email、還在進行中的，丟 candidate_exists。 */
 export async function addCandidate(q: Query, who: Staff, jobId: unknown, name: unknown, address: unknown): Promise<string> {
-  const id = randomUUID(), p = person(name, address);
-  await q("insert into iv.candidates (id, tenant_id, job_id, name, email) values ($1, $2, $3, $4, $5)", [id, who.tenant, uuid(jobId), p.name, p.email]);
+  const id = randomUUID(), job = uuid(jobId), p = person(name, address);
+  await turn(q, job);
+  await q("insert into iv.candidates (id, tenant_id, job_id, name, email) values ($1, $2, $3, $4, $5)", [id, who.tenant, job, p.name, p.email]);
+  await only(q, id);
   return id;
 }
-/** 改姓名與 Email，回傳存好的樣子。seen 是畫面上看到的，和現在不同就丟 changed，不蓋掉別人改的；重送同一份不算錯。 */
+/** 改姓名與 Email，回傳存好的樣子。seen 是畫面上看到的，和現在不同就丟 changed，不蓋掉別人改的；重送同一份不算錯。改成同一個職缺別人在用的 Email 丟 candidate_exists。 */
 export async function renameCandidate(q: Query, id: unknown, seen: { name: unknown; email: unknown }, name: unknown, address: unknown): Promise<{ name: string; email: string }> {
   const at = uuid(id), next = person(name, address);
   await leading(q, at);
-  if ((await q("update iv.candidates set name = $2, email = $3 where id = $1 and name = $4 and email = $5 returning id", [at, next.name, next.email, String(seen.name), String(seen.email)]))[0]) return next;
+  // Email 沒變（只差大小寫也算沒變）就不查：以前就重複的也要改得了姓名
+  const [move] = await q("select job_id from iv.candidates where id = $1 and lower(email) <> lower($2)", [at, next.email]);
+  if (move) await turn(q, move.job_id as string);
+  if ((await q("update iv.candidates set name = $2, email = $3 where id = $1 and name = $4 and email = $5 returning id", [at, next.name, next.email, String(seen.name), String(seen.email)]))[0]) {
+    if (move) await only(q, at);
+    return next;
+  }
   const [now] = await q("select name, email from iv.candidates where id = $1", [at]);
   if (!now) throw new UserError("not_found");
   if (now.name !== next.name || now.email !== next.email) throw new UserError("changed");
@@ -529,6 +545,7 @@ export async function submitRequest(q: Query, token: unknown, kind: unknown, bod
   if (!looksRight(token)) throw new UserError("bad_invite");
   if (kind !== "correct" && kind !== "review" && kind !== "delete") throw new UserError("refused");
   const words = clean(body);
-  if (size(words) > 4000 || (!words && kind !== "delete")) throw new UserError("empty_request");
+  if (size(words) > 4000) throw new UserError("request_too_long");
+  if (!words && kind !== "delete") throw new UserError("empty_request");
   return (await q("select iv.invite_request($1, $2, $3) as id", [token, kind, words]))[0]!.id as string;
 }

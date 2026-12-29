@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { BrowserOnly } from "../../components/browser-only.tsx";
 import { Form, TenantProvider } from "../../components/form.tsx";
+import { CompanyName } from "../../components/shell.tsx";
 import { as } from "../../core/db.ts";
 import { markKey, view, type Stuck, type View } from "../../core/leave.ts";
 import { forLeave } from "../../core/session.ts";
@@ -37,7 +38,7 @@ function Which({ company, parts }: { company: number; parts: number }) {
 const Off = () => <p className="note bad">現在還不能要求刪除，因為系統的設定還沒完成。請聯絡客服；匯出照常。</p>;
 
 /** ready：主機設好了比對密鑰，才收刪除的要求。 */
-function One({ v, name, fresh, ready }: { v: View; name: string; fresh: boolean; ready: boolean }) {
+function One({ v, name, tax, fresh, ready }: { v: View; name: string; tax?: string; fresh: boolean; ready: boolean }) {
   const backup = v.backup_days === null ? "備份還會留幾天，公司還沒有發布告知頁，請問系統的客服。" : `備份裡的資料最多還會留 ${v.backup_days} 天。`;
   const stuck = v.stuck[0] && <div><p>現在還不能刪除，要先處理完這些事：</p><ul className={css.facts}>{v.stuck.map((s) => <li key={s}>{WHY[s]}</li>)}</ul></div>;
   const credits = v.credits > 0 && <p className="note bad">還有 {v.credits} 場沒用完。{v.due_at ? "要處理這些場次，請先聯絡客服。" : "要處理這些場次，請先聯絡客服，再要求刪除。"}</p>;
@@ -59,7 +60,7 @@ function One({ v, name, fresh, ready }: { v: View; name: string; fresh: boolean;
         <p>檔案會分成好幾份，可以用試算表打開。前面是公司資料：成員、職缺、評分標準、告知、場次和付款。後面是應徵者：履歷、逐字稿、交過的評分和決定，一份最多 50 位；資料很多的人，一個人會分成連著的好幾份。</p>
         <p>已停用的應徵者不會放進來。檔案裡有很多人的個人資料，請放在安全的地方。</p>
         {v.export_id && <div className={css.parts}><p>{when(v.export_at!)}產生，{when(v.export_until!)}以前可以下載。只有你能下載這一次的檔案。</p><Which company={v.export_company!} parts={v.export_parts!} /><Parts key={v.export_id} id={v.export_id} parts={v.export_parts!} company={v.export_company!} /></div>}
-        {fresh ? <Typed name={name} action={prepare}>{v.export_id ? "重新產生" : "產生匯出檔"}</Typed> : <Again to={v.export_id ? "重新產生" : "產生匯出檔"} />}
+        {fresh ? <Typed name={name} tax={tax} action={prepare}>{v.export_id ? "重新產生" : "產生匯出檔"}</Typed> : <Again to={v.export_id ? "重新產生" : "產生匯出檔"} />}
       </section>
       {!v.due_at && (
         <section className={`card stack ${css.wipe}`} aria-labelledby="wipe">
@@ -73,7 +74,7 @@ function One({ v, name, fresh, ready }: { v: View; name: string; fresh: boolean;
             <li>{backup}</li>
           </ul>
           {stuck}{credits}
-          {!ready ? <Off /> : fresh ? <Typed name={name} action={ask} ask={`要求刪除「${name}」的全部資料？7 天內可以取消，之後不能復原。`}>要求刪除</Typed> : <Again to="要求刪除" />}
+          {!ready ? <Off /> : fresh ? <Typed name={name} tax={tax} action={ask} ask={`要求刪除「${name}」${tax ? `（${tax}）` : ""}的全部資料？7 天內可以取消，之後不能復原。`}>要求刪除</Typed> : <Again to="要求刪除" />}
         </section>
       )}
     </>
@@ -91,18 +92,18 @@ export default async function Leave({ searchParams }: { searchParams: Promise<{ 
     <main>
       <div>
         <h1>停止使用</h1>
-        {here && <p className={css.name}>{here.tenant_name}</p>}
+        {here && <p className={css.name}><CompanyName of={here} /></p>}
         <p><a href="/">回到首頁</a></p>
       </div>
       {!s.companies[0] && <p className="card">只有公司管理員能匯出或刪除整家公司的資料。請找你們公司的管理員處理。</p>}
       {!here && s.companies[0] && (
         <section className="card stack" aria-labelledby="which">
           <h2 id="which" className={css.tight}>要處理哪一家公司？</h2>
-          {s.companies.map((c) => <a key={c.tenant_id} href={`/leave?company=${c.tenant_id}`} className={css.name}>{c.tenant_name}</a>)}
+          {s.companies.map((c) => <a key={c.tenant_id} href={`/leave?company=${c.tenant_id}`} className={css.name}><CompanyName of={c} /></a>)}
         </section>
       )}
       {here?.status === "deleting" && <p className="card">這家公司的資料正在刪除，不能取消了。</p>}
-      {v && here && <TenantProvider id={here.tenant_id} key={here.tenant_id}><One v={v} name={here.tenant_name} fresh={s.fresh} ready={markKey() !== null} /></TenantProvider>}
+      {v && here && <TenantProvider id={here.tenant_id} key={here.tenant_id}><One v={v} name={here.tenant_name} tax={here.tax} fresh={s.fresh} ready={markKey() !== null} /></TenantProvider>}
       <form action={signOut}><button className="quiet">登出</button></form>
     </main>
   );
