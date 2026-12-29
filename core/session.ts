@@ -3,10 +3,10 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 import { as, type Query } from "./db.ts";
-import { UserError } from "./errors.ts";
+import { codeOf, UserError } from "./errors.ts";
 import { blocked } from "./legal.ts";
 import { letters } from "./visible.ts";
-import { devAllowed, isFresh, loginKey, open, seal, type Session } from "./token.ts";
+import { devAllowed, isFresh, open, seal, stands, type Session } from "./token.ts";
 
 const HOURS = 12;
 const COOKIE = "iv_session";
@@ -22,11 +22,18 @@ export async function begin(s: Omit<Session, "exp">, exp = Date.now() + HOURS * 
     httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/", expires: new Date(exp)
   });
 }
-/** 登出。App 的登入連那張裝置憑證一起作廢，不然它馬上又能換一張；作廢不了就丟錯，不說已經登出。 */
-export async function finish() {
+/** 登出。App 的登入連那張裝置憑證一起作廢，不然它馬上又能換一張；作廢不了就丟錯，不說已經登出。
+ * 瀏覽器的一定刪掉自己的 cookie；沒能記進資料庫（被複製走的還能用到到期）回 false。 */
+export async function finish(): Promise<boolean> {
   const jar = await cookies(), s = open(jar.get(COOKIE)?.value, secret());
   if (s?.device) await as(s, (q) => q("update iv.devices set revoked_at = now() where token_hash = $1 and revoked_at is null", [s.device]));
   jar.delete(COOKIE);
+  if (!s || s.device || s.id === undefined) return true;
+  // 多留 1 小時：資料庫的鐘快一點，紀錄才不會比登入先過期
+  const kept = as({ me: s.me, tenant: null }, (q) => q("select iv.sign_out($1, $2)", [s.id, new Date(s.exp + 3600_000)])).then(() => true, (e) => { codeOf(e); return false; });
+  // 刪 cookie 要等這裡回應才送得到瀏覽器，所以資料庫卡住時不能一直等
+  let stop: NodeJS.Timeout | undefined;
+  return Promise.race([kept, new Promise<boolean>((done) => { stop = setTimeout(done, 5000, false); })]).finally(() => clearTimeout(stop));
 }
 
 /** tax：名單裡有同名的才有，用來分辨是哪一家。 */
@@ -49,10 +56,11 @@ const current = cache(async () => {
     if (s.device) await q("select iv.device_seen($1)", [s.device]);
     // App 的登入：憑證每次都查，作廢、過期、停用就等同沒登入；而且只有憑證的那一家公司
     if (s.device && !(await q("select 1 from iv.devices where token_hash = $1 and revoked_at is null and expires_at > now()", [s.device])).length) return null;
-    // 瀏覽器的登入：解除 Google 綁定之後就不算數。App 的不用比，解除時憑證已經作廢
-    if (!s.device && (await loginKey(q, s.me)) !== s.key) return null;
-    const mine = (await q("select * from iv.my_tenants()")) as Company[];
-    return s.device ? mine.filter((c) => c.tenant_id === s.tenant) : told(q, mine);
+    // 瀏覽器的登入：登出、解除 Google 綁定之後就不算數。App 的不用比，那時憑證已經作廢
+    if (!s.device && !(await stands(q, s))) return null;
+    // App 只有一家，但還是要和本人的其他家比過，同名的才寫得出統編
+    const mine = await told(q, (await q("select * from iv.my_tenants()")) as Company[]);
+    return s.device ? mine.filter((c) => c.tenant_id === s.tenant) : mine;
   });
   if (!all) return null;
   // 不替使用者猜公司：有好幾家或原本那家已經不能用，就請他自己選
@@ -83,7 +91,7 @@ export const forLeave = cache(async () => {
   const s = open((await cookies()).get(COOKIE)?.value, secret());
   if (!s) return null;
   if (s.device) return { me: s.me, inApp: true, fresh: false, companies: [] };
-  const companies = await as({ me: s.me, tenant: null }, async (q) => ((await loginKey(q, s.me)) !== s.key ? null : told(q, (await q("select tenant_id, tenant_name, status from iv.leave_companies()")) as { tenant_id: string; tenant_name: string; status: string }[])));
+  const companies = await as({ me: s.me, tenant: null }, async (q) => (!(await stands(q, s)) ? null : told(q, (await q("select tenant_id, tenant_name, status from iv.leave_companies()")) as { tenant_id: string; tenant_name: string; status: string }[])));
   if (!companies) return null;
   return { me: s.me, inApp: false, fresh: isFresh(s), companies };
 });

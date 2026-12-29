@@ -1,6 +1,7 @@
 // 第一次使用前、換了新版之後都先到這一頁。不用 components/shell.tsx：選單裡的頁面這時還不能用。
 import type { Metadata } from "next";
 import { Form, TenantProvider } from "../../components/form.tsx";
+import { CompanyName } from "../../components/shell.tsx";
 import { standing } from "../../core/legal.ts";
 import { context } from "../../core/session.ts";
 import { signOut } from "../actions.ts";
@@ -31,7 +32,7 @@ export default async function Agree() {
     <main>
       <div>
         <h1>{asking ? "使用前，請先看過說明與條款" : "說明與條款"}</h1>
-        <p>{here.tenant_name}　{here.name}</p>
+        <p><CompanyName of={here} /><br />{here.name}</p>
         {asking && <p>{mine === "old" || company === "old" ? "內容換了新版，要再同意一次才能繼續使用。" : "同意之後才能開始使用。在那之前，你輸入的內容不會儲存，也不會送出去。"}</p>}
       </div>
       {!stop && <section className="card stack">
@@ -54,7 +55,7 @@ export default async function Agree() {
         <Form action={agree} className="card stack" label="同意說明與條款">
           <div>
             {own && <label className={css.tick}><input type="checkbox" name="user" value={own.version} /><span>我看過並同意隱私說明與服務條款（版本 {own.version}）</span></label>}
-            {firm && <label className={css.tick}><input type="checkbox" name="company" value={firm.version} /><span>我有權代表公司，並代表「{here.tenant_name}」同意資料處理約定（版本 {firm.version}）</span></label>}
+            {firm && <label className={css.tick}><input type="checkbox" name="company" value={firm.version} /><span>我有權代表公司，並代表「{here.tenant_name}」{here.tax && `（${here.tax}）`}同意資料處理約定（版本 {firm.version}）</span></label>}
           </div>
           <button className="main">同意並繼續</button>
         </Form>

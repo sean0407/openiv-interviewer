@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { cookies } from "next/headers";
 import { NextResponse, type NextRequest } from "next/server";
 import { as } from "../../../../core/db.ts";
@@ -25,7 +26,7 @@ export async function GET(req: NextRequest) {
     if (!who) throw new UserError("google");
     const me = await as({ me: null, tenant: null }, (q) => signInKey(q, who.email, who.sub, leave));
     if (!me) throw new UserError("not_allowed");
-    await begin({ ...me, tenant: null, at: Date.now() });
+    await begin({ ...me, tenant: null, at: Date.now(), id: randomUUID() });
     return to(next(device, undefined, leave));
   } catch (e) {
     return to(next(device, codeOf(e), leave));
