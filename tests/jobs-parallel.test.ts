@@ -52,7 +52,7 @@ test("連線層：兩種走法都一樣，切不成身分一定丟出原本的�
   const login = connect("iv_login", 2), boss = connect("iv_boss", 2);
   for (const away of [false, true]) {
     const site = wire(login, away), on = wire(boss, away);
-    for (const step of [async () => {}, (q: Query) => q("select 1")]) await assert.rejects(site.tx(async (q) => { await q("set local role iv_owner"); await step(q); }), { code: "42501" });
+    for (const step of [async () => {}, (q: Query) => q("select 1"), (q: Query) => q("select 1").catch(() => {})]) await assert.rejects(site.tx(async (q) => { await q("set local role iv_owner"); await step(q); }), { code: "42501" });
     assert.equal((await as({ me: null, tenant: null }, (q) => q("select current_user as u, current_setting('app.me') as me"), site))[0]!.u, "iv_app");
     await assert.rejects(on.tx(async (q) => { await q("insert into iv.tenants (name) values ('退回測試')"); throw new Error("中途失敗"); }), /中途失敗/);
   }
