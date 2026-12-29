@@ -5,6 +5,7 @@
 //   每項能力是一個群組（fieldset 或 role=group），名稱以「能力 1」「能力 2」開頭，照順序編號。裡面有：
 //     欄位「能力名稱」「說明」「題目 1」…「題目 5」「1 分」…「5 分」
 //     按鈕「增加題目」「刪除題目 1」…「上移」「下移」「刪除能力」
+//   能力和職缺內容可以收合：能力群組裡有 aria-expanded 的按鈕；職缺內容是 <details>（或 aria-expanded 的按鈕），名稱以「職缺內容」開頭。ready() 與 count() 會先全部展開，檢查才找得到欄位；一打開是收是合由 tests/pages/screens-job.ts 檢查
 //   結果訊息用 role=status（成功）與 role=alert（失敗），和其他表單一樣。提醒用 role=note。
 //   換掉內容、刪除或定案前要再確認時，用瀏覽器的 confirm 或 <dialog>，確認鈕名稱以「確定」開頭。
 //   等 AI 時用 components/ask.tsx 的 useAsk 與 AskNote：「取消」「改用 AI 的版本」「保留我的」。AI 的草稿只填進欄位，按「儲存草稿」才存。
@@ -33,7 +34,20 @@ export const field = (at: Locator, name: string) => at.getByLabel(new RegExp(`^$
 export const confirm = (page: Page) => button(page.getByRole("dialog"), "確定").click({ timeout: 700 }).catch(() => {});
 export const press = async (page: Page, b: Locator) => { await b.click(); await confirm(page); };
 /** 等網頁程式接手再打字：接手的那一刻會清掉選取，fill() 剛好夾在中間時，新的字會插在舊的前面 */
-export const ready = (page: Page) => page.waitForFunction(() => [...document.querySelectorAll("textarea")].every((e) => Object.keys(e).some((k) => k.startsWith("__reactFiber"))));
+export const ready = async (page: Page) => {
+  await page.waitForFunction(() => [...document.querySelectorAll("textarea")].every((e) => Object.keys(e).some((k) => k.startsWith("__reactFiber"))));
+  await unfold(page);
+};
+/** 職缺頁上收著的職缺內容；沒有收合這回事，或已經展開，就找不到。 */
+export const foldedJob = (page: Page) => page.locator("main details:not([open]) > summary").filter({ hasText: /^\s*職缺內容/ }).or(page.locator("main").getByRole("button", { name: /^職缺內容/, expanded: false }));
+/** 把收著的職缺內容和每一項能力都展開；沒有收著的就什麼都不做。 */
+export async function unfold(page: Page) {
+  if (await foldedJob(page).count()) { await foldedJob(page).click(); await foldedJob(page).waitFor({ state: "detached" }); }
+  for (let n = 1; await group(page, n).count(); n++) {
+    const closed = group(page, n).getByRole("button", { expanded: false });
+    if (await closed.count()) { await closed.click(); await closed.waitFor({ state: "detached" }); }
+  }
+}
 export const count = async (page: Page, n: number) => {
   await group(page, n).waitFor();
   await group(page, n + 1).waitFor({ state: "detached" });

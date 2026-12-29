@@ -9,7 +9,8 @@
 //     沒存的字          分數或理由改了還沒存，離開頁面要先問（app/jobs/[id]/unsaved.ts 的 useUnsaved）；存好後不問
 //     逐字稿            role=region，名稱「逐字稿」；看得出每一句是誰說的
 //     還沒交分          寫明「交分後」才看得到別人與 AI 的分數；沒有下面兩區，網頁原始碼裡也不能有
-//     交分後            分數不能再改；region「其他面試官」與「AI 參考分數」。別人還沒交的只寫「還沒交分」。AI 那區寫明只供參考、由人決定；
+//     交分後            分數不能再改；region「其他面試官」與「AI 參考分數」。分數和理由可以在這兩區裡，也可以在別處的 group「<誰>，能力 N：…」（<誰> 是面試官名字或「AI 參考」），
+//                       兩個地方這裡都一起看（otherSide、aiSide）。別人還沒交的只寫「還沒交分」。AI 那區寫明只供參考、由人決定；
 //                       每個分數旁有 AI 引用的片段（不是整句），沒有證據寫「證據不足」，引用變了寫「引用已變動」；還沒評過時有「請 AI…」按鈕；
 //                       有句子因為私人事項沒送時寫「有 n 句提到私人事項，沒有送給 AI」，請之前、之後都看得到；有「請 AI…」按鈕時要寫「程式可能會漏」；沒有應徵者的話可送時說明原因、沒有按鈕
 //   POST /scores/ask    用 core/ask.ts 的 askRoute，input 是 { interview }；畫面用 useAsk 與 <AskNote>
@@ -31,6 +32,11 @@ const score = (page: Page, n: number) => group(page, n).getByLabel(/^分數/);
 const reason = (page: Page, n: number) => group(page, n).getByLabel(/^理由/);
 const button = (at: Page | Locator, name: string) => at.getByRole("button", { name: new RegExp(`^${name}`) });
 const region = (page: Page, name: string) => page.getByRole("region", { name: new RegExp(`^${name}`) });
+/** 別人的、AI 的所有東西：各自那一區，加上照能力分組時的每一格。 */
+const GRID = /^(?!我，|AI 參考，).+，能力 \d/, MACHINE = /^AI 參考，/;
+const aiSide = (page: Page) => region(page, "AI 參考分數").or(page.getByRole("group", { name: MACHINE }));
+const otherSide = (page: Page) => region(page, "其他面試官").or(page.getByRole("group", { name: GRID }));
+const words = async (at: Locator) => (await at.allInnerTexts()).join("\n");
 const alert = (page: Page, has: RegExp) => page.getByRole("alert").filter({ hasText: has }).first().waitFor();
 const text = (page: Page) => page.locator("main").innerText();
 const until = async (what: string, ok: () => Promise<boolean>) => {
@@ -100,12 +106,13 @@ async function scores(t: Pages) {
   await region(boss, "AI 參考分數").getByText(/有 1 句提到私人事項，沒有送給 AI/).waitFor();
   assert.match(await region(boss, "AI 參考分數").innerText(), /程式可能會漏/);
   await button(boss, "請 AI").click();
-  await region(boss, "AI 參考分數").getByText("機器寫的祕密理由1").waitFor();
-  for (const x of [QUOTES[0]!, again]) assert.equal(await region(boss, "AI 參考分數").getByText(x).count(), 1, `兩段都要顯示：${x}`);
+  await aiSide(boss).getByText("機器寫的祕密理由1").waitFor();
+  for (const x of [QUOTES[0]!, again]) assert.equal(await aiSide(boss).getByText(x).count(), 1, `兩段都要顯示：${x}`);
   const raw = await (await page.goto(url))!.text();
   assert.equal(await text(page), before);
   for (const secret of ["祕密理由", onJob.me, "另一位面試官"]) assert.ok(!raw.includes(secret) && !(await page.content()).includes(secret), secret);
   assert.deepEqual([await region(page, "其他面試官").count(), await region(page, "AI 參考分數").count(), await button(page, "請 AI").count()], [0, 0, 0]);
+  assert.deepEqual([await aiSide(page).count(), await otherSide(page).count()], [0, 0], "照能力分組的格子也不能有");
   const said = await region(page, "逐字稿").innerText();
   assert.ok(said.includes(TALK[1]![1]) && /應徵者/.test(said) && /面試官/.test(said) && /不確定/.test(said));
 
@@ -134,7 +141,8 @@ async function scores(t: Pages) {
   // 負責人只看得到還沒交分，網頁原始碼裡也沒有內容
   const drafted = await (await boss.goto(url))!.text();
   assert.ok(!drafted.includes("我的理由"), "草稿的理由不能送到負責人的瀏覽器");
-  const others = await region(boss, "其他面試官").innerText();
+  await region(boss, "其他面試官").waitFor();
+  const others = await words(otherSide(boss));
   assert.match(others, /還沒交分/);
   assert.match(others, /同事寫的祕密理由1/);
   assert.deepEqual((await k.mine(r, iv)).map((x) => [x.score, x.submitted_at]), [[3, null], [null, null]]);
@@ -164,8 +172,8 @@ async function scores(t: Pages) {
   assert.deepEqual((await k.plain(r, iv)).map((x) => x.score), [3, null, 4, 5]);
   assert.equal(await page.locator("main select:enabled, main textarea:enabled").count(), 0, "交出後不能再改");
   assert.equal(await button(page, "交分").count(), 0);
-  assert.match(await region(page, "其他面試官").innerText(), /同事寫的祕密理由1/);
-  const machine = await region(page, "AI 參考分數").innerText();
+  assert.match(await words(otherSide(page)), /同事寫的祕密理由1/);
+  const machine = await words(aiSide(page));
   assert.match(machine, /機器寫的祕密理由1/);
   assert.ok(machine.includes(QUOTES[0]!) && !machine.includes(TALK[1]![1]), "引用的片段，不是整句");
   assert.match(machine, /有 1 句提到私人事項，沒有送給 AI/);
@@ -188,20 +196,22 @@ async function scores(t: Pages) {
   // ---- 引用的句子後來改成別人說的 ----
   await k.speaker(r, 2, "interviewer");
   await page.reload();
-  const moved = await region(page, "AI 參考分數").innerText();
+  await region(page, "AI 參考分數").waitFor();
+  const moved = await words(aiSide(page));
   assert.match(moved, /引用已變動/);
   assert.ok(!moved.includes("機器寫的祕密理由1") && moved.includes("機器寫的祕密理由2"));
 
   // ---- 負責人請 AI 評分：失敗說得出原因、可以再試；成功後看得到原話 ----
   await boss.goto(`${t.base}/scores/${fresh.id}`);
-  assert.doesNotMatch(await region(boss, "AI 參考分數").innerText(), /提到私人事項/);
+  await region(boss, "AI 參考分數").waitFor();
+  assert.doesNotMatch(await words(aiSide(boss)), /提到私人事項/);
   t.answer("score", undefined);
   await button(boss, "請 AI").click();
   await alert(boss, /AI/);
   t.answer("score", reply([4, null, 3, 4], "這次的理由"));
   await button(boss, "請 AI").click();
-  await region(boss, "AI 參考分數").getByText("這次的理由1").waitFor();
-  assert.ok((await region(boss, "AI 參考分數").innerText()).includes(QUOTES[0]!));
+  await aiSide(boss).getByText("這次的理由1").waitFor();
+  assert.ok((await words(aiSide(boss))).includes(QUOTES[0]!));
   assert.equal(await button(boss, "請 AI").count(), 0, "不能重打");
   assert.equal((await k.machine(fresh)).length, 4);
 

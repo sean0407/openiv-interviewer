@@ -142,7 +142,7 @@ async function ops(t: Pages) {
     await turn("ai", false);
     await boss.reload();
     await please.click();
-    await machine(boss).getByText("理由1").first().waitFor();
+    await machine(boss).or(boss.getByRole("group", { name: /^AI 參考，/ })).getByText("理由1").first().waitFor();
     assert.equal((await k.machine(r)).length, 4, "恢復後要能用");
     assert.equal(await boss.getByText(paused).count(), 0);
     assert.deepEqual(pressed.sort(), Object.keys(ENTRIES).sort(), "有入口沒有從舊頁面按過");
