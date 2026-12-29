@@ -1,5 +1,6 @@
 "use server";
 // 會改資料的動作。來源檢查由 Next 的 server action 處理；權限由資料庫規則決定。
+import { randomUUID } from "node:crypto";
 import { redirect } from "next/navigation";
 import { act, actInBrowser, type Result } from "../core/act.ts";
 import { as } from "../core/db.ts";
@@ -26,12 +27,11 @@ export async function switchCompany(form: FormData) {
   const s = await signedIn();
   const to = s.all.find((t) => t.tenant_id === form.get("tenant"));
   if (!to) redirect("/choose");
-  await begin({ me: s.me, tenant: to.tenant_id, device: s.device, at: s.at, key: s.key }, s.exp);
+  await begin({ me: s.me, tenant: to.tenant_id, device: s.device, at: s.at, key: s.key, id: s.id }, s.exp);
   redirect("/");
 }
 export async function signOut() {
-  await finish();
-  redirect("/login");
+  redirect((await finish()) ? "/login" : "/login?error=sign_out_partly");
 }
 /** 只在本機開發有效：用假帳號登入。 */
 export async function signInDev(form: FormData) {
@@ -41,6 +41,6 @@ export async function signInDev(form: FormData) {
   const leave = form.get("for") === "leave", login = leave ? "/login?for=leave&error=" : "/login?error=";
   const who = await as({ me: null, tenant: null }, (q) => signInKey(q, email, `dev:${email}`, leave));
   if (!who) redirect(`${login}not_allowed`);
-  await begin({ ...who, tenant: null, at: Date.now() });
+  await begin({ ...who, tenant: null, at: Date.now(), id: randomUUID() });
   redirect(leave ? "/leave" : "/");
 }

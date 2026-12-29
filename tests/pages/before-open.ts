@@ -7,9 +7,11 @@
 //   /interviews/<id>              指派給自己、開始過也結束了的：連結「去評分」到 /scores/<id>。別人沒有，還沒結束、沒開始就取消的也沒有；App 裡一樣
 //   /compare/<職缺>/<應徵者>      理由不夠長：role="alert" 說太短、至少 5 個字，不問「確定送出」；夠長才問
 //   /c/<token>                    要求太長：role="alert" 說太長、最多 4,000 字
+//   .brand、/agree                同名的公司名稱旁有統編，看得到整串、不超出畫面；不同名的不寫；App 只有一家也一樣
+//   每一頁                        有 link[rel=icon]，不用登入就拿得到 SVG
 //   .head                         320 寬、名稱最長：h1 至少有整列的七成寬，右邊的換到下一行；放得下就在同一行
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { Page } from "playwright";
 import type { Db } from "../../core/db.ts";
 import type { Staff } from "../../core/scores.ts";
@@ -17,6 +19,8 @@ import { openCompany } from "../../core/tenants.ts";
 import type { Pages } from "../../scripts/pages-kit.ts";
 import { decisionKit, WHY } from "../decisions-kit.ts";
 import { taxId } from "../signup-kit.ts";
+import { legalFile, under } from "../agree-kit.ts";
+import { sha } from "../candidates-kit.ts";
 import { openJob } from "./candidates.ts";
 import { BRIDGE } from "./live.ts";
 import { strict } from "../pages-strict.ts";
@@ -251,6 +255,113 @@ async function beforeOpen(t: Pages) {
     }
     assert.deepEqual(wrong, []);
     assert.equal((await t.db("select 1 from iv.leavings where tenant_id = any($1)", [[a.tenant, e.tenant]])).length, 0);
+  });
+  // 最長的名稱（80 字）也要看得到統編。步驟 10 把 e 停權了，a 和 b 還是同名
+  const longest = "很".repeat(80), long = { email: mail("long"), name: "名稱很長的管理員", admin: true, hire: true }, [w1, w2] = [taxId(), taxId()];
+  const [l1, l2] = [await openCompany(site, longest, [long]), await openCompany(site, longest, [long])];
+  await t.db("update iv.tenants set tax_id = $2 where id = $1", [l1.tenant, w1]); await t.db("update iv.tenants set tax_id = $2 where id = $1", [l2.tenant, w2]);
+  /** 登入、選這一家，停在轉過去的那一頁。 */
+  const into = async (email: string, tenant: string) => {
+    const page = await t.as(email);
+    page.setDefaultTimeout(8000);
+    await page.locator(`button[value="${tenant}"]`).click();
+    await page.waitForURL((u) => u.pathname !== "/choose");
+    return page;
+  };
+  /** 這一塊的公司名稱：寫著統編（不同名的不寫）；兩種寬度下整串看得到，沒有被切掉、蓋住或超出畫面。 */
+  const names = async (page: Page, where: string, at: string, name: string, number: string | null) => {
+    const wrong: string[] = [];
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: 700 });
+      const box = page.locator(at).first(), text = await box.innerText(), what = `${where}，${width} 寬`;
+      if (!text.includes(name)) wrong.push(`${what}沒有公司名稱：${text}`);
+      if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) wrong.push(`${what}：整頁超出畫面`);
+      if (number === null) { if (/統編/.test(text)) wrong.push(`${what}：不同名卻寫了統編`); continue; }
+      if (!text.includes(number)) { wrong.push(`${what}沒有「${number}」：${text}`); continue; }
+      const seen = await box.evaluate((e, number) => {
+        const walk = document.createTreeWalker(e, NodeFilter.SHOW_TEXT), r = document.createRange();
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n.textContent!.includes(number)) r.selectNodeContents(n);
+        const x = r.getBoundingClientRect(), all = e.getBoundingClientRect(), mid = (y: number) => e.contains(document.elementFromPoint(y, (x.top + x.bottom) / 2));
+        return x.width > 0 && x.left >= all.left - 1 && x.right <= all.right + 1 && x.bottom <= all.bottom + 1 && x.right <= innerWidth + 1 && mid(x.left + 2) && mid(x.right - 2);
+      }, number);
+      if (!seen) wrong.push(`${what}：統編沒有整串看得到`);
+    }
+    return wrong;
+  };
+  await step("11 最上面那一列與 /agree 的公司名稱：同名的寫統編，不同名的不寫；App 裡只有一家也一樣", async () => {
+    const cases = [["同名", mail("many"), a.tenant, same, x], ["沒登記", mail("many"), b.tenant, `ＡＢ${tag}`, "沒有登記統編"], ["不同名", mail("many"), d.tenant, only, null], ["最長", long.email, l1.tenant, longest, w1]] as const, wrong: string[] = [];
+    for (const [what, email, tenant, name, number] of cases) {
+      const page = await into(email, tenant);
+      await page.locator("header .brand").waitFor();
+      wrong.push(...await names(page, `${what}，最上面`, "header .brand", name, number));
+      await t.look(page, `before-open-brand-${tenant === a.tenant ? "same" : tenant === b.tenant ? "none" : tenant === d.tenant ? "only" : "long"}`);
+      await page.context().close();
+    }
+    // 只在一家公司的人，沒有同名的
+    await boss.goto(t.base);
+    wrong.push(...await names(boss, "只有一家", "header .brand", `開放前測試公司 ${tag}`, null));
+    // App 的登入只有一家，還是要和本人的其他家比
+    const token = randomBytes(32).toString("base64url"), at = { tenant_id: a.tenant, account_id: a.ids[0]! };
+    await k.f.add("devices", { ...at, token_hash: sha(token) });
+    const r = await fetch(`${t.base}/api/desk/session`, { method: "POST", headers: { authorization: `Bearer ${token}` } });
+    assert.equal(r.status, 200);
+    const ctx = await t.browser.newContext();
+    await ctx.addCookies([{ name: "iv_session", value: /^iv_session=([^;]+)/.exec(r.headers.get("set-cookie")!)![1]!, url: t.base }]);
+    const app = await ctx.newPage();
+    app.setDefaultTimeout(8000);
+    await app.addInitScript(BRIDGE);
+    await app.goto(t.base);
+    await app.locator("header .brand").waitFor();
+    wrong.push(...await names(app, "App 裡", "header .brand", same, x));
+
+    // 還沒同意：登入、選公司後停在 /agree
+    const file = legalFile();
+    await t.set("IV_FAKE_LEGAL", file.path);
+    try {
+      const top = "main > div:has(h1)";
+      for (const [what, email, tenant, name, number] of cases) {
+        const page = await into(email, tenant);
+        await page.getByRole("button", { name: "不同意，登出" }).waitFor();
+        assert.equal(new URL(page.url()).pathname, "/agree", what);
+        wrong.push(...await names(page, `${what}，/agree`, top, name, number));
+        await t.look(page, `before-open-agree-${tenant === a.tenant ? "same" : tenant === b.tenant ? "none" : tenant === d.tenant ? "only" : "long"}`);
+        await page.context().close();
+      }
+      await app.goto(`${t.base}/agree`);
+      await app.getByRole("heading", { level: 1 }).waitFor();
+      wrong.push(...await names(app, "App 裡，/agree", top, same, x));
+    } finally { await t.set("IV_FAKE_LEGAL", undefined); file.done(); }
+    assert.deepEqual(wrong, []);
+  });
+
+  await step("12 網站圖示：每一頁都有，不用登入就拿得到 SVG", async () => {
+    const r = await k.interview(c, { name: "看圖示的人", team: [lead] }), one = await k.f.candidate(tenant, job, "看圖示的應徵者", "icon@example.com"), { token } = await k.f.link(tenant, one, c.notice);
+    const chief = await t.as(mail("admin")), out = await (await t.browser.newContext()).newPage(), icons = new Set<string>(), bad: string[] = [];
+    chief.setDefaultTimeout(8000); out.setDefaultTimeout(8000);
+    const look = async (page: Page, path: string) => {
+      const status = (await page.goto(t.base + path))!.status(), icon = page.locator('link[rel="icon"]').first();
+      if (status !== 200) return status;
+      await icon.waitFor({ state: "attached" }).then(async () => { icons.add((await icon.getAttribute("href"))!); }, () => { bad.push(`${path} 沒有圖示`); });
+      return status;
+    };
+    // 頁面從 app/ 自動找，新加的也會看到
+    const ids: Record<string, string> = { jobs: job, candidates: r.candidate, closing: r.candidate, interviews: r.id, scores: r.id, c: token };
+    const pages = under(/(^|\/)page(\.dev)?\.tsx$/).map((f) => `/${f.split("/").slice(1, -1).join("/")}`);
+    assert.ok(pages.length >= 25, `只找到 ${pages.length} 頁`);
+    for (const p of pages) {
+      const path = p.replace("[job]", job).replace("[candidate]", r.candidate).replace(/\[\w+\]/, ids[p.split("/")[1]!] ?? "") + (p === "/dev/ask" ? `?job=${job}` : "");
+      // 有的只給負責人，有的只給管理員
+      const first = await look(boss, path);
+      if (first !== 200 && (await look(chief, path)) !== 200) bad.push(`${path} 打不開：${first}`);
+    }
+    for (const path of ["/login", "/signup", "/legal", `/c/${token}`]) assert.equal(await look(out, path), 200, `${path} 沒登入`);
+    assert.deepEqual(bad, []);
+    assert.ok(icons.size > 0);
+    for (const href of icons) {
+      const res = await out.context().request.get(new URL(href, t.base).href, { maxRedirects: 0 });
+      assert.deepEqual([res.status(), (res.headers()["content-type"] ?? "").split(";")[0]], [200, "image/svg+xml"], href);
+      assert.match(await res.text(), /<svg[\s>]/);
+    }
   });
   assert.deepEqual(failed, []);
 }
