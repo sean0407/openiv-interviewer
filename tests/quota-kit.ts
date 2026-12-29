@@ -12,9 +12,9 @@ import type { Line } from "../core/contract.ts";
 import { as, type Db, type Query, type Row, type Who } from "../core/db.ts";
 import { codeOf, MESSAGES } from "../core/errors.ts";
 import type { Staff } from "../core/quota.ts";
-import { fixtures, shop } from "./candidates-kit.ts";
+import { fixtures, rows, sha, shop } from "./candidates-kit.ts";
 import { outside } from "./outside.ts";
-import { one, wire } from "./wire.ts";
+import { batch, one, wire } from "./wire.ts";
 
 const POOL = 24;
 export type Step<T = unknown> = (q: Query) => Promise<T>;
@@ -185,9 +185,12 @@ export async function company(owner: Db, credits: number) {
   const sys = one(owner);
   const n = async (sql: string, params: unknown[]) => Number((await sys(sql, params))[0]!.n);
   const f = fixtures(sys), s = await shop(owner), tenant = s.tenant, t = { tenant_id: tenant };
-  const standard = (await f.add("standards", { ...t, job_id: s.job, version: 1 })).id as string;
-  const skills = (await f.addAll("skills", [1, 2, 3, 4].map((position) => ({ ...t, standard_id: standard, name: "能力", description: "說明", questions: ["題"], levels: ["1", "2", "3", "4", "5"], position })))).map((x) => x.id as string);
-  await sys("update iv.standards set status = 'final' where id = $1", [standard]);
+  const standard = randomUUID(), skills = [1, 2, 3, 4].map(() => randomUUID() as string);
+  await batch(owner, [
+    rows("standards", [{ id: standard, ...t, job_id: s.job, version: 1 }]),
+    rows("skills", skills.map((id, i) => ({ id, ...t, standard_id: standard, name: "能力", description: "說明", questions: ["題"], levels: ["1", "2", "3", "4", "5"], position: i + 1 }))),
+    ["update iv.standards set status = 'final' where id = $1", [standard]]
+  ]);
   const notice = await f.notice(tenant);
   const pay = (kind: "trial" | "purchase" | "refund", amount: number) => f.add("quota_ledger", { ...t, kind, amount });
   if (credits) await pay("trial", credits);
@@ -195,12 +198,14 @@ export async function company(owner: Db, credits: number) {
     ...s, name: (await sys("select name from iv.tenants where id = $1", [tenant]))[0]!.name as string, skills, pay, sys,
     /** 一位應徵者與一場排定的面試。 */
     planned: async (interviewers: Staff[] = [s.iv], consent = true) => {
-      const candidate = await f.candidate(tenant, s.job);
-      await f.link(tenant, candidate, notice);
-      if (consent) await f.consent(tenant, candidate, notice, "transcript");
-      if (consent && (await f.asksCall())) await f.consent(tenant, candidate, notice, "call");
-      for (const p of interviewers) await f.add("assignments", { ...t, candidate_id: candidate, account_id: p.me });
-      const id = (await f.add("interviews", { ...t, candidate_id: candidate, standard_id: standard, mode: "room" })).id as string;
+      const candidate = randomUUID(), id = randomUUID(), agreed = { ...t, candidate_id: candidate, granted: true, notice_id: notice }, call = consent && (await f.asksCall());
+      await batch(owner, [
+        rows("candidates", [{ id: candidate, ...t, job_id: s.job, name: "林測試", email: "lin.test@example.com" }]),
+        rows("invites", [{ ...t, candidate_id: candidate, notice_id: notice, token_hash: sha(randomUUID()) }]),
+        ...(consent ? [rows("consents", [{ ...agreed, item: "transcript" }])] : []), ...(call ? [rows("consents", [{ ...agreed, item: "call", wording: 1 }])] : []),
+        ...(interviewers.length ? [rows("assignments", interviewers.map((p) => ({ ...t, candidate_id: candidate, account_id: p.me })))] : []),
+        rows("interviews", [{ id, ...t, candidate_id: candidate, standard_id: standard, mode: "room" }])
+      ]);
       return { id, candidate };
     },
     /** 另外加一位成員，不屬於任何職缺。 */

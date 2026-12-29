@@ -214,7 +214,8 @@ test("no one reads or changes another company, in any table", async () => {
     }));
   }
   const target = (await sys("select id, name, status from iv.candidates where tenant_id = $1 order by id limit 1", [A.tenant]))[0]!;
-  for (const who of strangers) {
+  // 每個人自己一件一件試；十個人同時，因為一件都不該做成，誰先誰後都一樣
+  await Promise.all(strangers.map(async (who) => {
     // 用網站真的有的權限去改甲公司的每一列
     for (const sql of [
       "update iv.memberships set is_admin = true where tenant_id = $1 returning 1",
@@ -243,7 +244,7 @@ test("no one reads or changes another company, in any table", async () => {
     for (const sql of [
       "select iv.close_candidates(array[$1::uuid], '{}')", "select iv.note_export($1, 'copy')", "select iv.note_export($1, 'company')", "select iv.delete_candidate($1, $2)"
     ]) await assert.rejects(run(who, (q) => q(sql, sql.includes("$2") ? [target.id, target.name] : [target.id])), { message: "not_found" }, sql);
-  }
+  }));
   assert.deepEqual((await sys("select id, name, status from iv.candidates where id = $1", [target.id]))[0], target, "一次都沒有動到");
   assert.deepEqual((await run(b("admin"), (q) => q("select name from iv.tenants"))).map((r) => r.name), ["乙公司"]);
   await fails("forbidden", run(b("admin"), (q) => q("select * from iv.accounts")));

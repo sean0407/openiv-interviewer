@@ -8,10 +8,10 @@ import { outside } from "./outside.ts";
 import { failed } from "./tap.ts";
 
 const ALL = ["isolation", ...readdirSync(import.meta.dirname).filter((f) => f.endsWith("parallel.test.ts")).map((f) => f.replace(".test.ts", "")).sort()], asked = process.argv.slice(2);
-/** 來回一趟幾毫秒：量 9 次取中間那個。 */
-async function trip(url: string): Promise<number> {
+/** 來回一趟幾毫秒：量 9 次取中間那個。量不到是 null，不丟出原文（裡面有主機）。 */
+async function trip(url: string): Promise<number | null> {
   const sql = single(url, address(url)!.port), all: number[] = [];
-  try { await sql`select 1`; for (let i = 0; i < 9; i++) { const at = performance.now(); await sql`select 1`; all.push(performance.now() - at); } } finally { await sql.end({ timeout: 1 }); }
+  try { await sql`select 1`; for (let i = 0; i < 9; i++) { const at = performance.now(); await sql`select 1`; all.push(performance.now() - at); } } catch { return null; } finally { await sql.end({ timeout: 1 }).catch(() => {}); }
   return all.sort((a, b) => a - b)[4]!;
 }
 async function main(): Promise<number> {
@@ -20,7 +20,8 @@ async function main(): Promise<number> {
   if (wrong.length) { console.error(`沒有這個檔。可以跑的：${ALL.join("、")}`); return 2; }
   // 先試一次：不能用的話說得出原因，不必等每個檔各失敗一次
   try { await (await outside())!.close(); } catch (e) { console.error(`不能用這個資料庫：${/^[a-z_]+(（[0-9A-Z_a-z]+）)?$/.test((e as Error).message) ? (e as Error).message : "unknown"}`); return 1; }
-  console.log(`和資料庫來回一趟約 ${(await trip(process.env.TEST_DATABASE_URL)).toFixed(1)} 毫秒`);
+  const far = await trip(process.env.TEST_DATABASE_URL);
+  console.log(far === null ? "量不到和資料庫來回一趟要多久" : `和資料庫來回一趟約 ${far.toFixed(1)} 毫秒`);
   let cases = 0, bad = false;
   for (const name of asked.length ? ALL.filter((x) => asked.includes(x)) : ALL) {
     const at = performance.now(), r = spawnSync(process.execPath, ["--test", "--test-reporter=tap", join(import.meta.dirname, `${name}.test.ts`)], { cwd: join(import.meta.dirname, ".."), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });

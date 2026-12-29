@@ -1,11 +1,12 @@
 // 並行與隔離測試共用的連線層。資料庫在別的地方時，每多一趟來回就多幾十毫秒，所以把不必等的一起送。
-// 帶參數的查詢，套件會先問一趟型別再執行；記住問過的（prepare），同一條連線上重複的句子就只要一趟。
+// 帶參數的查詢，套件會先問一趟型別再執行。準備與核對（one、batch）會記住問過的，重複的句子就只要一趟。
+// 交易（tx）不記：記過的連線一趟、沒記過的兩趟，兩邊搶的時候會變成一邊先做完，鎖壞了也測不出來。
 // 交易怎麼開、照什麼順序做、什麼時候提交，都和 core/db.ts 一樣；只少掉「等上一句的回覆，再送下一句」。
 import type postgres from "postgres";
 import type { Db, Query, Row } from "../core/db.ts";
 import type { NewPerson } from "../core/tenants.ts";
 
-type Wire = Db & { /** 只有一句的準備或核對：這一句自己就是一個交易，一趟就好。 */ one: Query };
+type Wire = Db & { /** 只有一句的準備或核對：這一句自己就是一個交易，一趟就好。 */ one: Query; /** 好幾句一次送完，同一個交易。只給準備用。 */ all: (list: [sql: string, params: unknown[]][]) => Promise<Row[][]> };
 /** as() 切身分的那兩句：結果沒有人用，所以送出去就往下走，和第一個查詢同一趟。值直接寫進句子（只收編號），才不用先問型別。不是這兩句就是 null。 */
 const WHO = "select set_config('app.me', $1, true), set_config('app.tenant', $2, true)";
 function early(text: string, params: unknown[]): string | null {
@@ -22,7 +23,7 @@ export const wire = (sql: postgres.Sql<any>): Db => ({
       return await (sql.begin(async (t) => {
         const r = await run(async (text, params) => {
           const soon = early(text, params ?? []);
-          if (soon === null) return [...(await t.unsafe(text, (params ?? []) as any[], params?.length ? KEEP : {}))] as Row[];
+          if (soon === null) return [...(await t.unsafe(text, (params ?? []) as any[]))] as Row[];
           // 沒切成的話，後面每一句都會被資料庫擋下；丟出去的要是這一個，不是後面跟著錯的
           sent.push(t.unsafe(soon).catch((error) => { first ??= { error }; }));
           return [];
@@ -35,12 +36,23 @@ export const wire = (sql: postgres.Sql<any>): Db => ({
     } catch (e) { throw first ? first.error : e; }
   },
   one: async (text, params) => [...(await sql.unsafe(text, (params ?? []) as any[], params?.length ? KEEP : {}))] as Row[],
+  all: (list) => sql.begin((t) => Promise.all(list.map(async ([text, params]) => [...(await t.unsafe(text, params as any[], params.length ? KEEP : {}))] as Row[]))) as Promise<Row[][]>,
   end: () => sql.end()
 } satisfies Wire as Wire);
 /** 資料庫擁有者的查詢，一句一個交易。不是這裡開的（例如本機的 PGlite）就照舊開一個交易。 */
 export const one = (on: Db | (() => Db)): Query => (sql, params) => {
   const db = typeof on === "function" ? on() : on;
   return "one" in db ? (db as Wire).one(sql, params) : db.tx((q) => q(sql, params));
+};
+/** 好幾句準備一次送完，照順序做、同一個交易；後面的要用到前面的編號，就自己先編好。有一句不行，全部不算。 */
+export const batch = (on: Db | (() => Db), all: [sql: string, params: unknown[]][]): Promise<Row[][]> => {
+  const db = typeof on === "function" ? on() : on;
+  if ("all" in db) return (db as Wire).all(all);
+  return db.tx(async (q) => {
+    const out: Row[][] = [];
+    for (const [sql, params] of all) out.push(await q(sql, params));
+    return out;
+  });
 };
 /** 和 core/tenants.ts 的 openCompany 寫進一樣的東西，但兩趟就好。只當準備用；要測開通公司本身就用 openCompany。 */
 export async function firm(on: Db, name: string, staff: NewPerson[]): Promise<{ tenant: string; ids: string[] }> {

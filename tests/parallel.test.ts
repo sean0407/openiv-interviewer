@@ -11,9 +11,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type postgres from "postgres";
 import { as, db as siteDb, localDb, type Db, type Query, type Row, type Who } from "../core/db.ts";
 import * as h from "../core/hiring.ts";
+import { rows } from "./candidates-kit.ts";
 import { erase, shut } from "./close.ts";
 import { openPostgres } from "./quota-kit.ts";
-import { firm, one, wire } from "./wire.ts";
+import { batch, firm, one, wire } from "./wire.ts";
 
 const POOL = 30;
 let pg: Awaited<ReturnType<typeof openPostgres>>;
@@ -98,23 +99,24 @@ async function company(credits: number) {
   ]);
   const admin: Who = { me: ids[0]!, tenant }, lead: Who = { me: ids[1]!, tenant }, iv: Who = { me: ids[2]!, tenant };
   const job = await as(lead, (q) => h.addJob(q, { me: ids[1]!, tenant }, "職缺", ""), app);
-  const one = async (sql: string, params: unknown[]) => (await sys(`${sql} returning id`, params))[0]!.id as string;
-  const standard = await one("insert into iv.standards (tenant_id, job_id, version) values ($1, $2, 1)", [tenant, job]);
-  const skills: string[] = [];
-  const skill = (standardId: string, i: number) => one("insert into iv.skills (tenant_id, standard_id, name, description, questions, levels, position) values ($1, $2, '能力', '說明', array['題'], array['1','2','3','4','5'], $3)", [tenant, standardId, i]);
-  for (let i = 1; i <= 4; i++) skills.push(await skill(standard, i));
-  await sys("update iv.standards set status = 'final' where id = $1", [standard]);
-  const notice = await one("insert into iv.notices (tenant_id, version, body, backup_days, contact_email) values ($1, 1, '告知', 7, 'hr@example.com')", [tenant]);
-  await sys("update iv.notices set published_at = now() where id = $1", [notice]);
-  if (credits) await sys("insert into iv.quota_ledger (tenant_id, kind, amount) values ($1, 'trial', $2)", [tenant, credits]);
+  const skillOf = (id: string, standardId: string, position: number) => ({ id, tenant_id: tenant, standard_id: standardId, name: "能力", description: "說明", questions: ["題"], levels: ["1", "2", "3", "4", "5"], position });
+  const skill = async (standardId: string, i: number) => { const id = randomUUID() as string; await sys(...rows("skills", [skillOf(id, standardId, i)])); return id; };
+  const standard = randomUUID() as string, notice = randomUUID() as string, skills = [1, 2, 3, 4].map(() => randomUUID() as string);
+  await batch(() => owner, [
+    rows("standards", [{ id: standard, tenant_id: tenant, job_id: job, version: 1 }]), rows("skills", skills.map((id, i) => skillOf(id, standard, i + 1))),
+    ["update iv.standards set status = 'final' where id = $1", [standard]],
+    rows("notices", [{ id: notice, tenant_id: tenant, version: 1, body: "告知", backup_days: 7, contact_email: "hr@example.com" }]), ["update iv.notices set published_at = now() where id = $1", [notice]],
+    ...(credits ? [rows("quota_ledger", [{ tenant_id: tenant, kind: "trial", amount: credits }])] : [])
+  ]);
 
   const planned = async () => {
-    const c = await one("insert into iv.candidates (tenant_id, job_id, name, email) values ($1, $2, '應徵者', 'c@example.com')", [tenant, job]);
-    const token = randomUUID() + randomUUID();
-    await sys("insert into iv.invites (tenant_id, candidate_id, notice_id, token_hash) values ($1, $2, $3, $4)", [tenant, c, notice, createHash("sha256").update(token).digest("hex")]);
-    for (const item of ["transcript", "ai_score"]) await sys("insert into iv.consents (tenant_id, candidate_id, item, granted, notice_id) values ($1, $2, $3, true, $4)", [tenant, c, item, notice]);
-    await sys("insert into iv.assignments (tenant_id, candidate_id, account_id) values ($1, $2, $3)", [tenant, c, ids[2]!]);
-    const id = await one("insert into iv.interviews (tenant_id, candidate_id, standard_id, mode) values ($1, $2, $3, 'room')", [tenant, c, standard]);
+    const c = randomUUID() as string, id = randomUUID() as string, token = randomUUID() + randomUUID(), t = { tenant_id: tenant, candidate_id: c };
+    await batch(() => owner, [
+      rows("candidates", [{ id: c, tenant_id: tenant, job_id: job, name: "應徵者", email: "c@example.com" }]),
+      rows("invites", [{ ...t, notice_id: notice, token_hash: createHash("sha256").update(token).digest("hex") }]),
+      ...["transcript", "ai_score"].map((item) => rows("consents", [{ ...t, item, granted: true, notice_id: notice }])),
+      rows("assignments", [{ ...t, account_id: ids[2]! }]), rows("interviews", [{ id, ...t, standard_id: standard, mode: "room" }])
+    ]);
     return { id, c, token };
   };
   const start = (id: string): Step => (q) => q("select iv.start_interview($1, 'room')", [id]);

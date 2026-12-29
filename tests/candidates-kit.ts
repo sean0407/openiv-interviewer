@@ -9,20 +9,19 @@ export const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 /** 比對原句時不計空白：PDF 貼上的文字常在中間斷行。 */
 export const squash = (s: string) => s.replace(/\s+/g, "");
 
+/** 寫好幾列的一句，照順序。每一列的欄位要一樣。 */
+export function rows(table: string, all: Record<string, unknown>[]): [sql: string, params: unknown[]] {
+  const keys = Object.keys(all[0]!), n = keys.length;
+  return [`insert into iv.${table} (${keys.join(", ")}) values ${all.map((_, r) => `(${keys.map((_, i) => `$${r * n + i + 1}`).join(", ")})`).join(", ")} returning *`, all.flatMap((v) => keys.map((k) => v[k]))];
+}
 /** q 是資料庫擁有者的查詢。 */
 export function fixtures(q: Query) {
   const add = async (table: string, v: Record<string, unknown>): Promise<Row> => {
     const keys = Object.keys(v);
     return (await q(`insert into iv.${table} (${keys.join(", ")}) values (${keys.map((_, i) => `$${i + 1}`).join(", ")}) returning *`, Object.values(v)))[0]!;
   };
-  /** 好幾列一句寫完，照順序。每一列的欄位要一樣。 */
-  const addAll = async (table: string, all: Record<string, unknown>[]): Promise<Row[]> => {
-    if (!all.length) return [];
-    const keys = Object.keys(all[0]!), n = keys.length;
-    return q(`insert into iv.${table} (${keys.join(", ")}) values ${all.map((_, r) => `(${keys.map((_, i) => `$${r * n + i + 1}`).join(", ")})`).join(", ")} returning *`, all.flatMap((v) => keys.map((k) => v[k])));
-  };
   return {
-    add, addAll,
+    add,
     candidate: async (tenant: string, job: string, name = "林測試", email = "lin.test@example.com") =>
       (await add("candidates", { tenant_id: tenant, job_id: job, name, email })).id as string,
     resume: (tenant: string, id: string, body: string) => add("resumes", { tenant_id: tenant, candidate_id: id, body }),
