@@ -22,6 +22,6 @@ test("履歷送 AI 之前、填姓名的兩個地方，都說羅馬拼音的姓�
   for (const path of ["app/candidates/new/page.tsx", "app/candidates/[id]/person.tsx"]) assert.match(page(path), /羅馬拼音的姓名可能遮不掉/, path);
 });
 test("追問與評分標準：自己寫的不檢查、提醒只抓得到一部分，都說了", () => {
-  assert.match(page("app/candidates/[id]/work.tsx"), /自己寫的追問，系統不會檢查有沒有問到私事，請自己留意。AI 草稿會先拿掉認得出來的，但只抓得到一部分/);
+  assert.match(page("app/candidates/[id]/work.tsx"), /自己寫的追問，系統不會檢查有沒有問到私事，請自己留意。AI 整理的草稿會先拿掉認得出來的，但只抓得到一部分/);
   assert.match(page("app/jobs/[id]/standard.tsx"), /提醒只抓得到一部分，沒有提醒不代表沒問題/);
 });
