@@ -14,7 +14,7 @@ import { openPostgres } from "./quota-kit.ts";
 
 type Staff = { me: string; tenant: string };
 type Role = "none" | "member" | "admin" | "interviewer" | "lead";
-type Notice = { id: string; at: Date; actor: string; actor_name: string; actor_email: string; account_id: string; name: string; email: string; job_id: string | null; job_title: string | null; was: Role; now: Role; alone: boolean; seen: boolean };
+type Notice = { id: string; at: Date; actor: string; actor_name: string; actor_email: string; account_id: string; name: string; email: string; job_id: string | null; job_title: string | null; was: Role; now: Role; alone: boolean; seen: boolean; total: number; topped: boolean };
 type Group = { key: string; actor: unknown; person: unknown; job: { id: string; title: string } | null; steps: Notice[]; count: number; last: Role; held: "lead" | "admin" | null; alone: boolean; seen: boolean; ids: string[] };
 type Mail = { to: string; subject: string; text: string };
 type Roles = {
@@ -215,10 +215,10 @@ describe("每一種角色變動：該不該通知、收件人剛好是誰", () =
     const c = await basic(), start = Date.now();
     await put(c.a, c.job, c.i, true);
     const [n] = await knows(c.b);
-    assert.deepEqual(Object.keys(n!), ["id", "at", "actor", "actor_name", "actor_email", "account_id", "name", "email", "job_id", "job_title", "was", "now", "alone", "seen"]);
+    assert.deepEqual(Object.keys(n!), ["id", "at", "actor", "actor_name", "actor_email", "account_id", "name", "email", "job_id", "job_title", "was", "now", "alone", "seen", "total", "topped"]);
     const { id, at, ...rest } = n!;
     assert.ok(at.getTime() >= start - 2000 && at.getTime() <= Date.now() + 2000);
-    assert.deepEqual(rest, { actor: c.a.me, actor_name: "a同事", actor_email: c.email("a"), account_id: c.i.me, name: "i同事", email: c.email("i"), job_id: c.job, job_title: "門市主管", was: "none", now: "lead", alone: false, seen: false });
+    assert.deepEqual(rest, { actor: c.a.me, actor_name: "a同事", actor_email: c.email("a"), account_id: c.i.me, name: "i同事", email: c.email("i"), job_id: c.job, job_title: "門市主管", was: "none", now: "lead", alone: false, seen: false, total: 1, topped: true });
     await edit(c.a, c.i, { admin: true });
     const m = (await knows(c.b)).find((x) => x.job_id === null)!;
     assert.deepEqual([m.job_title, m.was, m.now], [null, "member", "admin"]);
@@ -233,6 +233,44 @@ describe("每一種角色變動：該不該通知、收件人剛好是誰", () =
     await saw(c.l, said(c.a, x, "none>interviewer"));
     const late = await join_(c.a, c.email("late"), true, false);
     await saw(late);
+  });
+});
+
+describe("被拿掉過的人，之後同一則裡又動到他，他看得到", () => {
+  const mine = async (who: Staff) => (await knows(who)).filter((n) => n.account_id === who.me).reverse().map((n) => `${n.was}>${n.now} ${n.total} ${n.seen}`);
+
+  check("移除、加回來、再移除：三步都在（次數 3）；加回來那一步看過後有新的又是沒看過", async () => {
+    const c = await basic();
+    // 另一位負責人，原負責人才移得掉
+    await put(c.a, c.job, c.i, true);
+    await drop(c.a, c.job, c.l);
+    await put(c.a, c.job, c.l, true);
+    assert.deepEqual(await mine(c.l), ["lead>none 2 false", "none>lead 2 false"], "加回來那一步看不到");
+    await see(c.l, [(await knows(c.l)).find((n) => n.account_id === c.l.me && n.was === "none")!.id]);
+    assert.deepEqual(await mine(c.l), ["lead>none 2 true", "none>lead 2 true"]);
+    await drop(c.a, c.job, c.l);
+    assert.deepEqual(await mine(c.l), ["lead>none 3 true", "none>lead 3 true", "lead>none 3 false"]);
+  });
+
+  check("公司管理員被取消又設回來：兩步都看得到", async () => {
+    const c = await firm({ a: { admin: true }, b: { admin: true } });
+    await edit(c.a, c.b, { admin: false });
+    await edit(c.a, c.b, { admin: true });
+    assert.deepEqual(await mine(c.b), ["admin>member 2 false", "member>admin 2 false"]);
+  });
+
+  check("只看得到被拿掉之後的：之前加自己那一步、從沒被拿掉過的人、別人或別的職缺加回來的，照舊看不到", async () => {
+    const c = await basic();
+    const x = await join_(c.a, c.email("x"), false, true), y = await join_(c.a, c.email("y"), false, true), j2 = await job(c.l, "會計");
+    await put(c.a, c.job, y, false);
+    await put(c.a, c.job, y, true);
+    assert.deepEqual(await mine(y), [], "從沒被拿掉過");
+    await put(c.a, c.job, x, true);
+    await drop(c.a, c.job, x);
+    assert.deepEqual(await mine(x), ["lead>none 1 false"], "被拿掉之前加自己的那一步不該看得到");
+    await put(c.b, c.job, x, true);
+    await put(c.a, j2, x, true);
+    assert.deepEqual(await mine(x), ["lead>none 1 false"], "別人、別的職缺是另一則");
   });
 });
 
@@ -325,6 +363,17 @@ describe("看得到、改不掉", () => {
     await see(c.b, [n!.id]);
     assert.deepEqual(await at(), first);
     assert.deepEqual([(await knows(c.b))[0]!.seen, (await knows(c.l))[0]!.seen], [true, false]);
+  });
+
+  check("看過：連同一則裡更早的一起算，之後才發生的、別則的不算", async () => {
+    const c = await basic();
+    await put(c.a, c.job, c.i, false);
+    await edit(c.a, c.i, { admin: true });
+    await put(c.a, c.job, c.i, true);
+    await put(c.a, c.job, c.i, false);
+    const mine = async () => (await knows(c.b)).map((n) => `${n.job_id ? "職缺" : "公司"} ${n.now} ${n.seen}`).reverse();
+    await see(c.b, [(await knows(c.b)).find((n) => n.now === "lead")!.id]);
+    assert.deepEqual(await mine(), ["職缺 interviewer true", "公司 admin false", "職缺 lead true", "職缺 interviewer false"]);
   });
 
   check("網站身分對兩張表 select／insert／update／delete 都不行；其他身分也沒有權限；RLS、稽核都在", async () => {
@@ -476,13 +525,32 @@ describe("畫面用的整理（core/roles.ts）", () => {
     assert.equal((await written(c.tenant)).length, 51, "紀錄");
     let got = await groups(c.b);
     assert.deepEqual(got.map((g) => [g.count, g.last, g.held, g.steps.length, g.ids.length]), [[51, "interviewer", "lead", 51, 51]]);
-    await ack(c.b, got[0]!.ids.slice(1).join(","));
-    assert.equal((await groups(c.b))[0]!.seen, false, "還有一件沒看");
+    await ack(c.b, got[0]!.ids.slice(0, -1).join(","));
+    assert.equal((await groups(c.b))[0]!.seen, false, "最新的一件沒看");
     await ack(c.b, got[0]!.ids.join(","));
     assert.equal((await groups(c.b))[0]!.seen, true);
     await put(c.a, c.job, c.i, true);
     got = await groups(c.b);
     assert.deepEqual([got.length, got[0]!.count, got[0]!.last, got[0]!.seen], [1, 52, "lead", false]);
+  });
+
+  coreCheck("同一則切換 300 次：count 300、只給最近 200 步、held 照樣對、別則還在；看過後整則都算看過", async () => {
+    const c = await basic();
+    const x = await join_(c.a, c.email("x"), false, true);
+    await edit(c.a, c.i, { admin: true });
+    // 只有最前面兩步碰過負責人：之後都是加面試官（移除面試官不通知），最近 200 步裡看不到
+    await put(c.a, c.job, x, true);
+    await put(c.a, c.job, x, false);
+    for (let i = 0; i < 298; i++) { await drop(c.a, c.job, x); await put(c.a, c.job, x, false); }
+    const got = await groups(c.b), g = got.find((g) => g.job)!, other = got.find((g) => !g.job)!;
+    assert.equal(got.length, 2);
+    assert.deepEqual([g.count, g.steps.length, g.ids.length, g.last, g.held, g.seen], [300, 200, 200, "interviewer", "lead", false]);
+    assert.ok(g.steps.every((s) => s.now !== "lead" && s.was !== "lead"), "這個案例的最近 200 步不該有負責人");
+    assert.deepEqual([other.count, other.steps.length, other.last, other.held], [1, 1, "admin", "admin"]);
+    await ack(c.b, g.ids.at(-1));
+    const after = await groups(c.b);
+    assert.deepEqual([after.find((g) => g.job)!.seen, after.find((g) => !g.job)!.seen], [true, false]);
+    assert.equal((await sys("select count(*)::int as n from iv.role_notice_people p join iv.role_notices n on n.id = p.notice_id where p.account_id = $1 and n.account_id = $2 and p.seen_at is null", [c.b.me, x.me]))[0]!.n, 0, "200 步以外的沒有算看過");
   });
 
   coreCheck("see：亂填丟 not_found、什麼都不記；看不到的編號不理", async () => {
@@ -636,6 +704,26 @@ describe("寄信：core/roles.ts 的 deliver", () => {
     assert.deepEqual(again.mails.map((m) => m.to), [c.email("b")]);
   });
 
+  coreCheck("開始 40 秒後不再寄下一封：剩下的留著、沒記成寄過，下次寄得到", async () => {
+    await quiet();
+    const c = await firm({ a: { admin: true }, b: { admin: true }, d: { admin: true }, e: { admin: true }, f: { admin: true }, l: { hire: true }, i: {} });
+    await put(c.a, await job(c.l), c.i, false);
+    const s = post(), real = Date.now;
+    let later = 0;
+    // 每寄一封，時鐘走 15 秒：第 0、15、30 秒開始的寄，第 45 秒那封不寄
+    Date.now = () => real() + later;
+    try {
+      assert.equal(await deliverAll({ mails: s.mails, send: async (m) => { await s.send(m); later += 15_000; } }), 3);
+    } finally { Date.now = real; }
+    assert.equal(s.mails.length, 3);
+    const count = async () => (await sys("select count(mailed_at)::int as sent, count(*)::int as all from iv.role_notice_people where tenant_id = $1", [c.tenant]))[0]!;
+    assert.deepEqual(await count(), { sent: 3, all: 5 });
+    await age(c.tenant, "mail_tried_at", 6);
+    const next = post();
+    assert.equal(await deliverAll(next), 2);
+    assert.equal(new Set([...s.mails, ...next.mails].map((m) => m.to)).size, 5);
+  });
+
   coreCheck("sender 是 null（還不能寄）：不領、回 0", async () => {
     const c = await pending();
     assert.equal(await deliverMine(c.a, null), 0);
@@ -665,6 +753,16 @@ test("兩邊同時領（真的 Postgres、兩條連線）：不會寄兩次，�
   need();
   const pg = await openPostgres();
   try {
+    {
+      const c = await openCompany(pg.owner, "沒帶公司虛構公司", [{ email: "a@none.test", name: "甲", admin: true }, { email: "b@none.test", name: "乙", admin: true }, { email: "x@none.test", name: "丙" }]);
+      const [a, , x] = c.ids.map((me): Staff => ({ me, tenant: c.tenant })) as [Staff, Staff, Staff];
+      await as(a, (q) => q("update iv.memberships set is_admin = true where account_id = $1", [x.me]), pg.app);
+      const [r] = await as(a, (q) => q("select * from iv.role_mail_mine()"), pg.app);
+      for (const who of [NOBODY, { me: a.me, tenant: null }]) await as(who, (q) => q("select iv.role_mail_sent($1::uuid[], $2)", [[r!.notice_id], r!.account_id]), pg.app);
+      assert.deepEqual(await pg.owner.tx((q) => q("select 1 from iv.role_notice_people where mailed_at is not null")), [], "網站身分不帶公司也記得了寄過");
+      await pg.owner.tx((q) => q("delete from iv.role_notice_people"));
+      await pg.owner.tx((q) => q("delete from iv.role_notices"));
+    }
     await pg.owner.tx((q) => q("grant iv_job to iv_login"));
     const own: Query = (sql, params) => pg.owner.tx((q) => q(sql, params));
     const { tenant, ids } = await openCompany(pg.owner, "同時領虛構公司", [

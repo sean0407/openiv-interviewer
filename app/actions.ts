@@ -2,7 +2,7 @@
 // 會改資料的動作。來源檢查由 Next 的 server action 處理；權限由資料庫規則決定。
 import { randomUUID } from "node:crypto";
 import { redirect } from "next/navigation";
-import { after } from "next/server";
+import { after } from "next/server.js";
 import { act, actInBrowser, isForm, type Result } from "../core/act.ts";
 import { as, type Query } from "../core/db.ts";
 import * as h from "../core/hiring.ts";
@@ -31,7 +31,7 @@ async function moving(run: typeof act, ok: string, f: FormData, g: (q: Query, wh
 export const assign = async (f: FormData) => moving(act, "已更新。", f, (q, who) => h.assign(q, who.tenant, f.get("job"), f.get("account"), f.get("lead") === "1"));
 export const unassign = async (f: FormData) => moving(act, "已移除。", f, (q) => h.unassign(q, f.get("job"), f.get("account")));
 /** 人員變動通知按「知道了」。 */
-export const seeRoles = async (f: FormData) => act("", f, (q) => see(q, f.get("ids")));
+export const seeRoles = async (f: FormData) => act("已記下。之後有新的變動，會再出現在這裡。", f, (q) => see(q, f.get("ids")));
 export const addPerson = async (f: FormData) => moving(actInBrowser, "已加入。對方用這個 Email 的 Google 帳號就能登入。", f, (q) => h.addPerson(q, f.get("email"), f.get("name"), f.has("admin"), f.has("hire")));
 export const editPerson = async (f: FormData) => moving(actInBrowser, "已儲存。", f, (q) => h.editPerson(q, f.get("account"), f.get("version"), f.has("admin"), f.has("hire"), f.has("active")));
 

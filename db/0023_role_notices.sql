@@ -75,9 +75,11 @@ end $$;
 create trigger note_role after insert or update of lead or delete on iv.job_members for each row execute function iv.note_role();
 create trigger note_role after insert or update of is_admin on iv.memberships for each row execute function iv.note_role();
 
--- 我看得到的：寄給我的；還有當時沒有別人可通知的，現在的管理員與這個職缺的負責人看得到（動手的人與被動的人除外）
+-- 我看得到的：寄給我的；我自己被動過之後，同一則裡後來又動我的（被移除又加回來）；還有當時沒有別人可通知的，現在的管理員與這個職缺的負責人看得到（動手的人與被動的人除外）
 create function iv.role_visible(n iv.role_notices) returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select n.tenant_id = iv.tenant() and iv.member() and (exists (select 1 from iv.role_notice_people p where p.notice_id = n.id and p.account_id = iv.me())
+    or (n.account_id = iv.me() and exists (select 1 from iv.role_notices k join iv.role_notice_people p on p.notice_id = k.id and p.account_id = iv.me()
+      where k.tenant_id = n.tenant_id and k.actor = n.actor and k.account_id = n.account_id and k.job_id is not distinct from n.job_id and (k.at, k.id) < (n.at, n.id)))
     or (n.alone and iv.me() not in (n.actor, n.account_id) and (iv.is_admin() or exists (select 1 from iv.job_members j where j.tenant_id = n.tenant_id and j.job_id = n.job_id and j.account_id = iv.me() and j.lead)))) $$;
 -- 同一個動手的人、同一人、同一職缺算一則，每一則最多給最近 200 步：連續切換幾千次也洗不掉別則，頁面也不會太大。total 是全部幾步，topped 是曾經當過負責人（或管理員）
 create function iv.my_role_notices() returns table (id uuid, at timestamptz, actor uuid, actor_name text, actor_email text, account_id uuid, name text, email text, job_id uuid, job_title text, was text, now text, alone boolean, seen boolean, total integer, topped boolean)

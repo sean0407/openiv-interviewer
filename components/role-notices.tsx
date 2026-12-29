@@ -2,7 +2,7 @@
 import { when } from "../app/candidates/words.ts";
 import { seeRoles } from "../app/actions.ts";
 import { change, ROLE, type Group } from "../core/roles.ts";
-import { Form } from "./form.tsx";
+import { Said, SaidForm } from "./said.tsx";
 import css from "./role-notices.module.css";
 
 function One({ g }: { g: Group }) {
@@ -22,19 +22,21 @@ function One({ g }: { g: Group }) {
     </li>
   );
 }
-/** 沒有任何通知就沒有這一塊。沒看過的在前面；看過的收起來。 */
+const SHOWN = 3;
+/** 沒有任何通知就沒有這一塊。沒看過的在前面，太多就只攤開最新的幾則，才不會把頁面推到好幾個畫面以外；看過的收起來。 */
 export function RoleNotices({ groups, id = "roles" }: { groups: Group[]; id?: string }) {
   if (!groups.length) return null;
   const fresh = groups.filter((g) => !g.seen), old = groups.filter((g) => g.seen);
   return (
-    <section className={`card stack ${css.box}`} aria-labelledby={id}>
+    <section className={`card stack ${css.box}`} aria-labelledby={id}><Said>
       <h2 id={id}>人員變動{fresh.length > 0 && <span className="chip draft">{fresh.length} 則沒看過</span>}</h2>
       {fresh.length > 0 && <>
         <p>能看到應徵者和面試內容的人有變動。不知道這件事的話，請向公司的人確認。</p>
-        <ul>{fresh.map((g) => <One key={g.key} g={g} />)}</ul>
-        <Form action={seeRoles}><input type="hidden" name="ids" value={fresh.map((g) => g.ids.at(-1)).join(",")} /><button>知道了</button></Form>
+        <ul>{fresh.slice(0, SHOWN).map((g) => <One key={g.key} g={g} />)}</ul>
+        {fresh.length > SHOWN && <details><summary>還有 {fresh.length - SHOWN} 則沒看過</summary><ul>{fresh.slice(SHOWN).map((g) => <One key={g.key} g={g} />)}</ul></details>}
+        <SaidForm action={seeRoles}><input type="hidden" name="ids" value={fresh.map((g) => g.ids.at(-1)).join(",")} /><button>知道了{fresh.length > SHOWN && `，${fresh.length} 則都看過了`}</button></SaidForm>
       </>}
       {old.length > 0 && <details><summary>看過的 {old.length} 則</summary><ul>{old.map((g) => <One key={g.key} g={g} />)}</ul></details>}
-    </section>
+    </Said></section>
   );
 }

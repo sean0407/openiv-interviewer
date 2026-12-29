@@ -4,12 +4,14 @@ import { sweep } from "../../../core/closing.ts";
 import { cronAllowed } from "../../../core/cron.ts";
 import { jobDb } from "../../../core/db.ts";
 import { codeOf, messageOf } from "../../../core/errors.ts";
+import { deliver } from "../../../core/roles.ts";
 
 const say = (body: object, status: number) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 export async function GET(request: Request): Promise<Response> {
   if (!cronAllowed(request, "JOB_CRON_SECRET", "closing")) return say({ error: messageOf("forbidden") }, 401);
   try {
-    const got = await sweep(await jobDb());
+    const on = await jobDb(), got = await sweep(on);
+    await deliver("all", { on }); // 補寄還沒寄成的人員變動通知；不丟錯，不影響上面的結果
     if (!got.done) console.error("[closing] more to do, call again");
     return say(got, got.done ? 200 : 500);
   } catch (e) {

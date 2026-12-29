@@ -61,16 +61,18 @@ const letter = (to: string, mine: Due[]): Mail => ({
 });
 /**
  * 領出該寄的並寄出，回傳寄了幾封。一位收件人一封，寫完還沒寄的全部；寄成功才記，沒寄成的之後再領得到。不丟錯，也不影響已經成立的變動。
+ * 開始後 40 秒就不再寄下一封，排程的回覆才不會超時；剩下的下次再寄。
  * mine：自己公司、自己剛動的；all：全部公司，只有每天的排程能用。還不能寄信（sender 是 null）時不領。
  */
 export async function deliver(take: "mine" | "all", { who, on, sender = mailService() }: { who?: { me: string; tenant: string }; on?: Db; sender?: { send(m: Mail): Promise<void> } | null } = {}): Promise<number> {
   if (!sender) return 0;
   const run = <T>(f: (q: Query) => Promise<T>) => (take === "mine" ? as(who!, f, on) : on!.tx(f));
+  const until = Date.now() + 40_000;
   let sent = 0;
   try {
     const by = new Map<string, Due[]>();
     for (const n of (await run((q) => q(`select * from iv.role_mail_${take}()`))) as Due[]) { const key = `${n.mail_to}\n${n.company}\n${n.account_id}`; by.set(key, [...(by.get(key) ?? []), n]); }
-    for (const mine of by.values()) try {
+    for (const mine of by.values()) if (Date.now() < until) try {
       await sender.send(letter(mine[0]!.mail_to, mine));
       await run((q) => q("select iv.role_mail_sent($1, $2)", [mine.map((n) => n.notice_id), mine[0]!.account_id]));
       sent += 1;
