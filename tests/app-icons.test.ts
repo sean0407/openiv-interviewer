@@ -61,7 +61,10 @@ test("標誌換了顏色就對不上；換了畫法就停下來，不會畫出�
   assert.notEqual(other, logo);
   assert.ok(!(await pixels(other, 16, "mac")).equals(await pixels(logo, 16, "mac")));
   assert.ok(!(await make(other))["icon.png"].equals(file("icon.png")));
-  assert.throws(() => draw(logo.replace("<circle", "<ellipse").replace(/ fill="#\w+"\/><\/svg>/, "/></svg>"), 64, "mac"), /換了畫法/);
+  for (const [a, b] of [["V24a5", "V20a5"], ['cy="22"', 'cy="18"'], ["<circle", "<ellipse"]] as const) {
+    assert.ok(logo.includes(a));
+    assert.throws(() => draw(logo.replace(a, b), 64, "mac"), /換了畫法/);
+  }
 });
 
 test("打包用的是這三個檔", () => {

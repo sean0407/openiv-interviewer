@@ -3,11 +3,13 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import sharp from "sharp"; // Next 帶來的
+import sharp from "sharp"; // Next 帶來的，只有這支程式和它的測試用
 
 const ROOT = join(import.meta.dirname, "..");
 type Shape = "mac" | "windows";
 
+/** 標誌的形狀，不含顏色。小圖是照它重畫的，形狀改了 small() 也要重畫，所以不一樣就停下來。 */
+const SHAPE = '<path d="M12 55V38a5 5 0 0 1 10 0v17zM27 55V24a5 5 0 0 1 10 0v31z" fill=""/><path d="M42 55V46a5 5 0 0 1 10 0v9z" fill=""/><circle cx="47" cy="22" r="5" fill=""/>';
 /** 16 與 32 像素照樣縮小會糊成一片，所以重畫：三條和一點都對齊格子，顏色從標誌拿。u：一格幾個像素。 */
 function small(u: number, shape: Shape, [ground, bar, low, dot]: string[]): string {
   const [edge, bottom] = shape === "mac" ? [1, 13] : [0, 14], r = u > 1 ? u : 0;
@@ -18,7 +20,7 @@ function small(u: number, shape: Shape, [ground, bar, low, dot]: string[]): stri
 /** 標誌是 64 格、沒有留邊的方形。Mac 照系統的格線：1024 裡留 100 的邊，圓角 185.4。Windows 不留邊。 */
 export function draw(logo: string, size: number, shape: Shape): string {
   const m = /^<svg [^>]*viewBox="0 0 64 64"[^>]*><rect width="64" height="64" fill="(#\w+)"\/>(.+)<\/svg>\s*$/s.exec(logo), fills = [...logo.matchAll(/fill="(#\w+)"/g)].map((x) => x[1]!);
-  if (!m || fills.length !== 4) throw new Error("app/icon.svg 換了畫法，這裡要一起改");
+  if (!m || m[2]!.replace(/fill="#\w+"/g, 'fill=""') !== SHAPE) throw new Error("app/icon.svg 換了畫法，這裡要一起改");
   const [box, body] = size === 16 || size === 32 ? [size, small(size / 16, shape, fills)]
     : shape === "mac" ? [1024, `<rect x="100" y="100" width="824" height="824" rx="185.4" fill="${m[1]}"/><g transform="translate(100 100) scale(12.875)">${m[2]}</g>`]
       : [64, `<rect width="64" height="64" rx="8" fill="${m[1]}"/>${m[2]}`];
