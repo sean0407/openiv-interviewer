@@ -258,7 +258,8 @@ check("資料庫自己擋：要有自己的紀錄、動作與對象一致、只�
   const open = await w.sys("select oid::regprocedure::text as f from pg_proc where pronamespace = 'iv'::regnamespace and proname ~ 'tax' and (exists (select 1 from aclexplode(coalesce(proacl, acldefault('f', proowner))) where grantee = 0) or not coalesce(proconfig::text, '') ~ 'search_path=pg_catalog, pg_temp')");
   assert.deepEqual(open, []);
   const site = await w.sys("select proname from pg_proc where pronamespace = 'iv'::regnamespace and proname ~ 'tax' and has_function_privilege('iv_app', oid, 'execute')");
-  assert.deepEqual(site.map((r) => r.proname), ["tax_lost"]);
+  // my_tax_ids 只回登入的本人自己那幾家（tests/before-open.test.ts）
+  assert.deepEqual(site.map((r) => r.proname).sort(), ["my_tax_ids", "tax_lost"]);
 });
 
 check("回復檔：做過任何一次就拒絕、什麼都不動；沒有就回到 0018 的樣子，還能再套用。套用不改任何一家公司", async () => {

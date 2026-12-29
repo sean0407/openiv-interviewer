@@ -1,11 +1,14 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { signOut, switchCompany } from "../app/actions.ts";
-import { context, type Open } from "../core/session.ts";
+import { context, type Company, type Open } from "../core/session.ts";
 import { when } from "../app/candidates/words.ts";
 import { MESSAGES } from "../core/errors.ts";
 import { view } from "../core/leave.ts";
 import { TenantProvider, Theme } from "./form.tsx";
+
+/** 給人分辨是哪一家的公司名稱：同名的多一行統編。 */
+export const CompanyName = ({ of: c }: { of: Pick<Company, "tenant_name" | "tax"> }) => <span>{c.tenant_name}{c.tax && <><br />{c.tax}</>}</span>;
 
 /** open：頁面自己叫 context() 時給了什麼，這裡就給一樣的。 */
 export async function Shell({ children, open }: { children: ReactNode; open?: Open }) {
@@ -37,7 +40,7 @@ export async function Shell({ children, open }: { children: ReactNode; open?: Op
               {all.length > 1 && (
                 <form action={switchCompany}>
                   <p>切換公司</p>
-                  {all.map((c) => <button key={c.tenant_id} name="tenant" value={c.tenant_id} className="quiet" disabled={c.tenant_id === here.tenant_id}>{c.tenant_name}</button>)}
+                  {all.map((c) => <button key={c.tenant_id} name="tenant" value={c.tenant_id} className="quiet" disabled={c.tenant_id === here.tenant_id}><CompanyName of={c} /></button>)}
                 </form>
               )}
               <Theme />

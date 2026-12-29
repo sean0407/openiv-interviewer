@@ -83,11 +83,11 @@ export type Ready = { id: string; name: string; email: string; job: string };
 export const ready = async (q: Query): Promise<Ready[]> =>
   (await q("select c.id, c.name, c.email, j.title as job from iv.candidates c join iv.jobs j on j.id = c.job_id where c.status = 'active' and iv.leads(c.job_id) order by c.created_at desc, c.id")) as Ready[];
 
-/** 面試頁要的全部；負責人與被指派的人看得到，其他人丟 not_found。transcript：現在能不能記錄逐字稿。call：能不能用線上會議收音。 */
-export type Page = { id: string; candidate: string; name: string; job: string | null; status: LookReply["status"]; mode: Mode; mine: boolean; lead: boolean; active: boolean; transcript: boolean; call: boolean; lines: Line[] };
+/** 面試頁要的全部；負責人與被指派的人看得到，其他人丟 not_found。started：開始過；沒開始就取消的也是 ended。transcript：現在能不能記錄逐字稿。call：能不能用線上會議收音。 */
+export type Page = { id: string; candidate: string; name: string; job: string | null; status: LookReply["status"]; mode: Mode; mine: boolean; lead: boolean; started: boolean; active: boolean; transcript: boolean; call: boolean; lines: Line[] };
 export async function page(q: Query, interview: unknown): Promise<Page> {
   const at = [uuid(interview)];
-  const [r] = await q(`select i.id, c.id as candidate, c.name, j.title as job, i.status, i.mode, iv.assigned(c.id) as mine, iv.leads_candidate(c.id) as lead, c.status = 'active' as active, iv.consented(c.id, 'transcript') as transcript, ${CALL}
+  const [r] = await q(`select i.id, c.id as candidate, c.name, j.title as job, i.status, i.mode, iv.assigned(c.id) as mine, iv.leads_candidate(c.id) as lead, i.started_at is not null as started, c.status = 'active' as active, iv.consented(c.id, 'transcript') as transcript, ${CALL}
     from iv.interviews i join iv.candidates c on c.id = i.candidate_id left join iv.jobs j on j.id = c.job_id where i.id = $1`, at);
   if (!r) throw new UserError("not_found");
   return { ...(r as Omit<Page, "lines">), call: callOpen() && r.call, lines: (await q("select client_id, speaker, text, start_ms, end_ms from iv.lines where interview_id = $1 order by start_ms, client_id", at)) as Line[] };

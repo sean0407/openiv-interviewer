@@ -81,6 +81,8 @@ async function hiringRows() {
   if ((await on.tx((q) => q("select to_regclass('iv.agreements') is not null as ok")))[0]!.ok) await put("insert into iv.agreements (tenant_id, account_id, kind, version) values ($1, $2, 'user', '2026-01-05')", [t, A.iv]);
   // db/0019_tax.sql 套用之後才有；失去統編的不能下單，所以放在付款後面
   if ((await on.tx((q) => q("select to_regclass('iv.tax_claims') is not null as ok")))[0]!.ok) await put("insert into iv.tax_claims (tenant_id, tax_id, reserved, closed_at) values ($1, '90000001', false, now())", [t]);
+  // db/0020_ai_running.sql 套用之後才有
+  if ((await on.tx((q) => q("select to_regclass('iv.ai_running') is not null as ok")))[0]!.ok) await put("select iv.ai_start(gen_random_uuid())", [], a("iv"));
   // 等待刪除時不能下單，所以放在付款後面
   await put("insert into iv.leavings (tenant_id, asked_by, due_at) values ($1, $2, now() + interval '7 days')", [t, A.admin]);
   await put("insert into iv.leave_exports (tenant_id, account_id, expires_at, people, parts) values ($1, $2, now() + interval '1 day', array[$3::uuid], '{1}')", [t, A.admin, candidate]);
@@ -140,8 +142,8 @@ test("the app holds exactly these rights and nothing else", async () => {
   const callable = await on.tx((q) => q(`select p.proname, p.provolatile from pg_proc p
     where p.pronamespace = 'iv'::regnamespace and p.prorettype <> 'trigger'::regtype and has_function_privilege('iv_app', p.oid, 'execute') order by p.proname`));
   assert.deepEqual(callable.filter((f) => f.provolatile === "v").map((f) => f.proname),
-    ["add_ai_usage", "add_member", "agree", "alert_add", "alert_sent", "alert_take", "close_candidates", "delete_candidate", "device_seen", "hold_interview", "invite_call_consent", "invite_consent", "invite_request", "leave_ask", "leave_cancel", "leave_export", "leave_part", "leave_sign_in", "note_export", "pay_check", "pay_refund", "pay_start", "renew_interview", "set_speaker", "sign_in", "sign_out_device", "signup_check", "signup_open", "signup_purge", "signup_start", "start_interview", "withdraw_for"]);
-  for (const name of ["agreed", "ai_state", "company_devices", "company_overview", "device", "device_revoked", "invite_call", "invite_consents", "invite_requests", "invite_view", "leave_companies", "leave_view", "login_key", "my_tenants", "pay_refund_block", "pay_unfinished", "switch_on"]) assert.ok(callable.some((f) => f.proname === name), name);
+    ["add_ai_usage", "add_member", "agree", "ai_done", "ai_start", "alert_add", "alert_sent", "alert_take", "close_candidates", "delete_candidate", "device_seen", "hold_interview", "invite_call_consent", "invite_consent", "invite_request", "leave_ask", "leave_cancel", "leave_export", "leave_part", "leave_sign_in", "note_export", "pay_check", "pay_refund", "pay_start", "renew_interview", "set_speaker", "sign_in", "sign_out_device", "signup_check", "signup_open", "signup_purge", "signup_start", "start_interview", "withdraw_for"]);
+  for (const name of ["agreed", "ai_state", "company_devices", "company_overview", "device", "device_revoked", "invite_call", "invite_consents", "invite_requests", "invite_view", "leave_companies", "leave_view", "login_key", "my_tax_ids", "my_tenants", "pay_refund_block", "pay_unfinished", "switch_on"]) assert.ok(callable.some((f) => f.proname === name), name);
   const role = (await on.tx((q) => q("select rolsuper, rolbypassrls, rolcreaterole, rolcreatedb from pg_roles where rolname = 'iv_app'")))[0]!;
   assert.deepEqual(Object.values(role), [false, false, false, false]);
 });
@@ -186,7 +188,7 @@ test("no one reads or changes another company, in any table", async () => {
   // 之後新增的表會自動被測到
   const tables = (await on.tx((q) => q("select table_name as t from information_schema.columns where table_schema = 'iv' and column_name = 'tenant_id' order by 1"))).map((r) => r.t as string);
   for (const need of ["memberships", "jobs", "job_members", "audit"]) assert.ok(tables.includes(need));
-  for (const need of ["standards", "skills", "candidates", "resumes", "notices", "invites", "consents", "requests", "interviews", "assignments", "lines", "scores", "ai_scores", "decisions", "closings", "quota_ledger", "devices", "ai_usage", "pay_orders", "pay_invoices"]) assert.ok(tables.includes(need), need);
+  for (const need of ["standards", "skills", "candidates", "resumes", "notices", "invites", "consents", "requests", "interviews", "assignments", "lines", "scores", "ai_scores", "decisions", "closings", "quota_ledger", "devices", "ai_usage", "ai_running", "pay_orders", "pay_invoices"]) assert.ok(tables.includes(need), need);
   const strangers: Who[] = [
     b("admin"), b("lead"), b("iv"), b("both"),
     // 乙公司的人把公司換成甲公司；沒有身分；有公司沒有人；有人沒有公司

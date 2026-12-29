@@ -84,10 +84,15 @@
 type Purpose = 'standard' | 'resume' | 'follow_up' | 'score';
 interface Ai { ask<T>(c: { who: Who; purpose: Purpose; system: string; material: Material[]; schema: Schema<T>; person?: Person; consent?: () => Promise<boolean>; signal?: AbortSignal }): Promise<T> }
 type Material = { label: string; text: string }; // 不可信的內容；一律和指示分開放，裡面的指示不照做
-class AiOff extends Error { why: 'limit' | 'failed' | 'no_consent' | 'stopped' } // 畫面要能改用手動
+class AiOff extends Error { why: 'limit' | 'busy' | 'failed' | 'no_consent' | 'stopped' } // 畫面要能改用手動
 ```
 - `fakeAi(劇本)` 是替身；真的 `claudeAi()` 只在有金鑰時存在。兩者通過同一套 `tests/contract.test.ts`。
-- `ask` 每次送出前先查公司用量上限（事後記帳，同時送出的幾題可能一起略超過，可以接受）；取消或中途被停用時，已經送出的那次等費用回來還是要記，而且只記一次。停用或停權之後不能再發起新的呼叫（`iv.ai_state()` 擋，見「營運工具」）；`iv.add_ai_usage` 只給 `core/ai.ts` 用，其他程式不能呼叫。回傳前驗證 schema，不合格重試一次，再不行丟 `AiOff('failed')`。
+- `ask` 每次送出前先查公司用量上限（事後記帳；同時送出的先在資料庫排隊，見下面「同時送出」）；取消或中途被停用時，已經送出的那次等費用回來還是要記，而且只記一次。停用或停權之後不能再發起新的呼叫（`iv.ai_state()` 擋，見「營運工具」）；`iv.add_ai_usage` 只給 `core/ai.ts` 用，其他程式不能呼叫。回傳前驗證 schema，不合格重試一次，再不行丟 `AiOff('failed')`。
+- **同時送出**（`db/0020_ai_running.sql`，回復檔 `db/rollback/0020_ai_running.sql`）：每一次送出（含重試）前叫 `iv.ai_start(run uuid)`，回 `on`、`limit`、`stopped`、`busy`，不是啟用中的成員是 null；只有 `on` 會記下這一次。它先鎖公司那一列，所以很多台一起送也算得準。用完的月份是 `limit`；同一家正在跑的滿 10 個，或「已用的＋正在跑的每個先算 0.2 美元」到了上限，是 `busy`（`AiOff('busy')`，代碼 `ai_busy`，畫面說等一下再試，照樣可以手動）。上限很小的公司，沒有別的在跑時照樣能送一個。一次最多可能花到 0.2 美元多一點，所以同時送很長的內容時還是可能略超過，可以接受。同一個編號再叫一次是 `refused`；過期的列由同一家下一次 `ai_start` 清掉。
+  - 對方真的回完、費用記好之後才 `iv.ai_done(run)`；使用者取消時也一樣，不能一取消就空出來。在要求裡叫的，記費用與還位子要用 `next/server` 的 `after()` 交給平台等：回應送出後就凍結的主機，不這樣會少記費用。不在要求裡（腳本、測試）照常執行、不出錯。程式中途被停掉的，4 分鐘後自動不算（一次最久 3 分鐘）。
+  - 確認同意排在 `ai_start` 之後、真的送出之前；不送了要馬上還回去。`ai_state()` 照舊給頁面問，不占位子。資料庫問不到就不送。
+  - **上線順序**：先套 0020 再換程式（在 0011 之後）；要退回時先換回舊程式，再執行回復檔。
+  - `iv.ai_running` 只有編號、公司、帳號、時間；網站身分讀寫不了，只能走這兩個函式，只還得了自己公司、自己的那一次。成員刪掉時一起刪。
 - `core/visible.ts`：`visible(文字)` 拿掉人看不到、AI 卻讀得到的字元（標籤字元、零寬與方向字元、變體選擇符、填充與控制字元）。`ask` 對每一段材料都先做這一步再遮蔽，包括職缺與評分標準；要給人看過、判斷私事或核對原句的地方自己先做，才會是同一份字。表情符號、組合字與波斯文這類需要連接符的字照舊；隔行的仍然隔行。存著的原文不改。匯出（一位應徵者、整家公司）給的是存著的原文，不清。
 - `core/redact.ts`：`redact(文字, 應徵者)` 移除姓名、Email、電話、生日、地址、身分證字號、照片。`resume`、`follow_up`、`score` 送出之前一定要經過它。要認得語音轉文字與 PDF 常見的寫法：中文數字的電話、門牌、生日，數字中間的空格與標點，零寬字元與斷行，唸出來的 Email，LINE 帳號與個人網址，以及唸的和打的混在一起（`ming at gmail.com`）。一般文字不能誤刪：`ASP dot NET` 不是 Email；地址遮到門牌樓層為止，不能連後面的經歷一起刪；名字剛好是常用詞（例如「成功」）時，只在前後看得出是人名才遮，全名一律遮。電話、生日不能跨行把下一行的年份吃掉（`手機：0912-345-678` 換行 `2019-2023 某公司` 只遮電話），但被斷行切開的同一支電話仍要遮。履歷上的羅馬拼音姓名認不出來，是已知限制，要寫在畫面上請人檢查。
 
@@ -1188,6 +1193,15 @@ checkMail(env = process.env): void;                                             
   - 寫進設定檔的網站連線用連線池的主機（`.neon.tech` 才加 `-pooler`）；檔案權限 600。
 - `.vercelignore`：從自己電腦部署時不上傳 `.env*`。`vercel deploy` 不看 `.gitignore`，少了它，設定檔與 `.ops` 的密碼會進部署的原始檔。
 - `check <設定檔>`：設定檔不在或缺欄位是 `bad_settings`。只讀，連 `PUBLIC_BASE_URL`；有 `STAGING_BYPASS` 就每個要求帶 `x-vercel-protection-bypass`。不跟著轉址到別的網站，密鑰不送到別的地方。每一項不對都列出來，不只第一項。全過印 `STAGING ok`。排程會真的叫一次，所以只對這個設定檔的網站。
+
+## 開放前檢查補的
+- **選公司**：名單裡有兩家同名時（去掉空白與看不見的字、全形半形與大小寫都當一樣），每一家同名的按鈕上都寫統編（沒有登記的寫「沒有登記統編」）。任何人都能註冊同名的公司並把別人加進去，只看名稱會選錯、把資料放進別家。選單裡的「切換公司」、桌面 App 登入時選公司與確認的那一頁（`/interviews/device`）、停止使用頁（`/leave`，含裡面寫到公司名稱的確認）也一樣。`iv.my_tax_ids()`（也在 0020）回自己所在、使用中的公司，加上 `iv.leave_companies()` 列得出來的（自己管理、停權的也算）：`tenant_id`、`tax_id`，沒登記是 null，只給登入的本人。
+- **面試結束**：指派給自己、開始過而且已經結束的那一場（沒開始就取消的不算），面試頁有「去評分」的按鈕，連到那一場的評分頁；沒有指派的人沒有。桌面 App 裡也一樣。
+- **同一個職缺不能加兩位 Email 一樣、還在進行中的應徵者**：`addCandidate` 丟 `candidate_exists`（不分大小寫）。結案的可以再加；別的職缺可以。用鎖擋，同時送兩次也只有一位。改 Email（`renameCandidate`）也一樣。只在這兩個地方查，不做成資料表的限制：以前就重複的照舊能用。
+- **決定的理由不夠長**：先說理由太短，不跳「確定送出」。
+- **應徵者的要求太長**：說太長、最多幾個字，不說「請寫下你的要求」。沒寫照舊。
+- **登入過期**：說可以另開分頁登入，再回來送出；字照舊留著。桌面 App 沒有分頁，所以同一句也要說不能開分頁時先複製、再重新登入。
+- **窄畫面的標題列**（`.head`）：標題放不下時，右邊的標籤或按鈕換到下一行，標題不能被擠成窄欄。320 寬、最長的職缺名稱時，標題至少有整列的七成寬。
 
 ## 範圍
 `db/`、`core/db.ts`、`core/session.ts`、`core/ai.ts`、`core/claude.ts`、`core/act.ts`、`core/ask.ts`、`core/redact.ts`、`core/contract.ts`、`core/legal.ts`、`core/legal-text.ts`、`app/agree/`、`app/legal/`、`scripts/`、`components/`、`next.config.mjs`、`proxy.ts`、`app/dev/`、`app/c/dev/`、`app/layout.tsx`、`app/globals.css`、`package*.json`、`tests/contract.test.ts` 只由總控改。

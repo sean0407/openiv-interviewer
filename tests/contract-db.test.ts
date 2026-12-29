@@ -193,6 +193,8 @@ async function world(tag: string) {
     await sys("update iv.tenants set tax_id = $2 where id = $1", [tenant, taxId()]);
     await add("tax_claims", { ...t, tax_id: "90000001", reserved: false, closed_at: new Date() });
   }
+  // db/0020_ai_running.sql 套用之後才有：正在跑的一次
+  if ((await sys("select to_regclass('iv.ai_running') is not null as ok"))[0]!.ok) await as(who("iv1"), (q) => q("select iv.ai_start(gen_random_uuid())"), on);
   await sys("insert into iv.quota_ledger (tenant_id, kind, amount, interview_id) values ($1, 'use', -1, $2) on conflict (interview_id) do nothing", [tenant, i1]);
   await add("ai_usage", { ...t, day: "2020-01-01", purpose: "resume", micro_usd: 10 });
   // 排程剛跑完，才能下單

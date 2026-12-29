@@ -1,5 +1,7 @@
 // 所有 AI 呼叫都走這裡：同意、遮蔽、用量上限、格式檢查、重試與記帳。各家模型只要提供「送出那一段」（Send）。
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { after } from "next/server.js"; // 和 core/alert.ts 一樣要有副檔名
 import { jsonSchemaOutputFormat } from "@anthropic-ai/sdk/helpers/json-schema";
 import { tell } from "./alert.ts";
 import { claudeAi } from "./claude.ts";
@@ -28,7 +30,7 @@ export interface Ai {
   }): Promise<T>;
 }
 export class AiOff extends Error {
-  why: "limit" | "failed" | "no_consent" | "stopped";
+  why: "limit" | "busy" | "failed" | "no_consent" | "stopped";
   constructor(why: AiOff["why"]) {
     super(why);
     this.why = why;
@@ -56,10 +58,15 @@ function stoppable<T>(work: Promise<T>, signal?: AbortSignal) {
   });
 }
 
-/** on、limit（這個月用完）、stopped（營運停的）；不是成員是 null。問不到就當作停止，原因只進記錄。 */
-const stateOf = (who: Who, on?: Db) => as(who, (q) => q("select iv.ai_state() as state"), on).then(([r]) => r!.state as string | null, (e) => { codeOf(e); return "stopped"; });
+/** 請平台等這件事做完才停掉程序，回應照樣先送出；要在回應送出之前叫。不在要求裡（腳本、測試）就不用。 */
+function hold(job: Promise<void>) {
+  try { after(job); } catch { /* 不在要求裡 */ }
+  return job;
+}
+/** on、limit（這個月用完）、busy（等別的回完；只有佔位子時才有）、stopped（營運停的）；不是成員是 null。問不到就當作停止，原因只進記錄。 */
+const stateOf = (who: Who, on: Db | undefined, sql: string, params?: unknown[]) => as(who, (q) => q(sql, params), on).then(([r]) => r!.state as string | null, (e) => { codeOf(e); return "stopped"; });
 /** 給頁面用：營運是不是停止了 AI。問不到也是 true，不丟錯。每次都要重新問，不能記住。 */
-export const aiStopped = async (who: Who, on?: Db): Promise<boolean> => (await stateOf(who, on)) === "stopped";
+export const aiStopped = async (who: Who, on?: Db): Promise<boolean> => (await stateOf(who, on, "select iv.ai_state() as state")) === "stopped";
 
 export function aiWith(send: Send, on?: Db): Ai {
   return {
@@ -83,12 +90,20 @@ export function aiWith(send: Send, on?: Db): Ai {
       }
       for (let i = 0; i < TRIES; i += 1) {
         signal?.throwIfAborted();
-        const state = await stateOf(who, on);
+        // 每一次送出各佔一個位子，不送了或回完了要還。還不了也不影響結果，4 分鐘後資料庫自己不算
+        const run = randomUUID(), state = await stateOf(who, on, "select iv.ai_start($1) as state", [run]);
         if (state === null) throw new UserError("forbidden");
-        if (state !== "on") throw new AiOff(state === "limit" ? "limit" : "stopped");
-        // 放在送出前的最後一步：上一次還在等回覆時，應徵者可能已經撤回
-        if (personal && (await stoppable((async () => consent!())().catch(() => false), signal)) !== true) throw new AiOff("no_consent");
-        signal?.throwIfAborted();
+        if (state !== "on") throw new AiOff(state === "limit" || state === "busy" ? state : "stopped");
+        const back = () => as(who, (q) => q("select iv.ai_done($1)", [run]), on).then(() => {}, (e) => void codeOf(e));
+        try {
+          signal?.throwIfAborted();
+          // 放在送出前的最後一步：上一次還在等回覆時，應徵者可能已經撤回
+          if (personal && (await stoppable((async () => consent!())().catch(() => false), signal)) !== true) throw new AiOff("no_consent");
+          signal?.throwIfAborted();
+        } catch (e) {
+          await stoppable(hold(back()), signal);
+          throw e;
+        }
 
         // 一知道費用就記，不等這次問答結束：取消之後才回來的也記得到
         const bills: Promise<unknown>[] = [];
@@ -98,14 +113,17 @@ export function aiWith(send: Send, on?: Db): Ai {
           bill.catch(() => { console.error("[ai] 有一筆用量沒有記到"); void tell("ai_usage_lost"); });
           bills.push(bill);
         };
+        const sent = (async () => send({ purpose, system: `${system}\n\n${RULE}`, material, json, signal }, spend))();
+        // 對方真的回完、費用記好才還，取消了也在背景等：一取消就還的話，會多送
+        const over = hold(Promise.allSettled([sent]).then(() => Promise.allSettled(bills)).then(back));
         let good: { value: ReturnType<typeof schema.parse> } | undefined;
         try {
-          const reply = await stoppable(send({ purpose, system: `${system}\n\n${RULE}`, material, json, signal }, spend), signal);
+          const reply = await stoppable(sent, signal);
           good = { value: schema.parse(reply) };
         } catch {
           // 不記內容：錯誤訊息可能帶到應徵者資料
         }
-        await Promise.allSettled(bills); // 沒記到也不丟掉已經拿到的結果
+        await stoppable(over, signal).catch(() => {}); // 沒記到、沒還到，也不丟掉已經拿到的結果
         if (good) return good.value;
         signal?.throwIfAborted();
       }

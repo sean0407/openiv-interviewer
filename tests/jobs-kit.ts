@@ -56,10 +56,10 @@ export function kit(on: () => Db, app = on) {
          order by k.position, k.id) filter (where k.id is not null), '[]') as skills
          from iv.standards s left join iv.skills k on k.standard_id = s.id where s.job_id = $1 group by s.id order by s.version`, [jobId]
     )) as { version: number; status: string; skills: Skill[] }[];
-  /** 標準、能力、職缺與稽核現在的樣子；用來確認什麼都沒寫。AI 用量由 core/ai.ts 記，不算在內 */
+  /** 標準、能力、職缺與稽核現在的樣子；用來確認什麼都沒寫。AI 用量與正在跑的由 core/ai.ts 記，不算在內 */
   const snapshot = async () => (await sys(`select md5(concat_ws('#',
     (select string_agg(t::text, '|' order by t.id) from iv.standards t), (select string_agg(t::text, '|' order by t.id) from iv.skills t),
-    (select string_agg(t::text, '|' order by t.id) from iv.jobs t), (select string_agg(t::text, '|' order by t.id) from iv.audit t where t.action not like 'ai_usage%'))) as d`))[0]!.d as string;
+    (select string_agg(t::text, '|' order by t.id) from iv.jobs t), (select string_agg(t::text, '|' order by t.id) from iv.audit t where t.action not like 'ai_usage%' and t.action not like 'ai_running%'))) as d`))[0]!.d as string;
   return { snapshot, sys, run, company, job, board, save, finalize, openVersion, put, settle, stored };
 }
 

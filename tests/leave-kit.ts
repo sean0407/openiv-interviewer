@@ -64,6 +64,8 @@ export function leaveKit(on: () => Db, app?: () => Db) {
     if ((await sys("select to_regclass('iv.agreements') is not null as ok"))[0]!.ok) await f.add("agreements", { ...t, account_id: iv.me, kind: "user", version: "2026-01-05" });
     // db/0019_tax.sql 套用之後才有：改過一次統編
     if ((await sys("select to_regclass('iv.tax_claims') is not null as ok"))[0]!.ok) await f.add("tax_claims", { ...t, tax_id: taxId(), reserved: false, closed_at: new Date() });
+    // db/0020_ai_running.sql 套用之後才有：正在跑的一次
+    if ((await sys("select to_regclass('iv.ai_running') is not null as ok"))[0]!.ok) await run(iv, (q) => q("select iv.ai_start(gen_random_uuid())"));
     // 要求過又取消的一次、匯出過一次
     await asks(x); await run(admin, l.cancel); await run(admin, (q) => l.makeExport(q, name));
     return x;

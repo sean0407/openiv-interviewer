@@ -35,7 +35,8 @@ test("每一個代碼在 core/errors.ts 都有中文句子", () => {
 test("畫面檢查用的代碼也有句子，上限寫得出來", () => {
   const want: Record<string, RegExp> = {
     resume_too_long: /40,000/, no_resume: /履歷/, bad_notice: /告知/, bad_email: /Email/, empty_request: /要求/, empty_result: /結果/, follow_up_too_long: /30 筆.*500 字/,
-    notice_not_published: /還沒有.*告知.*公司管理員.*發布/, bad_name: /^[^\d]*姓名[^\d]*$/, ask_too_long: /太長/, ai_limit: /本月.*上限.*手動/, ai_failed: /手動/, ai_no_consent: /同意/
+    notice_not_published: /還沒有.*告知.*公司管理員.*發布/, bad_name: /^[^\d]*姓名[^\d]*$/, ask_too_long: /太長/, ai_limit: /本月.*上限.*手動/, ai_failed: /手動/, ai_no_consent: /同意/,
+    ai_busy: /再試.*手動|手動.*再試/, candidate_exists: /Email/, signed_out: /登入已過期.*分頁/
   };
   for (const [code, says] of Object.entries(want)) assert.match(messageOf(code)!, says, code);
 });

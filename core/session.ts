@@ -5,6 +5,7 @@ import { cache } from "react";
 import { as, type Query } from "./db.ts";
 import { UserError } from "./errors.ts";
 import { blocked } from "./legal.ts";
+import { letters } from "./visible.ts";
 import { devAllowed, isFresh, loginKey, open, seal, type Session } from "./token.ts";
 
 const HOURS = 12;
@@ -28,7 +29,19 @@ export async function finish() {
   jar.delete(COOKIE);
 }
 
-export type Company = { tenant_id: string; tenant_name: string; name: string; email: string; is_admin: boolean; can_hire: boolean };
+/** tax：名單裡有同名的才有，用來分辨是哪一家。 */
+export type Company = { tenant_id: string; tenant_name: string; tax?: string; name: string; email: string; is_admin: boolean; can_hire: boolean };
+/** 任何人都能註冊同名的公司、把別人加進去：看起來同名的（全形半形、大小寫、空白與看不見的字都不算差別）要寫統編。 */
+async function told<C extends { tenant_id: string; tenant_name: string }>(q: Query, all: C[]): Promise<(C & { tax?: string })[]> {
+  const looks = all.map((c) => letters(c.tenant_name.normalize("NFKC")).flat.toLowerCase()), same = looks.map((x) => looks.indexOf(x) !== looks.lastIndexOf(x));
+  if (!same.includes(true)) return all;
+  const ids = await q("select tenant_id, tax_id from iv.my_tax_ids()");
+  return all.map((c, i) => {
+    if (!same[i]) return c;
+    const id = ids.find((x) => x.tenant_id === c.tenant_id)?.tax_id;
+    return { ...c, tax: id ? `統編 ${id}` : "沒有登記統編" };
+  });
+}
 const current = cache(async () => {
   const s = open((await cookies()).get(COOKIE)?.value, secret());
   if (!s) return null;
@@ -39,7 +52,7 @@ const current = cache(async () => {
     // 瀏覽器的登入：解除 Google 綁定之後就不算數。App 的不用比，解除時憑證已經作廢
     if (!s.device && (await loginKey(q, s.me)) !== s.key) return null;
     const mine = (await q("select * from iv.my_tenants()")) as Company[];
-    return s.device ? mine.filter((c) => c.tenant_id === s.tenant) : mine;
+    return s.device ? mine.filter((c) => c.tenant_id === s.tenant) : told(q, mine);
   });
   if (!all) return null;
   // 不替使用者猜公司：有好幾家或原本那家已經不能用，就請他自己選
@@ -70,7 +83,7 @@ export const forLeave = cache(async () => {
   const s = open((await cookies()).get(COOKIE)?.value, secret());
   if (!s) return null;
   if (s.device) return { me: s.me, inApp: true, fresh: false, companies: [] };
-  const companies = await as({ me: s.me, tenant: null }, async (q) => ((await loginKey(q, s.me)) !== s.key ? null : ((await q("select tenant_id, tenant_name, status from iv.leave_companies()")) as { tenant_id: string; tenant_name: string; status: string }[])));
+  const companies = await as({ me: s.me, tenant: null }, async (q) => ((await loginKey(q, s.me)) !== s.key ? null : told(q, (await q("select tenant_id, tenant_name, status from iv.leave_companies()")) as { tenant_id: string; tenant_name: string; status: string }[])));
   if (!companies) return null;
   return { me: s.me, inApp: false, fresh: isFresh(s), companies };
 });

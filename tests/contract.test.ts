@@ -346,8 +346,8 @@ function aiContract(name: string, make: Make) {
       assert.deepEqual(req!.material.map((m) => ({ label: m.label, text: m.text })), material);
     });
 
-    test("AiOff 的原因只有 limit、failed、no_consent，是 Error", () => {
-      for (const why of ["limit", "failed", "no_consent"] as const) {
+    test("AiOff 的原因有 limit、busy、failed、no_consent、stopped，是 Error", () => {
+      for (const why of ["limit", "busy", "failed", "no_consent", "stopped"] as AiOff["why"][]) {
         const e = new AiOff(why);
         assert.ok(e instanceof Error);
         assert.equal(e.why, why);

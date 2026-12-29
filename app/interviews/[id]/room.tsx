@@ -98,7 +98,7 @@ function End({ id, live }: { id: string; live?: () => void }) {
 }
 
 /** children：名字底下的說明。 */
-export function Room({ interview: i, name, stored, children }: { interview: Pick<Page, "id" | "status" | "mode" | "mine" | "active" | "transcript" | "call">; name: string; stored: Line[]; children: ReactNode }) {
+export function Room({ interview: i, name, stored, children }: { interview: Pick<Page, "id" | "status" | "mode" | "mine" | "started" | "active" | "transcript" | "call">; name: string; stored: Line[]; children: ReactNode }) {
   const { id } = i, inApp = useInApp(), router = useRouter(), tenant = useContext(Tenant);
   useRoom(id);
   const live = useLive(inApp === true), { check, unsure, busy: checking, recheck } = useMicrophones(inApp === true && i.mine);
@@ -266,7 +266,7 @@ export function Room({ interview: i, name, stored, children }: { interview: Pick
       </div>
     </>;
     if (!i.mine) return <p>你沒有被指派這一場，只能看。要收音或改說話者，負責人要先在應徵者頁指派給你。</p>;
-    if (over) return <p>這場面試已經結束。{waiting}</p>;
+    if (over) return <><p>這場面試已經結束。{waiting}</p>{(i.started || begun) && <div className={css.buttons}><Link href={`/scores/${id}`} className="button main">去評分</Link></div>}</>;
     if (i.mode === "manual" && status === "live") return <><p>這一場用手動記錄，不收音、不扣場數。</p><div className={css.buttons}>{end}</div></>;
     if (!active) return <><p>這位應徵者已經結案或停用，不能再開始面試。</p>{waiting && <p>{waiting}</p>}<div className={css.buttons}>{end}</div></>;
     if (inApp === null) return null;
