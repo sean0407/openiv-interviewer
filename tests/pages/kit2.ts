@@ -3,11 +3,19 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { chromium } from "playwright";
 import { watch, type Pages } from "../../scripts/pages-kit.ts";
-import { strict } from "../pages-strict.ts";
+import { strict, TAKEN } from "../pages-strict.ts";
 
 async function kit2(t: Pages) {
   assert.deepEqual(JSON.parse(readFileSync(process.env.IV_FAKE_AI!, "utf8")), {}, "上一個檔案的替身回覆還在");
   assert.equal(t.browser.contexts().length, 0, "上一個檔案開的視窗還在");
+
+  // 打開或重新整理之後馬上就能打字：這一頁不等的話，每次都太早
+  const admin = await t.as("admin@a.test"), late: string[] = [];
+  for (const [how, open] of [["打開", () => admin.goto(`${t.base}/candidates/notice`)], ["重新整理", () => admin.reload()]] as const) for (let i = 0; i < 3; i++) {
+    await open();
+    if (!(await admin.evaluate(TAKEN))) late.push(how);
+  }
+  assert.deepEqual(late, [], "網頁程式還沒接手就繼續了");
 
   // 自己開的瀏覽器：故意出錯，不會算進真的問題
   const browser = await chromium.launch({ channel: "chrome" });

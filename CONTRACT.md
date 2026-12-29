@@ -157,7 +157,7 @@ class AiOff extends Error { why: 'limit' | 'busy' | 'failed' | 'no_consent' | 's
 
 **檢查**（寫功能的人不能改）
 - `tests/csp.test.ts`：標頭、漏掉的網址、原始碼。
-- `tests/pages-strict.ts`：每個頁面檢查打開的每一頁都自動看規則、nonce 重複與瀏覽器的違規訊息，不用另外寫。
+- `tests/pages-strict.ts`：每個頁面檢查打開的每一頁都自動看規則、nonce 重複與瀏覽器的違規訊息，不用另外寫。`goto()`、`reload()` 也會等到按鈕和欄位由網頁程式接手才繼續（人不會快到在那之前動手）；要看接手之前的樣子，自己寫 `waitUntil`。`t.browser` 以外自己開的瀏覽器不會等。
 - `tests/pages/csp.ts`：從 `app/` 自動找出每一頁，塞程式進資料與網頁，看擋不擋得住。新頁面自動涵蓋；網址有 `[參數]` 的要在 `VALUES` 加一行，沒加就失敗。
 - `node tests/csp-verify.ts`：建置正式版再試一次。改到 `proxy.ts`、`next.config.mjs`、`app/layout.tsx`、錯誤頁或升級 Next 時要跑，上線前也要跑。
 

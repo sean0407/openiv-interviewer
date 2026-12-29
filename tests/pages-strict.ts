@@ -1,7 +1,7 @@
 // 打開的每一頁也順便看安全規則（CSP）：標頭照約定、nonce 不重複、沒有東西被瀏覽器擋下來。新的頁面檢查不用另外寫。
 // tests/pages/ 每個檔都用 strict() 包起來匯出：過程中有伺服器錯誤或瀏覽器錯誤，這個檔就失敗，不管用什麼跑、有沒有人看最後的 problems。
 import assert from "node:assert/strict";
-import type { BrowserContext } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 import type { Pages } from "../scripts/pages-kit.ts";
 import { ECPAY, nonceOf, wrong } from "./csp-kit.ts";
 
@@ -9,11 +9,25 @@ import { ECPAY, nonceOf, wrong } from "./csp-kit.ts";
 export type Meant = { what: RegExp; why: string };
 type Run = (t: Pages) => Promise<void>;
 
+/** 看得到的按鈕和欄位都由網頁程式接手了。之前就動手，打的字會被清掉或插錯位置、按的會沒有反應：那是測試比人快，不是網站壞掉。 */
+export const TAKEN = () => [...document.querySelectorAll("button, input:not([type=hidden]), select, textarea")].every((e) => !e.checkVisibility() || Object.keys(e).some((k) => k.startsWith("__reactFiber")));
+/** 打開或重新整理這個網站的一頁，都等到接手完才繼續。要看接手之前的樣子，就自己寫 waitUntil。 */
+function patient(page: Page, base: string) {
+  const goto = page.goto.bind(page), reload = page.reload.bind(page);
+  const wait = async () => {
+    if (new URL(page.url()).origin !== new URL(base).origin) return;
+    await page.waitForFunction(TAKEN, undefined, { timeout: 15_000 }).catch((e) => { throw new Error(`網頁程式一直沒有接手：${new URL(page.url()).pathname}`, { cause: e }); });
+  };
+  page.goto = async (url, o) => { const res = await goto(url, o); if (!o?.waitUntil) await wait(); return res; };
+  page.reload = async (o) => { const res = await reload(o); if (!o?.waitUntil) await wait(); return res; };
+}
+
 /** 看到的寫成「500 POST /closing」「瀏覽器 /closing: …」。t.browser 以外自己開的瀏覽器不在這裡，由那個檔自己看。 */
 export const strict = (run: Run, meant: Meant[] = []): Run => async (t) => {
   const seen: string[] = [], nonces = new Map<string, string>();
   const path = (url: string) => { try { return new URL(url).pathname; } catch { return url; } };
   const listen = (ctx: BrowserContext) => {
+    ctx.on("page", (page) => patient(page, t.base));
     ctx.on("response", (r) => {
       if (r.status() >= 500) seen.push(`${r.status()} ${r.request().method()} ${path(r.url())}`);
       if (r.request().resourceType() !== "document" || new URL(r.url()).origin !== new URL(t.base).origin) return;
