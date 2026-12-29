@@ -70,6 +70,7 @@ jobs:
         with:
           name: shots-${{ strategy.job-index }} # 每一份各一包，名稱不能一樣
           path: shots
+          overwrite: true # 重跑同一份時換掉上一次的
           retention-days: 7
   # 外殼先做 Mac；共用的規則兩邊都要過
   desktop-mac:

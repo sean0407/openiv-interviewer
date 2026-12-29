@@ -128,10 +128,11 @@ fn the_page_gets_the_state_and_hears_what_changes() {
 fn the_real_computer_answers_without_asking_anyone() {
     for device in [interview_audio::Device::Microphone, interview_audio::Device::SystemSound] { assert!(matches!(System.access(device), Access::Granted | Access::Denied | Access::NotAsked)); }
     for m in System.microphones() { assert!(!m.id.is_empty() && !m.name.is_empty(), "{} {}", m.id, m.name); }
-    // 正式的 App 接的也是真的電腦。慢的時候先說問不到，晚到的答案下次就拿得到，所以一直問到有
+    // 正式的 App 接的也是真的電腦。慢的時候先說問不到，晚到的答案下次就拿得到，所以一直問到有；兩分鐘都沒有就是壞了
     let app = make(mock_builder(), &HOME.parse().unwrap(), nothing()).unwrap();
+    let until = Instant::now() + Duration::from_secs(120);
     let check = loop {
-        match call(&app, "live_check", &format!("{HOME}/interviews"), json!({})) { Ok(c) => break c, Err(e) => assert!(e.contains("permission_unknown"), "{e}") }
+        match call(&app, "live_check", &format!("{HOME}/interviews"), json!({})) { Ok(c) => break c, Err(e) => assert!(e.contains("permission_unknown") && Instant::now() < until, "{e}") }
     };
     for k in ["access", "sound"] { assert!(["granted", "denied", "not_asked"].contains(&check[k].as_str().unwrap_or("")) || (k == "sound" && check[k] == "unknown"), "{k}：{check}"); }
     assert!(check["microphones"].is_array(), "{check}");
