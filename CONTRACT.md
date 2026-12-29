@@ -1182,7 +1182,7 @@ checkMail(env = process.env): void;                                             
 - **斷線**：套件會自己換一條新連線，鎖和交易都不在了，新連線上的 `commit` 也會「成功」。所以每一個檔的內容與提交，都要由資料庫在同一句裡確認還是原來那條連線才做；不能先問、下一句才做。確定是原來那條連線提交的才能說 `檔名 套用好了`、結束碼 0；不確定就是 `unsure`。檔案絕對不在自己的交易外面執行。只有資料庫回的才是 SQLSTATE：`EPIPE` 也是五個字，但那是斷線。
 
 ### 在真的 Postgres 上跑隔離與並行測試（`tests/outside.ts`、`tests/remote-verify.ts`）
-檢查在 `tests/outside.test.ts`。`TEST_DATABASE_URL=<網址> node tests/remote-verify.ts`：一次一個檔，跑 `isolation` 與全部 `*parallel` 測試，全過而且沒有略過才印 `VERIFY cases=N`。後面加名稱只跑那幾個，不印 `VERIFY`。沒設網址是結束碼 2，不會改用內建的 Postgres。
+檢查在 `tests/outside.test.ts`。`TEST_DATABASE_URL=<網址> node tests/remote-verify.ts`：一次一個檔，跑 `isolation` 與全部 `*parallel` 測試，全過而且沒有略過才印 `VERIFY cases=N`。後面加名稱只跑那幾個，不印 `VERIFY`。開始前印出和資料庫來回一趟要多久，每個檔印花了幾秒；超過整條時限的寫明「超過時限」，那是沒跑完，不是規則壞了。沒設網址是結束碼 2，不會改用內建的 Postgres。
 
 - **給的資料庫只當作通行證**：確認過之後只在它上面加註解 `iv-throwaway`。測試另外在同一台伺服器開名稱是 `iv_test_` 開頭、有同樣註解的資料庫，做完刪掉，身分（`iv_*`）也刪掉。別的資料庫不連、不改、不刪；`iv_test_` 開頭但沒有註解的也不刪。
 - `outside(env = process.env)`：沒設 `TEST_DATABASE_URL` 是 `null`；設了但不能用就丟錯，訊息只有代碼。`tests/quota-kit.ts` 的 `openPostgres()` 用它：有設就開在外面，回傳的東西一樣；不能用就失敗，**不能退回內建的**。隔離與並行測試已經全部用 `openPostgres()`，主機、密碼與資料庫名從它回傳的 `link`、`urlOf`、`secret`、`database`、`another` 拿，不能寫死；要接上外部時只改 `openPostgres()` 裡面。開在外面時密碼每次隨機產生，`root` 是網址裡的那個帳號，要看得到與切得斷別人的連線（`pg_read_all_stats`、`pg_signal_backend`）。
@@ -1198,6 +1198,7 @@ checkMail(env = process.env): void;                                             
 | `busy` | 另一次測試正在用 |
 
 - 上一次中途斷掉留下的（有註解的 `iv_test_*` 與 `iv_*` 身分）下次開始時清掉。剛好停在「開好資料庫」和「加註解」之間的，會留下一個沒有註解的 `iv_test_*`：工具不刪沒有註解的，要自己確認是空的再手動刪；它的擁有者是 `iv_boss`，刪掉之前會一直說 `shared_server`。
+- **連線慢也要跑得完**：先後順序用鎖或 `pg_locks`、`pg_stat_activity` 確認，不用固定秒數當作「另一邊來得及做完」。準備與核對用 `tests/wire.ts`：`one()` 一句一趟、`firm()` 兩趟開好公司、`as()` 切身分的兩句和第一個查詢一起送；各輪的準備可以一起做，要搶的那一步不能合併，輪數也不能少。
 - **還不能說在 Neon 通過**：現在只用另一台本機 Postgres 當外部的試過。Neon 對密碼強度、看別人連線與切斷連線的權限可能不同，拿到帳號後要真的跑一次。
 
 ## 測試環境（`scripts/staging.ts`、`docs/STAGING.md`）

@@ -81,10 +81,11 @@ export function closingKit(on: () => Db, app?: () => Db) {
   const daily = async (limit = 200) => (await jobDb(on()).tx((q) => q("select * from iv.closing_run($1)", [limit])))[0]! as { disabled: number; reminded: number; more: boolean };
   /** 找遍每一張表（包括之後新加的）、每一欄，哪裡還有這段字。 */
   async function where(words: string[]): Promise<string[]> {
-    const out: string[] = [];
-    for (const { t } of await sys("select format('%I.%I', n.nspname, c.relname) as t from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'm', 'p') and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_' order by 1"))
-      for (const w of words) if ((await sys(`select 1 from ${t} x where strpos(to_jsonb(x)::text, $1) > 0 limit 1`, [w]))[0]) out.push(`${t}: ${w}`);
-    return out;
+    const names = (await sys("select format('%I.%I', n.nspname, c.relname) as t from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'm', 'p') and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_' order by 1")).map((r) => r.t as string);
+    // 每張表的查詢合成一句；先照表、再照字的順序
+    const quote = (x: string) => `'${x.replaceAll("'", "''")}'`;
+    const rows = await sys(`select t, w from (${names.map((t, i) => `select ${i} as i, ${quote(t)} as t, w, o from unnest($1::text[]) with ordinality as z (w, o) where exists (select 1 from ${t} x where strpos(to_jsonb(x)::text, w) > 0)`).join(" union all ")}) found order by i, o`, [words]);
+    return rows.map((r) => `${r.t}: ${r.w}`);
   }
   const audits = (target: string) => sys("select actor, action, target, detail from iv.audit where target = $1 order by id", [target]);
   /** 同一個職缺的另一位負責人（decisions-kit 的 person）。 */

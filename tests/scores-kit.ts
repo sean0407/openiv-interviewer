@@ -34,6 +34,7 @@ import { as, type Db, type Query, type Who } from "../core/db.ts";
 import { codeOf, messageOf } from "../core/errors.ts";
 import * as s from "../core/scores.ts";
 import { fixtures, shop, type Shop } from "./candidates-kit.ts";
+import { one } from "./wire.ts";
 
 export const SKILLS = ["顧客應對", "排班管理", "庫存盤點", "團隊帶領"];
 export type Talk = [speaker: s.Said["speaker"], text: string][];
@@ -89,16 +90,15 @@ export function scoreKit(on: () => Db, app?: () => Db) {
     }),
     end: async () => {}
   };
-  const sys: Query = (sql, params) => on().tx((q) => q(sql, params));
+  const sys = one(on);
   const f = fixtures(sys);
   const run = <T>(who: Who, go: (q: Query) => Promise<T>) => as(who, go, watched);
 
   /** 一家公司、一個職缺與定案的標準。面試官：iv、peer。given 與 pad（加長文字）給頁面測試用。 */
   async function company(given?: Shop, pad = "") {
     const x = given ?? (await shop(on())), t = { tenant_id: x.tenant };
-    const standard = (await f.add("standards", { ...t, job_id: x.job, version: 1 })).id as string, skills: string[] = [];
-    for (const [i, name] of SKILLS.entries())
-      skills.push((await f.add("skills", { ...t, standard_id: standard, name: name + pad.slice(0, 60), description: `能做好${name}${pad}`, questions: [`請說一次${name}的經過${pad}`], levels: [1, 2, 3, 4, 5].map((n) => `${name}第${n}級的表現${pad}`), position: i + 1 })).id);
+    const standard = (await f.add("standards", { ...t, job_id: x.job, version: 1 })).id as string;
+    const skills = (await f.addAll("skills", SKILLS.map((name, i) => ({ ...t, standard_id: standard, name: name + pad.slice(0, 60), description: `能做好${name}${pad}`, questions: [`請說一次${name}的經過${pad}`], levels: [1, 2, 3, 4, 5].map((n) => `${name}第${n}級的表現${pad}`), position: i + 1 })))).map((x) => x.id as string);
     await sys("update iv.standards set status = 'final' where id = $1", [standard]);
     return { ...x, peer: x.onJob, standard, skills, notice: await f.notice(x.tenant) };
   }
@@ -111,13 +111,10 @@ export function scoreKit(on: () => Db, app?: () => Db) {
     const candidate = await f.candidate(c.tenant, c.job, name, email);
     await f.link(c.tenant, candidate, c.notice);
     for (const item of consent) await f.consent(c.tenant, candidate, c.notice, item);
-    for (const p of team) await f.add("assignments", { ...t, candidate_id: candidate, account_id: p.me });
+    await f.addAll("assignments", team.map((p) => ({ ...t, candidate_id: candidate, account_id: p.me })));
     const started = status === "planned" ? null : new Date(Date.now() - 3600_000);
     const id = (await f.add("interviews", { ...t, candidate_id: candidate, standard_id: c.standard, mode, status, started_at: started, ended_at: status === "ended" ? new Date() : null })).id as string;
-    const lines: string[] = [];
-    if (mode === "room" && status !== "planned")
-      for (const [i, [speaker, text]] of talk.entries())
-        lines.push((await f.add("lines", { ...t, interview_id: id, client_id: randomUUID(), speaker, text, start_ms: i * 1000, end_ms: i * 1000 + 900 })).id);
+    const lines = (await f.addAll("lines", mode === "room" && status !== "planned" ? talk.map(([speaker, text], i) => ({ ...t, interview_id: id, client_id: randomUUID(), speaker, text, start_ms: i * 1000, end_ms: i * 1000 + 900 })) : [])).map((x) => x.id as string);
     return { ...c, id, candidate, lines };
   }
   type Room = Awaited<ReturnType<typeof interview>>;

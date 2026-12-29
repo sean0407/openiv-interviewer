@@ -1,0 +1,53 @@
+// 並行與隔離測試共用的連線層。資料庫在別的地方時，每多一趟來回就多幾十毫秒，所以把不必等的一起送。
+// 帶參數的查詢，套件會先問一趟型別再執行；記住問過的（prepare），同一條連線上重複的句子就只要一趟。
+// 交易怎麼開、照什麼順序做、什麼時候提交，都和 core/db.ts 一樣；只少掉「等上一句的回覆，再送下一句」。
+import type postgres from "postgres";
+import type { Db, Query, Row } from "../core/db.ts";
+import type { NewPerson } from "../core/tenants.ts";
+
+type Wire = Db & { /** 只有一句的準備或核對：這一句自己就是一個交易，一趟就好。 */ one: Query };
+/** as() 切身分的那兩句：結果沒有人用，所以送出去就往下走，和第一個查詢同一趟。值直接寫進句子（只收編號），才不用先問型別。不是這兩句就是 null。 */
+const WHO = "select set_config('app.me', $1, true), set_config('app.tenant', $2, true)";
+function early(text: string, params: unknown[]): string | null {
+  if (/^set local role [a-z_]+$/.test(text)) return text;
+  return text === WHO && params.every((x) => /^[0-9a-fA-F-]*$/.test(String(x))) ? WHO.replace("$1", `'${params[0]}'`).replace("$2", `'${params[1]}'`) : null;
+}
+const KEEP = { prepare: true };
+
+export const wire = (sql: postgres.Sql<any>): Db => ({
+  tx: async (run) => {
+    let first: { error: unknown } | undefined;
+    const sent: Promise<unknown>[] = [];
+    try {
+      return await (sql.begin(async (t) => {
+        const r = await run(async (text, params) => {
+          const soon = early(text, params ?? []);
+          if (soon === null) return [...(await t.unsafe(text, (params ?? []) as any[], params?.length ? KEEP : {}))] as Row[];
+          // 沒切成的話，後面每一句都會被資料庫擋下；丟出去的要是這一個，不是後面跟著錯的
+          sent.push(t.unsafe(soon).catch((error) => { first ??= { error }; }));
+          return [];
+        });
+        // 後面沒有別的查詢時，沒切成也要丟出去，不能當作成功
+        await Promise.all(sent);
+        if (first) throw first.error;
+        return r;
+      }) as Promise<any>);
+    } catch (e) { throw first ? first.error : e; }
+  },
+  one: async (text, params) => [...(await sql.unsafe(text, (params ?? []) as any[], params?.length ? KEEP : {}))] as Row[],
+  end: () => sql.end()
+} satisfies Wire as Wire);
+/** 資料庫擁有者的查詢，一句一個交易。不是這裡開的（例如本機的 PGlite）就照舊開一個交易。 */
+export const one = (on: Db | (() => Db)): Query => (sql, params) => {
+  const db = typeof on === "function" ? on() : on;
+  return "one" in db ? (db as Wire).one(sql, params) : db.tx((q) => q(sql, params));
+};
+/** 和 core/tenants.ts 的 openCompany 寫進一樣的東西，但兩趟就好。只當準備用；要測開通公司本身就用 openCompany。 */
+export async function firm(on: Db, name: string, staff: NewPerson[]): Promise<{ tenant: string; ids: string[] }> {
+  const q = one(on), people = staff.map((p, i) => ({ i, email: p.email.trim().toLowerCase(), name: p.name, admin: !!p.admin, hire: !!p.hire }));
+  const [r] = await q(`with t as (insert into iv.tenants (name) values ($1) returning id), a as (insert into iv.accounts (email) select distinct jsonb_array_elements($2::text::jsonb) ->> 'email' on conflict (email) do nothing)
+    select id from t`, [name, JSON.stringify(people)]);
+  const made = await q(`insert into iv.memberships (tenant_id, account_id, email, name, is_admin, can_hire)
+    select $1, a.id, p.email, p.name, p.admin, p.hire from jsonb_to_recordset($2::text::jsonb) as p (i int, email text, name text, admin boolean, hire boolean) join iv.accounts a on a.email = p.email order by p.i returning account_id, email`, [r!.id, JSON.stringify(people)]);
+  return { tenant: r!.id as string, ids: people.map((p) => made.find((m) => m.email === p.email)!.account_id as string) };
+}

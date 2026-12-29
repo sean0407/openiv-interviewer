@@ -6,6 +6,7 @@ import { AiOff, aiWith, type Purpose, type Send } from "../core/ai.ts";
 import { as, type Db, type Query, type Who } from "../core/db.ts";
 import type { Staff } from "../core/quota.ts";
 import { company, openPostgres } from "./quota-kit.ts";
+import { one } from "./wire.ts";
 
 export const SEATS = 10, EACH = 200_000;
 export const UP = "db/0020_ai_running.sql", DOWN = "db/rollback/0020_ai_running.sql";
@@ -20,7 +21,7 @@ export async function until(what: string, ok: () => boolean | Promise<boolean>) 
 }
 
 export async function openRunning() {
-  const pg = await openPostgres(), sys: Query = (sql, params) => pg.owner.tx((q) => q(sql, params));
+  const pg = await openPostgres(), sys = one(pg.owner);
   const has = (await sys("select to_regclass('iv.ai_running') is not null as ok").catch(async (e) => { await pg.close(); throw e; }))[0]!.ok as boolean;
   const start = async (who: Who, run: string = randomUUID(), on: Db = pg.app) => (await as(who, (q) => q("select iv.ai_start($1) as x", [run]), on))[0]!.x as string | null;
   const done = (who: Who, run: string, on: Db = pg.app) => as(who, (q) => q("select iv.ai_done($1)", [run]), on);

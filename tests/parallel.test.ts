@@ -11,9 +11,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type postgres from "postgres";
 import { as, db as siteDb, localDb, type Db, type Query, type Row, type Who } from "../core/db.ts";
 import * as h from "../core/hiring.ts";
-import { openCompany } from "../core/tenants.ts";
 import { erase, shut } from "./close.ts";
 import { openPostgres } from "./quota-kit.ts";
+import { firm, one, wire } from "./wire.ts";
 
 const POOL = 30;
 let pg: Awaited<ReturnType<typeof openPostgres>>;
@@ -21,23 +21,19 @@ let root: postgres.Sql, ownerSql: postgres.Sql, appSql: postgres.Sql;
 let owner: Db, app: Db;
 
 const connect = (username: string, database: string, max: number) => pg.link(username, { database, max, prepare: true, connection: { lock_timeout: 6000, statement_timeout: 8000 } });
-const asDb = (sql: postgres.Sql): Db => ({
-  tx: (run) => sql.begin((t) => run(async (text, params) => [...(await t.unsafe(text, (params ?? []) as any[]))] as Row[])) as Promise<any>,
-  end: () => sql.end()
-});
 
 before(async () => {
   pg = await openPostgres();
   root = pg.root;
   ownerSql = connect("iv_boss", pg.database, 4);
-  owner = asDb(ownerSql);
+  owner = wire(ownerSql);
   appSql = connect("iv_login", pg.database, POOL);
-  app = asDb(appSql);
+  app = wire(appSql);
 }, { timeout: 25000 });
 
 after(() => pg?.close());
 
-const sys = (sql: string, params?: unknown[]) => owner.tx((q) => q(sql, params));
+const sys = one(() => owner);
 const n = async (sql: string, params?: unknown[]) => Number((await sys(sql, params))[0]!.n);
 const NOBODY: Who = { me: null, tenant: null };
 
@@ -96,7 +92,7 @@ const noDeadlock = (got: Outcome[]) => {
 let count = 0;
 async function company(credits: number) {
   const s = `p${++count}`;
-  const { tenant, ids } = await openCompany(owner, s, [
+  const { tenant, ids } = await firm(owner, s, [
     { email: `admin@${s}.test`, name: "管理員", admin: true }, { email: `lead@${s}.test`, name: "負責人", hire: true }, { email: `iv@${s}.test`, name: "面試官" },
     { email: `lead2@${s}.test`, name: "第二位負責人", hire: true }
   ]);
@@ -344,25 +340,33 @@ describe("招募負責人加入與開場同時發生", () => {
   });
 });
 
-/** write 這句 SQL 開始之後、觸發器執行之前（卡在 pg_sleep），meanwhile 全部做完並提交 */
+/** write 這句 SQL 開始之後、觸發器執行之前，停在一把鎖上（HELD）；meanwhile 全部提交了才放它繼續。不靠秒數，連線多慢都一樣。 */
 async function midway(write: [Who, Step], meanwhile: [Who, Step][]) {
-  let finished = false;
-  const a = run(write[0], write[1]);
-  void a.then(() => { finished = true; });
-  const sleeping = async () => (await root`select 1 from pg_stat_activity where datname = ${pg.database} and wait_event = 'PgSleep'`).length;
-  for (let i = 0; !(await sleeping()); i++) {
-    if (finished || i > 300) assert.fail(`寫入沒有停在 pg_sleep：${JSON.stringify(await a)}`);
-    await sleep(5);
+  const door = await ownerSql.reserve(); // 這種鎖每個資料庫各自一份，要和寫入的在同一個
+  let finished = false, a: Promise<Outcome> | undefined;
+  try {
+    await door`select pg_advisory_lock(${DOOR})`;
+    a = run(write[0], write[1]);
+    void a.then(() => { finished = true; });
+    const stopped = async () => (await root`select 1 from pg_locks where locktype = 'advisory' and objid = ${DOOR} and not granted and database = (select oid from pg_database where datname = ${pg.database})`).length;
+    for (let i = 0; !(await stopped()); i++) {
+      if (finished || i > 300) assert.fail(`寫入沒有停在鎖上：${JSON.stringify(finished ? await a : null)}`);
+      await sleep(5);
+    }
+    for (const [who, step] of meanwhile) {
+      const got = await run(who, step);
+      assert.ok(got.ok, got.message);
+      assert.ok((got.rows as unknown[]).length > 0, "收回權限那一步沒改到任何東西");
+    }
+    assert.equal(await stopped(), 1, "收回權限要在寫入還停著時提交，時序才成立");
+  } finally {
+    await door`select pg_advisory_unlock_all()`;
+    door.release();
   }
-  for (const [who, step] of meanwhile) {
-    const got = await run(who, step);
-    assert.ok(got.ok, got.message);
-    assert.ok((got.rows as unknown[]).length > 0, "收回權限那一步沒改到任何東西");
-  }
-  assert.equal(finished, false, "收回權限要在寫入還沒跑完時提交，時序才成立");
   return a;
 }
-const SLOW = "from (select pg_sleep(0.7)) z";
+const DOOR = 7_070_707;
+const HELD = `from (select pg_advisory_xact_lock_shared(${DOOR})) z`;
 
 describe("寫到一半權限被收回：觸發器不能放過，讓看舊資料的 RLS 決定", () => {
   type Company = Awaited<ReturnType<typeof company>>;
@@ -375,7 +379,7 @@ describe("寫到一半權限被收回：觸發器不能放過，讓看舊資料�
     const x = await s.planned();
     await as(s.iv, s.start(x.id), app);
     rejected(await midway(
-      [s.iv, (q) => q(`insert into iv.lines (tenant_id, interview_id, client_id, speaker, text, start_ms, end_ms) select $1, $2, $3, 'candidate', '一句', 0, 1 ${SLOW}`, [s.tenant, x.id, randomUUID()])],
+      [s.iv, (q) => q(`insert into iv.lines (tenant_id, interview_id, client_id, speaker, text, start_ms, end_ms) select $1, $2, $3, 'candidate', '一句', 0, 1 ${HELD}`, [s.tenant, x.id, randomUUID()])],
       [unassign(s, x.c), withdraw(s, x.token, "transcript")]
     ));
     assert.equal(await n("select count(*)::int as n from iv.lines where interview_id = $1", [x.id]), 0);
@@ -386,7 +390,7 @@ describe("寫到一半權限被收回：觸發器不能放過，讓看舊資料�
     const s = await company(1);
     const x = await s.live();
     rejected(await midway(
-      [s.iv, (q) => q(`insert into iv.scores (tenant_id, interview_id, account_id, skill_id, score, reason, submitted_at) select $1, $2, $3, $4, 3, '', now() ${SLOW}`, [s.tenant, x.id, s.ids[2], s.skills[0]])],
+      [s.iv, (q) => q(`insert into iv.scores (tenant_id, interview_id, account_id, skill_id, score, reason, submitted_at) select $1, $2, $3, $4, 3, '', now() ${HELD}`, [s.tenant, x.id, s.ids[2], s.skills[0]])],
       [unassign(s, x.c)]
     ));
     assert.equal(await n("select count(*)::int as n from iv.scores where interview_id = $1", [x.id]), 0);
@@ -397,7 +401,7 @@ describe("寫到一半權限被收回：觸發器不能放過，讓看舊資料�
     const x = await s.live();
     for (const skill of s.skills) await as(s.iv, s.score(x.id, skill, true), app);
     rejected(await midway(
-      [s.iv, (q) => q(`insert into iv.ai_scores (tenant_id, interview_id, skill_id, standard_id, score, reason, line_ids, model) select $1, $2, $3, $4, 3, '依原話', array[$5::uuid], 'fake' ${SLOW}`, [s.tenant, x.id, s.skills[0], s.standard, x.line])],
+      [s.iv, (q) => q(`insert into iv.ai_scores (tenant_id, interview_id, skill_id, standard_id, score, reason, line_ids, model) select $1, $2, $3, $4, 3, '依原話', array[$5::uuid], 'fake' ${HELD}`, [s.tenant, x.id, s.skills[0], s.standard, x.line])],
       [unassign(s, x.c), withdraw(s, x.token, "ai_score")]
     ));
     assert.equal(await n("select count(*)::int as n from iv.ai_scores where interview_id = $1", [x.id]), 0);
@@ -407,7 +411,7 @@ describe("寫到一半權限被收回：觸發器不能放過，讓看舊資料�
     const s = await company(1);
     const x = await s.planned();
     rejected(await midway(
-      [s.lead, (q) => q(`insert into iv.decisions (tenant_id, candidate_id, decided_by, decision, reason) select $1, $2, $3, 'no', '缺少帶人經驗' ${SLOW}`, [s.tenant, x.c, s.ids[1]])],
+      [s.lead, (q) => q(`insert into iv.decisions (tenant_id, candidate_id, decided_by, decision, reason) select $1, $2, $3, 'no', '缺少帶人經驗' ${HELD}`, [s.tenant, x.c, s.ids[1]])],
       [[s.admin, (q) => q("update iv.memberships set can_hire = false where tenant_id = $1 and account_id = $2 returning 1", [s.tenant, s.ids[1]])]]
     ));
     assert.equal(await n("select count(*)::int as n from iv.decisions where candidate_id = $1", [x.c]), 0);
@@ -709,7 +713,7 @@ describe("0003 升級既有資料", () => {
   };
   /** 一個只套到 0002 的新資料庫，裡面有一家虛構公司、一個職缺、兩位應徵者 */
   async function oldDb(database: string) {
-    const real = await pg.another(database), conn = connect("iv_boss", real, 2), db = asDb(conn);
+    const real = await pg.another(database), conn = connect("iv_boss", real, 2), db = wire(conn);
     const run = (text: string, params?: unknown[]) => db.tx((q) => q(text, params));
     await apply(conn, files().filter((f) => f < "0003"));
     await run("insert into iv.tenants (id, name) values ($1, '虛構門市'), ($2, '沒有成員的公司')", [shop, empty]);
@@ -747,7 +751,7 @@ describe("0003 升級既有資料", () => {
     await q("insert into iv.invites (tenant_id, candidate_id, notice_id, token_hash) values ($1, $2, $3, $4)", [shop, candidate, await noticeId(1), createHash("sha256").update(TOKEN).digest("hex")]);
     await apply(sql, files().filter((f) => f >= "0003"));
     siteConn = connect("iv_login", made.name, 2);
-    site = asDb(siteConn);
+    site = wire(siteConn);
   }, { timeout: 25000 });
   after(async () => { await Promise.all([sql?.end({ timeout: 2 }), siteConn?.end({ timeout: 2 })]); });
 
@@ -842,7 +846,7 @@ describe("0003 升級既有資料", () => {
       await apply(d.conn, files().filter((f) => f >= "0004"));
       assert.deepEqual(await kept(), was, "同意紀錄與稽核都原封不動");
       conn = connect("iv_login", d.name, 2);
-      const site = asDb(conn);
+      const site = wire(conn);
       const ok = async (c: string) => (await as(lead, (q) => q("select iv.consented($1, 'transcript') as ok", [c]), site))[0]!.ok;
       const got = [];
       for (const x of people) {

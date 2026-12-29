@@ -6,10 +6,12 @@ import { as, type Query } from "../core/db.ts";
 import { codeOf, MESSAGES } from "../core/errors.ts";
 import type { Staff } from "../core/quota.ts";
 import { fixtures, shop, type Shop } from "./candidates-kit.ts";
+import { addJob } from "../core/hiring.ts";
 import { openPostgres, refused, type Step } from "./quota-kit.ts";
+import { one } from "./wire.ts";
 
 let pg: Awaited<ReturnType<typeof openPostgres>>;
-const sys: Query = (sql, params) => pg.owner.tx((q) => q(sql, params)), f = fixtures(sys);
+const sys = one(() => pg.owner), f = fixtures(sys);
 before(async () => { pg = await openPostgres(); }, { timeout: 60_000 });
 after(() => pg?.close());
 const T = { timeout: 60_000 }, MAIL = "same.person@example.com";
@@ -67,6 +69,9 @@ test("兩位負責人同時加：第二個等第一個，然後說已經有了�
 });
 test("連按很多下同時到：只有一位；同時加不同的人都存得進去", T, async () => {
   const s = await pair();
+  // 12 條連線先在各自的職缺做過一次：第一次用的句子要多一趟，12 個人排隊時會加起來，超過等鎖的上限
+  const jobs = await Promise.all(Array.from({ length: 12 }, (_, i) => as(s.lead, (q) => addJob(q, s.lead, `暖身 ${i}`, ""), pg.app)));
+  for (const r of await pg.together(jobs.map((job) => [s.lead, adds(s.lead, job)] as [Staff, Step<string>]))) assert.equal(r.error, undefined);
   const same = await pg.together(Array.from({ length: 12 }, (_, i) => { const who = i % 2 ? s.lead : s.second; return [who, adds(who, s.job)] as [Staff, Step<string>]; }));
   assert.equal(same.filter((r) => r.value).length, 1);
   for (const r of same) if (r.error) assert.equal(codeOf(r.error), "candidate_exists", r.error.message);

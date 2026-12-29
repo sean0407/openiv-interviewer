@@ -5,7 +5,7 @@ import { codeOf } from "../core/errors.ts";
 import * as h from "../core/hiring.ts";
 import type { Board, Made, Reply, Skill, Staff } from "../core/standards.ts";
 import * as s from "../core/standards.ts";
-import { openCompany } from "../core/tenants.ts";
+import { firm, one } from "./wire.ts";
 
 const NAMES = ["顧客應對", "排班管理", "庫存盤點", "團隊帶領", "數字判讀", "新人訓練", "陳列規劃"];
 /** 合格的能力項目。tag 用來分辨是哪一份。 */
@@ -30,11 +30,11 @@ export const DESCRIPTION = "負責門市營運、排班與庫存，帶領 8 人�
 /** on 是資料庫擁有者，用來準備與核對；app 是網站的連線，沒給就用同一個。 */
 export function kit(on: () => Db, app = on) {
   let n = 0;
-  const sys = (sql: string, params?: unknown[]): Promise<Row[]> => on().tx((q) => q(sql, params));
+  const sys = one(on);
   const run = <T>(who: Staff, f: (q: Parameters<Parameters<typeof as>[1]>[0]) => Promise<T>) => as(who, f, app());
   async function company() {
     const c = `j${++n}`;
-    const { tenant, ids } = await openCompany(on(), `${c} 測試公司`, [
+    const { tenant, ids } = await firm(on(), `${c} 測試公司`, [
       { email: `admin@${c}.test`, name: "管理員", admin: true }, { email: `lead@${c}.test`, name: "負責人", hire: true },
       { email: `lead2@${c}.test`, name: "另一位負責人", hire: true }, { email: `iv@${c}.test`, name: "面試官" }
     ]);

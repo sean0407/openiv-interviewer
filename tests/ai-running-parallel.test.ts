@@ -7,6 +7,8 @@ import { door, EACH, model, off, openRunning, SEATS, until, type Running } from 
 import { settle, type Step } from "./quota-kit.ts";
 
 let w: Running;
+/** 每看一次就和資料庫來回一趟：等多久跟著連線快慢走，不是固定幾秒。 */
+const trip = async (ok: () => boolean) => ok() || (await w.sys("select 1"), ok());
 before(async () => { w = await openRunning(); }, { timeout: 60_000 });
 after(() => w?.close());
 const check = (name: string, f: () => Promise<void>) => test(name, { timeout: 60_000 }, async () => { w.need(); await f(); });
@@ -18,7 +20,7 @@ check("60 個同時問：真的送出去的剛好 10 個，其他都是 busy；�
   let over = 0;
   const all = Array.from({ length: 60 }, (_, i) => settle(m.ask(people[i % 4]!)).finally(() => { over++; }));
   try {
-    await until("其他 50 個沒有馬上說 busy", () => over >= 50 || m.sent > SEATS);
+    await until("其他 50 個沒有馬上說 busy", () => trip(() => over >= 50 || m.sent > SEATS));
     assert.deepEqual([m.sent, over, await c.held()], [SEATS, 50, SEATS]);
   } finally { wait.open(); }
   const r = await Promise.all(all);
@@ -31,7 +33,7 @@ check("上限只剩一點點：同時問 20 個，只有一個送出，其他 bu
   const limit = 5_000_000, c = await w.firm(limit, limit - 10), wait = door(), m = model(w.app, async () => { await wait.gate; return { ok: 1 }; }, EACH);
   let over = 0;
   const all = Array.from({ length: 20 }, () => settle(m.ask(c.iv)).finally(() => { over++; }));
-  try { await until("其他 19 個沒有馬上說 busy", () => over >= 19 || m.sent > 1); assert.equal(m.sent, 1); } finally { wait.open(); }
+  try { await until("其他 19 個沒有馬上說 busy", () => trip(() => over >= 19 || m.sent > 1)); assert.equal(m.sent, 1); } finally { wait.open(); }
   for (const x of await Promise.all(all)) if (x.error) assert.ok(off("busy")(x.error), x.error.message);
   assert.equal(await c.spent(), limit - 10 + EACH);
   await assert.rejects(m.ask(c.iv), off("limit"));

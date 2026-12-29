@@ -10,19 +10,16 @@ import { codeOf } from "../core/errors.ts";
 import * as s from "../core/standards.ts";
 import { drafted, kit, reply, skills } from "./jobs-kit.ts";
 import { openPostgres } from "./quota-kit.ts";
+import { wire } from "./wire.ts";
 
 let pg: Awaited<ReturnType<typeof openPostgres>>;
 let root: postgres.Sql, owner: Db, app: Db;
 const connect = (username: string, max: number) => pg.link(username, { max, prepare: true, connection: { lock_timeout: 4000, statement_timeout: 5000 } });
-const asDb = (sql: postgres.Sql): Db => ({
-  tx: (run) => sql.begin((t) => run(async (text, params) => [...(await t.unsafe(text, (params ?? []) as any[]))] as Row[])) as Promise<any>,
-  end: () => sql.end()
-});
 before(async () => {
   pg = await openPostgres();
   root = pg.root;
-  owner = asDb(connect("iv_boss", 4));
-  app = asDb(connect("iv_login", 8));
+  owner = wire(connect("iv_boss", 4));
+  app = wire(connect("iv_login", 8));
 }, { timeout: 20000 });
 after(() => pg?.close());
 
@@ -50,6 +47,13 @@ async function race(who: s.Staff, first: Step, second: Step) {
 }
 const beaten = (r: { ok: boolean; code: string }, codes = ["changed"]) => assert.ok(!r.ok && codes.includes(r.code), `第二個人應該被擋下：${JSON.stringify(r)}`);
 const T = { timeout: 10000 };
+
+test("連線層：切不成身分一定丟出原本的錯，不管後面有沒有查詢；沒有切身分的寫入照樣退回", T, async () => {
+  for (const step of [async () => {}, (q: Query) => q("select 1"), (q: Query) => q("select 1").catch(() => {})]) await assert.rejects(app.tx(async (q) => { await q("set local role iv_owner"); await step(q); }), { code: "42501" });
+  assert.equal((await as({ me: null, tenant: null }, (q) => q("select current_user as u, current_setting('app.me') as me"), app))[0]!.u, "iv_app");
+  await assert.rejects(owner.tx(async (q) => { await q("insert into iv.tenants (name) values ('退回測試')"); throw new Error("中途失敗"); }), /中途失敗/);
+  assert.deepEqual(await k.sys("select 1 from iv.tenants where name = '退回測試'"), []);
+});
 
 test("同一份草稿同時存：後面的被擋下，內容完整是前面那一份", T, async () => {
   const c = await k.company(), job = await k.job(c.lead), { rev } = await k.put(c.lead, job, skills(5, "原有"));
