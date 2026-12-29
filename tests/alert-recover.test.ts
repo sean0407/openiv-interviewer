@@ -33,12 +33,12 @@ const locked = async () => { for (let i = 0; !(await w.sys("select 1 from pg_loc
 const lock = (q: Query, code: string) => q("select 1 from iv.alerts where code = $1 for update", [code]);
 /** 資料庫裡先有這幾種，照這個順序放。 */
 const seed = async (...codes: string[]) => { for (const c of codes) await w.sys("insert into iv.alerts (code, count, first_at, last_at) values ($1, 0, $2, $2)", [c, new Date(T0)]); };
-/** 另一台占著 first，等這一台卡住之後再要 then。 */
-async function rival(first: string, then: string) {
+/** 另一台占著 first，等這一台卡住 later 毫秒之後再要 then。 */
+async function rival(first: string, then: string, later = 0) {
   let ready!: () => void;
   const has = new Promise<void>((r) => { ready = r; });
   const done = w.owner.tx(async (q) => {
-    await lock(q, first); ready(); await locked(); await lock(q, then);
+    await lock(q, first); ready(); await locked(); await sleep(later); await lock(q, then);
   }).then(() => null, (e: { code?: string }) => e.code ?? "error");
   await Promise.race([has, done]);
   return done;
@@ -98,8 +98,8 @@ test("真的被資料庫取消（死鎖）：再試就好，不說成連不上�
   await alert.tell("mail_failed");
   const codes: unknown[] = [];
   s.on = { end: async () => {}, tx: (run) => mine.tx(run).catch((e) => { codes.push(e.code); throw e; }) };
-  // 這一台先開始等，所以先發現、被取消的是這一台
-  const lost = rival("mail_failed", "ai_failed");
+  // 開始等 200 毫秒後資料庫才查有沒有互相卡住（quota-kit 設的），查到的那一邊被取消。這一台早 100 毫秒開始等，先查到的就是它；只早幾毫秒的話，主機忙時會反過來
+  const lost = rival("mail_failed", "ai_failed", 100);
   await sleep(50);
   await alert.flush();
   assert.equal(await lost, null);
