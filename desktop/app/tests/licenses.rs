@@ -54,6 +54,12 @@ fn problems(shipped: &BTreeMap<String, String>, page: &str) -> Vec<String> {
         if !item.contains("授權全文：<a href=\"#t") && reason.is_none_or(str::is_empty) { bad.push(format!("{}：沒有全文，也沒寫原因", item.split("<h3>").nth(1).unwrap().split('<').next().unwrap())); }
     }
     for name in listed.keys() { if !shipped.contains_key(name) { bad.push(format!("{name}：清單多出來的")); } }
+    // 發布時沒附全文的：官方庫後來補上的要附，並寫明是後來的；前身專案也要寫
+    for name in ["objc2 ", "objc2-encode ", "objc2-foundation ", "block2 "] {
+        let Some((_, (_, item))) = listed.iter().find(|(n, _)| n.starts_with(name)) else { continue };
+        for word in ["沒有全文：", "我們用的版本發布時沒有附", "/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt", "改自前身專案"] { if !item.contains(word) { bad.push(format!("{name}：少了「{word}」")); } }
+    }
+    for word in ["Copyright 2026 Mads Marquart", "Copyright (c) Steven Sheldon"] { if !page.contains(word) { bad.push(format!("沒有這個聲明：{word}")); } }
     for link in page.split("href=\"#t").skip(1) {
         let id = link.split('"').next().unwrap();
         if !page.contains(&format!("<section id=\"t{id}\">")) { bad.push(format!("全文 {id} 不見了")); }
@@ -74,6 +80,7 @@ fn the_license_page_lists_exactly_what_ships() {
     assert_eq!(problems(&shipped, &short), [format!("{first}：清單沒有")]);
     let silent = PAGE.replacen("沒有全文：", "", 1);
     assert!(problems(&shipped, &silent).iter().any(|b| b.contains("沒寫原因")), "沒寫原因沒有被擋下");
+    for word in ["Copyright 2026 Mads Marquart", "Copyright (c) Steven Sheldon", "我們用的版本發布時沒有附"] { assert!(!problems(&shipped, &PAGE.replace(word, "")).is_empty(), "少了「{word}」沒有被擋下"); }
     for license in ["GPL-3.0-only", "AGPL-3.0", "MIT OR LGPL-2.1", ""] {
         let mut other = shipped.clone();
         other.insert(first.clone(), license.into());
