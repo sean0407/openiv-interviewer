@@ -1753,7 +1753,7 @@ dependencies = [
 [[package]]
 name = "interview-audio"
 version = "0.1.0"
-source = "git+https://github.com/sean0407/interview-audio.git?rev=05df77689fc263283d4d89027134420d2d46d263#05df77689fc263283d4d89027134420d2d46d263"
+source = "git+https://github.com/sean0407/interview-audio.git?rev=9c2301b9d0a437a3d3718e1f61e6c8f487c85b41#9c2301b9d0a437a3d3718e1f61e6c8f487c85b41"
 dependencies = [
  "anyhow",
  "block2",
@@ -1767,6 +1767,7 @@ dependencies = [
  "objc2-core-media",
  "objc2-foundation",
  "objc2-screen-capture-kit",
+ "windows",
 ]
 
 [[package]]

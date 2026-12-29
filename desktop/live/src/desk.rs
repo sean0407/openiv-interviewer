@@ -13,7 +13,7 @@ use crate::terms::fix;
 use crate::{Access, Ask, Clock, Ears, Event, Keep, Lang, Line, Look, Net, Phase, Refused, Reply, Saying, Sending, Shown, Sides, Sound, Speaker, State, Way, Who, Why};
 
 const LOOK_EVERY: Duration = Duration::from_secs(5);
-/// 換語言最多作廢前 10 秒的字，送出去就收不回來
+/// 換語言最多作廢前 10 秒的字，送出去就收不回來。那時還沒定稿的一整句也會作廢，另外看 add
 const HOLD: Duration = Duration::from_secs(11);
 /// 留在電腦裡的字多久確認一次還能不能留
 const CHECK_EVERY: Duration = Duration::from_secs(600);
@@ -621,7 +621,10 @@ impl Desk {
         let ms = |s: f64| self.base + (s * 1000.0).round() as i64;
         let speaker = match side { Side::Theirs => Speaker::Candidate, Side::Mine => self.mine_is(done, end), Side::Room => self.who(start, end) };
         let line = Line { client_id: Uuid::new_v4().to_string(), speaker, text, start_ms: ms(start), end_ms: ms(end), way: Some(self.way) };
-        let heard = Some((start, self.opened + Duration::from_secs_f64(start) + HOLD));
+        let ripe = self.opened + Duration::from_secs_f64(start) + HOLD;
+        // 換語言時還沒定稿的那一句會從頭重聽，不管多久以前開始的：這時才定稿的都等換好再送
+        let ripe = self.changing.as_ref().map_or(ripe, |c| ripe.max(c.at + Duration::from_millis(1)));
+        let heard = Some((start, ripe));
         self.items.push(Item { interview, line, at: secs(self.now), saved: false, patch: false, sent: false, alone: false, bad: false, heard, side: Some(side), told: None });
         self.stale = true;
     }

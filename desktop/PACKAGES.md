@@ -4,7 +4,7 @@
 
 | 套件 | 版本 | 用在哪裡 | 來源 | 授權 |
 |---|---|---|---|---|
-| interview-audio | commit 05df776 | 收音、本機辨識 | https://github.com/sean0407/interview-audio | MIT 或 Apache-2.0 |
+| interview-audio | commit 9c2301b | 收音、本機辨識 | https://github.com/sean0407/interview-audio | MIT 或 Apache-2.0 |
 | tauri | 2.13.1 | 視窗與指令 | https://github.com/tauri-apps/tauri | Apache-2.0 或 MIT |
 | tauri-build | 2.8.1 | 編譯時產生權限 | https://github.com/tauri-apps/tauri | Apache-2.0 或 MIT |
 | keyring | 4.2.0 | 系統的鑰匙圈 | https://github.com/open-source-cooperative/keyring-rs | MIT 或 Apache-2.0 |
