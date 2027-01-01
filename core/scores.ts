@@ -267,12 +267,16 @@ const letters = (s: string) => (s.replace(/\[[^[\]]{1,6}\]/g, "").match(/[\p{L}\
 const LEAST = 6;
 /** text 真的在送出去的這一句裡，而且夠長；這一句本身就很短時要整句相同。 */
 const says = (sent: string, text: string) => letters(sent) > 0 && (letters(sent) < LEAST ? flat(sent) === flat(text) : letters(text) >= LEAST && flat(sent).includes(flat(text)));
+/** 整段外面多包的一層引號不是原話的一部分，拿掉再核對；原話自己就有引號的，照原樣就對得上，不拿。 */
+const unwrap = (sent: string, text: string) => (!says(sent, text) && /^\s*(?:「[^]*」|『[^]*』|“[^]*”|"[^]*")\s*$/.test(text) ? text.trim().slice(1, -1) : text);
 /** 沒有對得上的原話、理由扯到應徵者的個人事項，或刪掉替人決定的句子後沒有理由，這一項就是證據不足，AI 的理由也不留。sent 是有送出去的句子。 */
 function usable(x: ScoreReply["scores"][number], lines: Said[], sent: Set<Said>, person: Person) {
   const found = new Map<string, { id: string; text: string }>();
-  for (const { line, text } of x.quotes) {
-    const l = lines[line - 1], key = `${line} ${flat(text)}`;
-    if (l?.speaker === "candidate" && sent.has(l) && says(redact(l.text, person), text) && !personal(text) && !found.has(key)) found.set(key, { id: l.id, text: clean(text).trim() });
+  for (const { line, text: given } of x.quotes) {
+    const l = lines[line - 1];
+    if (l?.speaker !== "candidate" || !sent.has(l)) continue;
+    const said = redact(l.text, person), text = unwrap(said, given), key = `${line} ${flat(text)}`;
+    if (says(said, text) && !personal(text) && !found.has(key)) found.set(key, { id: l.id, text: clean(text).trim() });
   }
   const reason = clean(x.reason).split(/(?<=[。！？!?\n])/).filter((s) => !DECIDES.test(s)).join("").trim();
   if (!reason || personal(x.reason.replaceAll("應徵者", "我")) || (x.score !== null && !found.size)) return { score: null, reason: "", line_ids: [], quotes: [] };
