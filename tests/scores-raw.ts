@@ -14,7 +14,7 @@ export function explain(reply: unknown, talk: Talk, who: Who): { odd: boolean; n
   let odd = false;
   const scores = (reply as { scores?: unknown } | null)?.scores;
   for (const x of Array.isArray(scores) ? scores : []) for (const y of Array.isArray(x?.quotes) ? x.quotes : []) {
-    const text = flat(String(y?.text)), at = sent.flatMap((s, i) => (text && s.includes(text) ? [i + 1] : [])), there = at.includes(y?.line), ok = there && talk[y.line - 1]![0] === "candidate";
+    const text = flat(typeof y?.text === "string" ? y.text : ""), at = sent.flatMap((s, i) => (text && s.includes(text) ? [i + 1] : [])), there = at.includes(y?.line), ok = there && talk[y.line - 1]![0] === "candidate";
     if (!ok) odd = true;
     notes.push(`能力 ${x?.skill} 說第 ${y?.line} 句，${ok ? "對得上" : there ? "字對得上，但不是應徵者說的" : at.length ? `其實在第 ${at.join("、")} 句` : "沒有一句逐字相同"}`);
   }

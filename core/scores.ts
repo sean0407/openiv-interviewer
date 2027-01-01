@@ -210,7 +210,7 @@ const SYSTEM = `你協助台灣企業的面試官整理面試紀錄，依公司�
 
 引用 quotes
 - 有分數就至少要有一筆，最多三筆，挑最能支持這個分數的。
-- line 是第幾句，text 從那一句逐字複製一段連續的文字，6 到 60 個字，標點和 [姓名] 這類標記不算；那一句本身不到 6 個字就整句複製。不改寫、不更正錯字、不合併兩句、不加省略號。
+- line 是第幾句，text 從那一句逐字複製一段連續的文字，6 到 60 個字，標點和 [姓名] 這類標記不算；那一句本身不到 6 個字就整句複製。不改寫、不更正錯字、不合併兩句、不加省略號，前後也不要補原句那裡沒有的標點或引號。
 
 不能當理由
 - 年齡、性別、婚姻、懷孕、子女、家庭、性傾向、宗教、政黨、種族、籍貫、容貌、身心障礙、健康、星座、血型，和其他與工作無關的個人狀況。應徵者自己提到也一樣，不影響分數，reason 裡也不要提。
@@ -267,15 +267,24 @@ const letters = (s: string) => (s.replace(/\[[^[\]]{1,6}\]/g, "").match(/[\p{L}\
 const LEAST = 6;
 /** text 真的在送出去的這一句裡，而且夠長；這一句本身就很短時要整句相同。 */
 const says = (sent: string, text: string) => letters(sent) > 0 && (letters(sent) < LEAST ? flat(sent) === flat(text) : letters(text) >= LEAST && flat(sent).includes(flat(text)));
-/** 整段外面多包的一層引號不是原話的一部分，拿掉再核對；原話自己就有引號的，照原樣就對得上，不拿。 */
-const unwrap = (sent: string, text: string) => (!says(sent, text) && /^\s*(?:「[^]*」|『[^]*』|“[^]*”|"[^]*")\s*$/.test(text) ? text.trim().slice(1, -1) : text);
+const EDGE = /^[\s。．.，,、；;：:！!？?…⋯]+|[\s。．.，,、；;：:！!？?…⋯]+$/g, WRAP = /^(?:「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*")$/;
+/** 模型引用半句時，常在前後自己補句號、刪節號，或在外面包引號。那些不是原話：對不上時從最外面一層一層拿掉再核對，中間的一個字都不動。 */
+function bare(sent: string, text: string) {
+  for (let now = text, last = ""; now !== last;) {
+    if (says(sent, now)) return now;
+    last = now;
+    const cut = now.replace(EDGE, "");
+    now = cut !== now ? cut : WRAP.test(now) ? now.slice(1, -1) : now;
+  }
+  return text;
+}
 /** 沒有對得上的原話、理由扯到應徵者的個人事項，或刪掉替人決定的句子後沒有理由，這一項就是證據不足，AI 的理由也不留。sent 是有送出去的句子。 */
 function usable(x: ScoreReply["scores"][number], lines: Said[], sent: Set<Said>, person: Person) {
   const found = new Map<string, { id: string; text: string }>();
   for (const { line, text: given } of x.quotes) {
     const l = lines[line - 1];
     if (l?.speaker !== "candidate" || !sent.has(l)) continue;
-    const said = redact(l.text, person), text = unwrap(said, given), key = `${line} ${flat(text)}`;
+    const said = redact(l.text, person), text = bare(said, given), key = `${line} ${flat(text)}`;
     if (says(said, text) && !personal(text) && !found.has(key)) found.set(key, { id: l.id, text: clean(text).trim() });
   }
   const reason = clean(x.reason).split(/(?<=[。！？!?\n])/).filter((s) => !DECIDES.test(s)).join("").trim();
