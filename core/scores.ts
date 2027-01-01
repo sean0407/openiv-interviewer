@@ -267,10 +267,10 @@ const letters = (s: string) => (s.replace(/\[[^[\]]{1,6}\]/g, "").match(/[\p{L}\
 const LEAST = 6;
 /** text 真的在送出去的這一句裡，而且夠長；這一句本身就很短時要整句相同。 */
 const says = (sent: string, text: string) => letters(sent) > 0 && (letters(sent) < LEAST ? flat(sent) === flat(text) : letters(text) >= LEAST && flat(sent).includes(flat(text)));
-const EDGE = /^[\s。．.，,、；;：:！!？?…⋯]+|[\s。．.，,、；;：:！!？?…⋯]+$/g, WRAP = /^(?:「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*")$/;
+const EDGE = /^[\s。．.，,、；;：:！!？?…⋯]+|(?<![\s。．.，,、；;：:！!？?…⋯])[\s。．.，,、；;：:！!？?…⋯]+$/g, WRAP = /^(?:「[^]*」|『[^]*』|“[^]*”|"[^]*")$/;
 /** 模型引用半句時，常在前後自己補句號、刪節號，或在外面包引號。那些不是原話：對不上時從最外面一層一層拿掉再核對，中間的一個字都不動。 */
 function bare(sent: string, text: string) {
-  for (let now = text, last = ""; now !== last;) {
+  for (let now = text, last = "", n = 0; now !== last && n < 8; n += 1) {
     if (says(sent, now)) return now;
     last = now;
     const cut = now.replace(EDGE, "");

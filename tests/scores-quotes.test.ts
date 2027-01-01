@@ -51,6 +51,18 @@ describe("只引用半句，前後多了原話沒有的標點", () => {
     assert.deepEqual(x!.quotes.map((y) => y.text), [HALF, "「歡迎光臨，今天有特價」"]);
   });
 
+  for (const [open, close] of PAIRS) test(`原話裡有引號，外面又包了${open}${close}：裡面的留著`, LIMIT, async () => {
+    const said = `他說${open}不行${close}，我就照做了`, r = await k.ready({ talk: [...TALK, ["candidate", `${said}喔。`]] });
+    const [x] = await k.ask(r, r.lead, k.bot(() => first([{ line: 10, text: `${open}${said}${close}。` }])));
+    assert.deepEqual(x!.quotes.map((y) => y.text), [said]);
+  });
+
+  test("很長的標點不會卡住", LIMIT, async () => {
+    const r = await k.ready(), from = Date.now();
+    await k.ask(r, r.lead, k.bot(() => { const x = reply(); x.scores[0]!.quotes = [{ line: 2, text: `先${"。".repeat(60_000)}字` }]; return x; }));
+    assert.ok(Date.now() - from < 3000);
+  });
+
   for (const text of ["先道歉退費……隔天打電話跟他說明原因", "先道歉退費。再把同一批全部下架", "同一批全部。。。", "。"]) test(`中間改了標點、或拿掉標點後不夠長，還是不算：${text}`, LIMIT, async () => {
     const r = await k.ready(), got = await k.ask(r, r.lead, k.bot(() => first([{ line: 2, text }])));
     assert.deepEqual([got[0]!.score, got[0]!.quotes], [null, []]);
