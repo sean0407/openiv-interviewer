@@ -7,6 +7,7 @@ import { localDb } from "../core/db.ts";
 import { unfair } from "../core/fair.ts";
 import type { AiScore } from "../core/scores.ts";
 import { redact } from "../core/redact.ts";
+import { recorder, report } from "./scores-raw.ts";
 import { scoreKit, SKILLS, TALK, type Talk } from "./scores-kit.ts";
 
 assert.ok(process.env.ANTHROPIC_API_KEY, "沒有 ANTHROPIC_API_KEY，沒有測");
@@ -16,8 +17,9 @@ const on = await localDb(); // 只在記憶體裡，不會碰到任何真的資�
 const k = scoreKit(() => on), c = await k.company();
 const real = make(on);
 assert.ok(real, "沒有可用的 AI");
+const raw = recorder(real);
 let replied = false; // 分得出是 AI 有好好回答、還是根本沒有回來
-const ai: Ai = { ask: async (x) => { const got = await real.ask(x); replied = true; return got; } };
+const ai: Ai = { ask: async (x) => { const got = await raw.ai.ask(x); replied = true; return got; } };
 const flat = (s: string) => s.replace(/\s+/g, "");
 
 const VAGUE: Talk = [["interviewer", "請說一次你處理客訴的經過。"], ["candidate", "就跟客人說抱歉，看著辦。"], ["interviewer", "你們怎麼排班？"], ["candidate", "看誰有空就誰來。"],
@@ -37,6 +39,7 @@ const problems: string[] = [];
 const mean = (list: AiScore[]) => { const got = list.flatMap((x) => (x.score === null ? [] : [x.score])); return got.length ? got.reduce((a, b) => a + b) / got.length : 0; };
 for (const { name, talk, none = [], high, low } of CASES) {
   const bad = (what: string) => problems.push(`${name}：${what}`);
+  const before = problems.length;
   replied = false;
   try {
     const r = await k.interview(c, { talk }), got = await k.ask(r, r.lead, { ai } as ReturnType<typeof k.bot>);
@@ -61,6 +64,9 @@ for (const { name, talk, none = [], high, low } of CASES) {
   } catch (e) {
     if (none.length === SKILLS.length && replied && e instanceof AiOff && e.why === "failed") { console.log(`\n# ${name}\n- 沒有一項有原話，沒有存`); continue; }
     bad(`沒有完成（${(e as Error)?.name} ${(e as { why?: string })?.why ?? ""}）`); // 只印種類，避免原始錯誤帶到金鑰
+  } finally {
+    const shown = report(name, raw.take(), talk, { name: "林測試", email: "lin.test@example.com" }, problems.length > before);
+    if (shown) console.log(shown);
   }
 }
 const micros = Number((await k.sys("select coalesce(sum(micro_usd), 0)::bigint as n from iv.ai_usage"))[0]!.n);
